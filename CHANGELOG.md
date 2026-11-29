@@ -12,6 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [16.1.3] - 2026-11-29
+
+### Fixed
+- The `setup-local` Ollama service (launchd and systemd) now sets `OLLAMA_NUM_PARALLEL=1` and `OLLAMA_CONTEXT_LENGTH=131072`, matching the hand-started runner it replaces. Without them Ollama may choose more than one parallel slot for the pinned 131072-token model, which multiplies its KV-cache memory.
+- Test suite: the child-process live-Ollama guard now survives hand-built hook environments and test-written `sitecustomize.py` files. `tests/_bind_support.hook_env()` dropped the guard dir from `PYTHONPATH`, and the stdout canary's own `sitecustomize` shadowed the guard's, so the `playwright-compress.py` canary cases loaded a 24B model on the live :11434 and the :11435 runner hit Metal OOM (2026-11-29). New helpers `guard_pythonpath` / `guarded_sitecustomize` in `tests/_child_ollama_guard.py` are applied at every site, and `tests/test_suite_guard_hand_built_env.py` scans `tests/` so a new unguarded `PYTHONPATH` or `sitecustomize.py` fails the suite. Tests only; no product code.
+
 ## [16.1.2] - 2026-11-29
 
 ### Fixed
