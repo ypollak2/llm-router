@@ -121,6 +121,9 @@ def run_setup_local(
                     f"{ready_retries * ready_interval_s:.0f}s. Check {home}/.llm-router/logs/local-ollama.err.log, "
                     "then re-run `llm-router setup-local`.")
     problem = lo.owner_problem(runner, system)
+    if problem and problem.startswith(lo.PROBE_FAILED):
+        return fail(f"{lo.URL} answers but setup-local could not check which process owns it ({problem}). "
+                    "Re-run `llm-router setup-local` once `lsof` works.")
     if problem:
         return fail(f"{lo.URL} answers but {problem}: another server holds :{lo.PORT} and the service cannot "
                     f"bind it. Quit that server, then re-run `llm-router setup-local`. "
@@ -146,6 +149,9 @@ def run_setup_local(
                     f"{home}/.llm-router/logs/local-ollama.err.log")
     # The pull and the preload can take minutes: confirm the port is still ours before reporting success.
     problem = lo.owner_problem(runner, system)
+    if problem and problem.startswith(lo.PROBE_FAILED):
+        return fail(f"the model was loaded but setup-local could not check which process owns {lo.URL} "
+                    f"({problem}), so success is not reported. Re-run `llm-router setup-local` once `lsof` works.")
     if problem:
         return fail(f"the model was loaded but {problem}: the port changed hands during setup. Quit the other "
                     "server, then re-run `llm-router setup-local`.")

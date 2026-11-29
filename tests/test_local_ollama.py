@@ -1055,3 +1055,24 @@ def test_f1_lsof_failure_is_none_not_empty():
     def runner(cmd_, **kw):
         return subprocess.CompletedProcess(cmd_, 1, "p777\n", "")
     assert lo.port_listeners(runner) is None
+
+
+@pytest.mark.parametrize("stage", ["after_activation", "after_preload"])
+def test_f1_probe_failure_later_in_setup_is_not_called_a_foreign_server(tmp_path, stage):
+    box = Box()          # fresh install: port free at the start, our job comes up with pid 4242
+    real = box.runner
+    calls = {"n": 0}
+
+    def runner(cmd_, **kw):
+        if cmd_.startswith("lsof"):
+            calls["n"] += 1
+            fail_now = (stage == "after_activation" and calls["n"] >= 1) or (stage == "after_preload" and box.posts)
+            if fail_now:
+                box.commands.append(cmd_)
+                return subprocess.CompletedProcess(cmd_, 1, "p4242\n", "lsof: error")
+        return real(cmd_, **kw)
+    box.runner = runner
+    r = box.run(tmp_path / "home")
+    assert r["ok"] is False and "could not check which process owns" in r["error"]
+    assert "Quit" not in r["error"] and "changed hands" not in r["error"]
+    assert not (_state(tmp_path) / ".env").exists()
