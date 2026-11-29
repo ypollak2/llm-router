@@ -213,25 +213,38 @@ def job_pid(runner, system: str, label: str = LABEL, unit: str = SYSTEMD_UNIT) -
     return pid if pid > 1 else None
 
 
-def port_listeners(runner, port: int = PORT) -> set[int]:
-    """Pids LISTENing on the port (``lsof -nP -iTCP:<port> -sTCP:LISTEN -Fp``). Empty when none or when
-    the probe fails: an unknown owner is never "ours". ``runner`` is injected."""
+PROBE_FAILED = "cannot verify who listens on"
+
+
+def port_listeners(runner, port: int = PORT) -> set[int] | None:
+    """Pids LISTENing on the port (``lsof -nP -iTCP:<port> -sTCP:LISTEN -Fp``), an empty set when nothing
+    listens, or None when the probe failed (lsof missing, timed out, or a non-zero exit that is not lsof's
+    plain "nothing found": exit 1 with empty stdout and stderr). Output of a failed probe is never parsed,
+    so a partial "p<pid>" line cannot authorize anything. ``runner`` is injected."""
     try:
         res = runner(f"lsof -nP -iTCP:{port} -sTCP:LISTEN -Fp", shell=True, capture_output=True, text=True,
                      timeout=15)
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 - missing lsof / timeout: unknown, not "nobody"
+        return None
+    out, err = res.stdout or "", res.stderr or ""
+    if res.returncode == 1 and not out.strip() and not err.strip():
         return set()
-    return {int(m) for m in re.findall(r"^p(\d+)$", res.stdout or "", re.M)}
+    if res.returncode != 0:
+        return None
+    return {int(m) for m in re.findall(r"^p(\d+)$", out, re.M)}
 
 
 def owner_problem(runner, system: str) -> str | None:
     """None when the supervised job's pid is exactly the one pid listening on our port; else why not.
     A pid in `launchctl print` alone is not enough: a crash-looping KeepAlive job shows a transient pid
-    while a foreign server holds the port."""
+    while a foreign server holds the port. A failed listener probe is a problem too (fail closed), and its
+    message starts with PROBE_FAILED so callers do not report it as a foreign server."""
     pid = job_pid(runner, system)
     if pid is None:
         return f"the {LABEL} service has no running process"
     listeners = port_listeners(runner)
+    if listeners is None:
+        return f"{PROBE_FAILED} :{PORT} (`lsof -nP -iTCP:{PORT} -sTCP:LISTEN` failed or is missing)"
     if listeners != {pid}:
         seen = ", ".join(str(p) for p in sorted(listeners)) or "none"
         return f"the {LABEL} service (pid {pid}) is not the listener on :{PORT} (listening pid: {seen})"

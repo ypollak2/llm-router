@@ -1011,3 +1011,47 @@ def test_the_guard_trips_on_a_real_call():
     with pytest.raises(AssertionError, match="real socket.create_connection"):
         pd.proxy_health("127.0.0.1", 1)
     assert REAL_CALLS == ["subprocess.run", "activate_service default runner", "socket.create_connection"]
+
+
+# ── F1: a failed listener probe never authorizes setup (re-review MUST) ─────
+
+@pytest.mark.parametrize("result", [
+    (1, "p777\n", ""),            # non-zero exit with a partial pid line: never parsed
+    (1, "", "lsof: WARNING: can't stat()"),  # non-zero with an error
+    (2, "", ""),                  # other non-zero exit
+    "raise-missing",              # lsof not installed
+    "raise-timeout",              # probe timed out
+])
+def test_f1_failed_listener_probe_is_not_ownership(tmp_path, result):
+    box = Box(job_pid=777)  # our job has a pid and the port answers: only the probe decides
+    box.up = True
+    real = box.runner
+
+    def runner(cmd_, **kw):
+        if cmd_.startswith("lsof"):
+            box.commands.append(cmd_)
+            if result == "raise-missing":
+                raise FileNotFoundError("lsof")
+            if result == "raise-timeout":
+                raise subprocess.TimeoutExpired(cmd_, 15)
+            rc, out, err = result
+            return subprocess.CompletedProcess(cmd_, rc, out, err)
+        return real(cmd_, **kw)
+    box.runner = runner
+    r = box.run(tmp_path / "home")
+    assert r["ok"] is False
+    assert "could not check which process owns it" in r["error"] and "cannot verify" in r["error"]
+    assert "quit" not in r["error"]  # not misreported as a foreign server
+    assert not (tmp_path / "home" / "Library").exists() and box.posts == [] and not box.pulled
+
+
+def test_f1_lsof_nothing_found_is_an_empty_listener_set():
+    def runner(cmd_, **kw):
+        return subprocess.CompletedProcess(cmd_, 1, "", "")
+    assert lo.port_listeners(runner) == set()
+
+
+def test_f1_lsof_failure_is_none_not_empty():
+    def runner(cmd_, **kw):
+        return subprocess.CompletedProcess(cmd_, 1, "p777\n", "")
+    assert lo.port_listeners(runner) is None

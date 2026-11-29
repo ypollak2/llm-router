@@ -76,6 +76,9 @@ def run_setup_local(
     # to start would crash-loop on the bind (KeepAlive) while every probe below succeeded against the foreign
     # server and setup reported success. Refuse before changing anything.
     if lo.is_ready(fetch) and (why := lo.owner_problem(runner, system)):
+        if why.startswith(lo.PROBE_FAILED):
+            return fail(f"127.0.0.1:{lo.PORT} already answers and setup-local could not check which process "
+                        f"owns it ({why}). Nothing was changed.")
         return fail(f"another server already answers on 127.0.0.1:{lo.PORT} and it is not the "
                     f"{lo.LABEL} service ({why}), so that service could not bind "
                     f"the port. `ollama stop` only unloads a model; the server itself must be quit (the process "
