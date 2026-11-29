@@ -18,8 +18,8 @@ import sys
 import tempfile
 import textwrap
 from pathlib import Path
-from tests._child_ollama_guard import guard_pythonpath
 
+from tests._child_ollama_guard import guard_pythonpath
 
 REPO = Path(__file__).resolve().parents[1]
 HOOKS_SRC = REPO / "src" / "llm_router" / "hooks"

@@ -5,6 +5,12 @@ PYTHONPATH from ``src`` alone, and the canary wrote its own ``sitecustomize.py``
 The playwright-compress.py cases loaded a 24B model on the live :11434 and the :11435 runner died of Metal OOM.
 
 These tests read the source of tests/ with ``ast`` and start no process.
+
+LIMITS: the scanner is a lint for the common forms, not a boundary. It does NOT see a ``sitecustomize.py`` made with
+``shutil.copy``/``copyfile``/``copytree``, ``os.replace``/``os.rename``/``os.link`` or ``symlink``, a file name built
+by concatenation or ``format`` (``"site" + "customize.py"``), a PYTHONPATH set through an alias of ``os.environ`` that
+is not a plain name/subscript/``setdefault``/``putenv``/``update``, or a write to a handle opened earlier than the
+statement that writes it.
 """
 
 from __future__ import annotations
@@ -20,7 +26,10 @@ import pytest
 from tests import _bind_support, _child_ollama_guard as guard
 
 TESTS = Path(__file__).resolve().parent
-HELPERS = ("guard_pythonpath", "guarded_sitecustomize")
+#: Each rule accepts only its own helper: a PYTHONPATH value needs guard_pythonpath, a sitecustomize write needs
+#: guarded_sitecustomize (the other one proves nothing about that site).
+PATH_HELPER = "guard_pythonpath"
+SITE_HELPER = "guarded_sitecustomize"
 
 #: (file, text on the site's own line, reason). A site is excused only when its file AND line match, so a new
 #: unguarded site in the same file still fails. An entry that matches no site fails ``test_exceptions_are_all_used``.
@@ -54,12 +63,12 @@ def _files() -> list[Path]:
     return sorted(p for p in TESTS.rglob("*.py") if "__pycache__" not in p.parts)
 
 
-def _has_helper_call(node: ast.AST) -> bool:
-    """True when ``node`` contains an actual CALL of a helper (naming one is not enough)."""
+def _has_helper_call(node: ast.AST, helper: str) -> bool:
+    """True when ``node`` contains an actual CALL of ``helper`` (naming it is not enough)."""
     for sub in ast.walk(node):
         if isinstance(sub, ast.Call):
             f = sub.func
-            if (isinstance(f, ast.Name) and f.id in HELPERS) or (isinstance(f, ast.Attribute) and f.attr in HELPERS):
+            if (isinstance(f, ast.Name) and f.id == helper) or (isinstance(f, ast.Attribute) and f.attr == helper):
                 return True
     return False
 
@@ -70,7 +79,7 @@ def _is_const(node: ast.AST, value: str) -> bool:
 
 def pythonpath_sites(tree: ast.AST) -> list[tuple[int, ast.AST]]:
     """(line, value expression) of every place the source sets a PYTHONPATH: a dict key, a keyword argument,
-    ``env["PYTHONPATH"] = ...`` or ``setenv("PYTHONPATH", ...)``."""
+    ``env["PYTHONPATH"] = ...`` / ``+= ...``, or ``setenv`` / ``setdefault`` / ``putenv("PYTHONPATH", ...)``."""
     out: list[tuple[int, ast.AST]] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Dict):
@@ -78,8 +87,12 @@ def pythonpath_sites(tree: ast.AST) -> list[tuple[int, ast.AST]]:
         elif isinstance(node, ast.Call):
             out += [(kw.value.lineno, kw.value) for kw in node.keywords if kw.arg == "PYTHONPATH"]
             f = node.func
-            if isinstance(f, ast.Attribute) and f.attr == "setenv" and len(node.args) >= 2 and _is_const(node.args[0], "PYTHONPATH"):
+            if (isinstance(f, ast.Attribute) and f.attr in ("setenv", "setdefault", "putenv") and len(node.args) >= 2
+                    and _is_const(node.args[0], "PYTHONPATH")):
                 out.append((node.lineno, node.args[1]))
+        elif isinstance(node, ast.AugAssign):
+            if isinstance(node.target, ast.Subscript) and _is_const(node.target.slice, "PYTHONPATH"):
+                out.append((node.lineno, node.value))
         elif isinstance(node, ast.Assign):
             for t in node.targets:
                 if isinstance(t, ast.Subscript) and _is_const(t.slice, "PYTHONPATH"):
@@ -91,8 +104,9 @@ def sitecustomize_writes(tree: ast.AST) -> list[tuple[int, ast.AST]]:
     """(line, the node that must contain a helper call) of every write to a ``sitecustomize.py``:
 
     * ``<path>.write_text(text)`` / ``write_bytes`` -- the node is the text argument;
-    * ``open(<path>, ...)`` (also ``Path.open``) -- the node is the whole statement it sits in
-      (``with open(...) as fh: fh.write(...)`` and ``open(...).write(...)``).
+    * ``open(<path>, ...)`` (also ``Path.open``) -- one entry per ``.write(...)``/``writelines(...)`` call in the
+      statement it sits in (``with open(...) as fh: fh.write(...)``, ``open(...).write(...)``), the node being that
+      call's argument; a statement with no write call gets an empty node, so it is flagged.
 
     ``<path>`` is an expression naming "sitecustomize.py", or a variable assigned from one.
     """
@@ -118,18 +132,20 @@ def sitecustomize_writes(tree: ast.AST) -> list[tuple[int, ast.AST]]:
         f = node.func
         if isinstance(f, ast.Attribute) and f.attr in ("write_text", "write_bytes") and refers(f.value):
             out.append((node.lineno, node.args[0] if node.args else node))
-        elif isinstance(f, ast.Name) and f.id == "open" and node.args and refers(node.args[0]):
-            out.append((node.lineno, statements[id(node)]))
-        elif isinstance(f, ast.Attribute) and f.attr == "open" and refers(f.value):
-            out.append((node.lineno, statements[id(node)]))
+        elif (isinstance(f, ast.Name) and f.id == "open" and node.args and refers(node.args[0])) or (
+                isinstance(f, ast.Attribute) and f.attr == "open" and refers(f.value)):
+            writes = [w for w in ast.walk(statements[id(node)])
+                      if isinstance(w, ast.Call) and isinstance(w.func, ast.Attribute)
+                      and w.func.attr in ("write", "writelines") and w.args]
+            out += [(node.lineno, w.args[0]) for w in writes] or [(node.lineno, ast.Constant(None))]
     return out
 
 
 def unguarded(text: str) -> tuple[list[int], list[int]]:
     """Lines of the PYTHONPATH sites and of the sitecustomize writes in ``text`` that carry no helper call."""
     tree = ast.parse(text)
-    return ([n for n, v in pythonpath_sites(tree) if not _has_helper_call(v)],
-            [n for n, v in sitecustomize_writes(tree) if not _has_helper_call(v)])
+    return ([n for n, v in pythonpath_sites(tree) if not _has_helper_call(v, PATH_HELPER)],
+            [n for n, v in sitecustomize_writes(tree) if not _has_helper_call(v, SITE_HELPER)])
 
 
 def _scan() -> tuple[dict[str, list[int]], dict[str, list[int]], int, set[tuple[str, str]]]:
@@ -143,11 +159,11 @@ def _scan() -> tuple[dict[str, list[int]], dict[str, list[int]], int, set[tuple[
         tree = ast.parse(text, filename=str(path))
         lines = text.splitlines()
         rel = str(path.relative_to(TESTS))
-        for sites, bad, exceptions in ((pythonpath_sites(tree), bad_path, PYTHONPATH_EXCEPTIONS),
-                                       (sitecustomize_writes(tree), bad_site, SITECUSTOMIZE_EXCEPTIONS)):
+        for sites, bad, exceptions, helper in ((pythonpath_sites(tree), bad_path, PYTHONPATH_EXCEPTIONS, PATH_HELPER),
+                                               (sitecustomize_writes(tree), bad_site, SITECUSTOMIZE_EXCEPTIONS, SITE_HELPER)):
             for line, value in sites:
                 seen += 1
-                if _has_helper_call(value):
+                if _has_helper_call(value, helper):
                     continue
                 hit = [(f, t) for f, t, _ in exceptions if f == rel and t in lines[line - 1]]
                 if hit:
@@ -196,6 +212,10 @@ _REJECTED_WRITES = {
     "open().write()": 'open(shim / "sitecustomize.py", "w").write(src)\n',
     "Path.open": 'with (shim / "sitecustomize.py").open("w") as fh:\n    fh.write(src)\n',
     "helper named, not called": '(shim / "sitecustomize.py").write_text(guarded_sitecustomize)\n',
+    "wrong helper": '(shim / "sitecustomize.py").write_text(guard_pythonpath(src))\n',
+    "helper elsewhere in the with-body": ('with open(shim / "sitecustomize.py", "w") as fh:\n'
+                                          '    other = guarded_sitecustomize(a)\n    fh.write(src)\n'),
+    "open with no write call": 'fh = open(shim / "sitecustomize.py", "w")\n',
     "direct write_text": '(shim / "sitecustomize.py").write_text("x = 1\\n")\n',
 }
 _ACCEPTED_WRITES = {
@@ -218,6 +238,13 @@ def test_the_scanner_accepts_a_guarded_sitecustomize_write(name):
 
 @pytest.mark.parametrize("text, bad", [
     ('env["PYTHONPATH"] = "x"', True),
+    ('env["PYTHONPATH"] = guarded_sitecustomize(x)', True),
+    ('env["PYTHONPATH"] += ":x"', True),
+    ('env.setdefault("PYTHONPATH", "x")', True),
+    ('os.putenv("PYTHONPATH", "x")', True),
+    ('env["PYTHONPATH"] += guard_pythonpath(x)', False),
+    ('env.setdefault("PYTHONPATH", guard_pythonpath(x))', False),
+    ('os.putenv("PYTHONPATH", guard_pythonpath(x))', False),
     ('env = {"PYTHONPATH": guard_pythonpath}', True),
     ('env = dict(os.environ, PYTHONPATH=str(src))', True),
     ('monkeypatch.setenv("PYTHONPATH", SRC)', True),

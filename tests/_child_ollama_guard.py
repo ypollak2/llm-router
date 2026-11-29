@@ -122,8 +122,9 @@ def guarded_sitecustomize(own_source: str) -> str:
     child gets (see ``_forced_source``); with it off (a ``requires_ollama`` test) it stays flag-conditional.
 
     ``own_source`` is compiled as a unit of its own and run in the module namespace, so a source that starts with
-    ``from __future__ import ...`` (a SyntaxError after any other statement) still works, and its syntax errors
-    surface as they would in a plain ``sitecustomize.py``.
+    ``from __future__ import ...`` (a SyntaxError after any other statement) still works. A syntax error in
+    ``own_source`` is raised when the child starts (``site`` prints "Error in sitecustomize" and carries on without
+    the shim), not when this text is built: ``compile`` the result in the test to catch it early.
     """
     guard = SITECUSTOMIZE_SOURCE
     if os.environ.get(FLAG) == "1" and os.environ.get(LOG_ENV):
