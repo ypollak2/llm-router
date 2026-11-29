@@ -61,11 +61,19 @@ class Box:
     """A fake machine: a launchd that records commands, an Ollama that comes up after activation."""
 
     def __init__(self, *, total_gb=48.0, tags=(), peer_models=(), ollama="/opt/homebrew/bin/ollama",
-                 activate_rc=0, comes_up=True, pull_ok=True):
+                 activate_rc=0, comes_up=True, pull_ok=True, foreign_server=False, job_pid=None, listener="auto",
+                 proxy_args=None, proxy_rc=0, proxy_out=None):
         self.total_gb, self.ollama = total_gb, ollama
         self.tags, self.peer_models = list(tags), list(peer_models)
         self.activate_rc, self.comes_up, self.pull_ok = activate_rc, comes_up, pull_ok
-        self.up = False
+        # foreign_server: a server NOT supervised by our launchd job already holds :11435.
+        self.up = foreign_server
+        self.job_pid = job_pid          # what `launchctl print` reports for our job (None = no pid line)
+        self.job_follows_activation = job_pid is None and not foreign_server
+        # pid LISTENing on :11435: "auto" = our job's pid; a foreign server is some other pid.
+        self.listener = 999 if foreign_server and listener == "auto" else listener
+        self.steal_on_post = False      # ownership changes hands during setup
+        self.proxy_args, self.proxy_rc, self.proxy_out = proxy_args, proxy_rc, proxy_out
         self.resident = False
         self.commands: list = []
         self.posts: list = []
@@ -96,13 +104,33 @@ class Box:
 
     def post(self, url, body):
         self.posts.append((url, body))
+        if self.steal_on_post:
+            self.listener = 999
         self.resident = True
         return {"done": True}
 
     def runner(self, cmd_, **kw):
         self.commands.append(cmd_)
+        if cmd_.startswith("lsof"):
+            pid = self.job_pid if self.listener == "auto" else self.listener
+            return subprocess.CompletedProcess(cmd_, 0 if pid else 1, f"p{pid}\n" if pid else "", "")
+        if (pd.LABEL in cmd_ or "llm_router-proxy" in cmd_) and (cmd_.startswith("launchctl print") or cmd_.startswith("systemctl --user show")):
+            if self.proxy_out is not None:
+                return subprocess.CompletedProcess(cmd_, self.proxy_rc, self.proxy_out, "")
+            if self.proxy_args is None or self.proxy_rc:
+                return subprocess.CompletedProcess(cmd_, self.proxy_rc or 113, "", "not found")
+            body = "".join(f"\t\t{a}\n" for a in self.proxy_args)
+            return subprocess.CompletedProcess(
+                cmd_, 0, f"{pd.LABEL} = {{\n\tstate = running\n\targuments = {{\n{body}\t}}\n\tpid = 55\n}}\n", "")
+        if cmd_.startswith("launchctl print") or cmd_.startswith("systemctl --user show"):
+            if self.job_pid is None:
+                return subprocess.CompletedProcess(cmd_, 113, "", "not found")
+            out = f"{lo.LABEL} = {{\n\tstate = running\n\tpid = {self.job_pid}\n}}\n"
+            return subprocess.CompletedProcess(cmd_, 0, out if "launchctl" in cmd_ else f"{self.job_pid}\n", "")
         if self.activate_rc == 0 and self.comes_up:
             self.up = True
+            if self.job_follows_activation:
+                self.job_pid = 4242
         return subprocess.CompletedProcess(cmd_, self.activate_rc, "", "boom" if self.activate_rc else "")
 
     def stream(self, url, body):
@@ -181,7 +209,7 @@ def test_peer_that_fits_is_allowed(tmp_path):
 
 
 def test_peer_check_skipped_when_our_model_is_already_resident(tmp_path):
-    box = Box(total_gb=48.0, peer_models=[{"model": "big", "size": 30e9}])
+    box = Box(total_gb=48.0, peer_models=[{"model": "big", "size": 30e9}], job_pid=777)  # our job serves it
     box.up = box.resident = True
     assert box.run(tmp_path / "home")["ok"] is True
 
@@ -225,8 +253,8 @@ def test_interactive_yes_proceeds(tmp_path):
 
 
 def test_already_downloaded_model_says_so_and_skips_the_pull(tmp_path, capsys):
-    box = Box(tags=[lo.MODEL])
-    box.up = True  # a server is already answering, e.g. a re-run
+    box = Box(tags=[lo.MODEL], job_pid=777)
+    box.up = True  # our own job is already serving, e.g. a re-run
     r = box.run(tmp_path / "home")
     assert r["ok"] is True and box.pulled is False and any("already downloaded" in a for a in r["actions"])
 
@@ -254,10 +282,10 @@ def test_happy_path_darwin(tmp_path):
     assert body["keep_alive"] == -1 and body["options"]["num_ctx"] == 131072 and body["model"] == lo.MODEL
     assert body["stream"] is False
     env = (_state(tmp_path) / ".env").read_text()
-    for k, v in lo.ENV_KEYS.items():
+    for k, v in lo.env_wanted(home).items():
         assert f"{k}={v}\n" in env
     s = lo.read_sentinel()
-    assert s["model"] == lo.MODEL and s["port"] == 11435 and s["env_written"] == lo.ENV_KEYS
+    assert s["model"] == lo.MODEL and s["port"] == 11435 and s["env_written"] == lo.env_wanted(home)
     # only GET probes of our own server plus the generate POST were sent to :11435
     assert all(u.startswith(lo.URL) or u.endswith("/api/ps") for u in box.fetched)
 
@@ -310,7 +338,7 @@ def test_a_rerun_is_idempotent(tmp_path):
     first = (_state(tmp_path) / ".env").read_text()
     assert box.run(home)["ok"]
     assert (_state(tmp_path) / ".env").read_text() == first  # keys not appended twice
-    assert lo.read_sentinel()["env_written"] == lo.ENV_KEYS  # the re-run wrote nothing but must not forget run 1
+    assert lo.read_sentinel()["env_written"] == lo.env_wanted(home)  # the re-run wrote nothing but must not forget run 1
 
 
 # ── window: the num_ctx question ────────────────────────────────────────────
@@ -337,7 +365,8 @@ def test_explicit_env_value_is_never_overridden_and_survives_uninstall(tmp_path)
     r = box.run(home)
     assert r["ok"], r
     written = lo.read_sentinel()["env_written"]
-    assert "LLM_ROUTER_LOCAL_MODEL_URL" not in written and set(written) == {"LLM_ROUTER_LOCAL_MODEL", "LLM_ROUTER_WINDOW_STEP"}
+    assert "LLM_ROUTER_LOCAL_MODEL_URL" not in written and set(written) == {
+        "LLM_ROUTER_LOCAL_MODEL", "LLM_ROUTER_WINDOW_STEP", "LLM_ROUTER_RUNNER_LAUNCHD_LABEL", "LLM_ROUTER_RUNNER_LOG"}
     assert any("Kept your existing LLM_ROUTER_LOCAL_MODEL_URL" in a for a in r["actions"])
     sl.uninstall_local_ollama(home=home, system="Darwin", runner=box.runner)
     left = (state / ".env").read_text()
@@ -352,14 +381,14 @@ def test_a_value_set_in_the_process_environment_wins_too(tmp_path):
     assert "WINDOW_STEP" not in (_state(tmp_path) / ".env").read_text()
 
 
-def test_uninstall_after_a_rerun_removes_all_three_keys(tmp_path):
+def test_uninstall_after_a_rerun_removes_every_key_it_wrote(tmp_path):
     home = tmp_path / "home"
     box = Box()
     assert box.run(home)["ok"]
     assert box.run(home)["ok"]  # re-run: finds the keys set, writes none
     sl.uninstall_local_ollama(home=home, system="Darwin", runner=box.runner)
     left = (_state(tmp_path) / ".env").read_text()
-    assert not any(k in left for k in lo.ENV_KEYS), left
+    assert not any(k in left for k in lo.env_wanted(home)), left
 
 
 def test_peer_urls_include_the_quality_gate_list(monkeypatch):
@@ -523,8 +552,6 @@ def test_doctor_rows_all_ok():
     ({"fetch": lambda u: None}, "answers on :11435"),  # server down: not resident either (2 rows)
     ({"fetch": lambda u: {"models": []} if u.endswith("/api/ps") else {"v": 1}}, "resident"),
     ({"port_up": lambda p: False}, "shim"),
-    ({"settings_base_url": None}, "ANTHROPIC_BASE_URL"),
-    ({"settings_base_url": "https://corp.example.com"}, "ANTHROPIC_BASE_URL"),
     ({"environ": {}}, "LLM_ROUTER_LOCAL_MODEL_URL"),
     ({"ledger_rows": []}, "served locally"),
     ({"ledger_rows": [{"ts": NOW - 90000, "decision": ledger.DECISION_SERVED}]}, "served locally"),
@@ -600,6 +627,10 @@ def _preload(box, home, *, retries=3, peers=("http://127.0.0.1:11434",), probe=N
                           retries=retries, interval_s=0.0)
 
 
+def _kicks(box):
+    return [c for c in box.commands if "kickstart" in c]
+
+
 def _log_text():
     return (_state_dir() / "logs" / "local-ollama-preload.log").read_text()
 
@@ -636,7 +667,7 @@ def test_preload_success_loads_pinned_at_the_proxy_window_and_logs_one_line(tmp_
     assert _preload(box, tmp_path) == 0
     _url, body = box.posts[0]
     assert body["keep_alive"] == -1 and body["options"]["num_ctx"] == lo.WINDOW
-    assert box.commands == []  # no proxy sentinel: nothing restarted
+    assert _kicks(box) == []  # no proxy sentinel: nothing restarted
     log = _log_text().splitlines()
     assert len(log) == 1 and "rc=0" in log[0]
 
@@ -668,7 +699,7 @@ def test_preload_peer_refusal_skips_the_load_and_the_restart(tmp_path):
     box = Box(peer_models=[{"model": "qwen3-coder:30b", "size": 20e9}])
     box.up = True
     assert _preload(box, tmp_path) == 1
-    assert box.posts == [] and box.commands == []
+    assert box.posts == [] and _kicks(box) == []
     assert "not loading" in _log_text()
 
 
@@ -676,11 +707,11 @@ def test_preload_kickstarts_the_proxy_only_when_its_sentinel_exists(tmp_path):
     _fresh_sentinel()
     box = Box()
     box.up = True
-    assert _preload(box, tmp_path) == 0 and box.commands == []
+    assert _preload(box, tmp_path) == 0 and _kicks(box) == []
     pd.write_sentinel(port=8787, steps="off", tiers="conversation", label=pd.LABEL, system="Darwin")
     assert _preload(box, tmp_path) == 0
-    assert len(box.commands) == 1
-    assert f"kickstart -k gui/$(id -u)/{pd.LABEL}" in box.commands[0] and "bootout" not in box.commands[0]
+    assert len(_kicks(box)) == 1
+    assert f"kickstart -k gui/$(id -u)/{pd.LABEL}" in _kicks(box)[0] and "bootout" not in _kicks(box)[0]
 
 
 def test_preload_failed_proxy_restart_is_non_zero(tmp_path):
@@ -695,6 +726,271 @@ def test_cli_preload_flag_dispatches_to_run_preload(monkeypatch):
     seen = []
     monkeypatch.setattr(sl, "run_preload", lambda **kw: seen.append(kw) or 7)
     assert sl.cmd_setup_local(["--preload"]) == 7 and len(seen) == 1
+
+
+
+# ── F1: a foreign server on :11435 ───────────────────────────────────────────
+
+def test_f1_foreign_server_on_the_port_is_refused_and_changes_nothing(tmp_path):
+    box = Box(foreign_server=True)  # answers on :11435, our launchd job has no pid
+    r = box.run(tmp_path / "home")
+    assert r["ok"] is False
+    assert "11435" in r["error"] and "ollama stop" in r["error"] and "quit" in r["error"]
+    assert not (tmp_path / "home" / "Library").exists() and not lo.sentinel_path().exists()
+    assert not (_state(tmp_path) / ".env").exists() and box.posts == [] and not box.pulled
+    assert all(c.startswith(("launchctl print", "lsof")) for c in box.commands)  # only read-only probes ran
+
+
+def test_f1_refusal_happens_before_the_consent_prompt(tmp_path):
+    box = Box(foreign_server=True)
+    r = box.run(tmp_path / "home", yes=False, tty=False)
+    assert "answers on 127.0.0.1:11435" in r["error"] and "not interactive" not in r["error"]
+
+
+def test_f1_our_own_job_already_serving_is_a_clean_rerun(tmp_path):
+    box = Box(job_pid=777)  # port answers AND our job's pid is the listener
+    box.up = True
+    r = box.run(tmp_path / "home")
+    assert r["ok"] is True, r
+
+
+def test_f1_job_pid_with_a_different_listener_is_refused(tmp_path):
+    """Transient crash-loop pid: launchd shows a pid for our job while a foreign server holds the port."""
+    box = Box(job_pid=777, listener=999)
+    box.up = True
+    r = box.run(tmp_path / "home")
+    assert r["ok"] is False and "pid 777" in r["error"] and "999" in r["error"]
+    assert not (tmp_path / "home" / "Library").exists() and box.posts == [] and not box.pulled
+
+
+def test_f1_two_listeners_are_not_ours(tmp_path):
+    box = Box(job_pid=777)
+    box.up = True
+    box.runner_orig = box.runner
+    real = box.runner
+
+    def two(cmd_, **kw):
+        if cmd_.startswith("lsof"):
+            return subprocess.CompletedProcess(cmd_, 0, "p777\np999\n", "")
+        return real(cmd_, **kw)
+    box.runner = two
+    assert box.run(tmp_path / "home")["ok"] is False
+
+
+def test_f1_listener_that_is_not_the_job_after_activation_fails(tmp_path):
+    box = Box()
+    real = box.runner
+
+    def runner(cmd_, **kw):
+        r = real(cmd_, **kw)
+        if cmd_.startswith("lsof"):
+            return subprocess.CompletedProcess(cmd_, 0, "p999\n", "")   # job has 4242, listener is foreign
+        return r
+    box.runner = runner
+    r = box.run(tmp_path / "home")
+    assert r["ok"] is False and "4242" in r["error"] and "999" in r["error"]
+    assert box.posts == [] and not box.pulled and not (_state(tmp_path) / ".env").exists()
+
+
+def test_f1_ownership_lost_during_setup_is_not_reported_as_success(tmp_path):
+    box = Box()
+    box.steal_on_post = True   # a foreign server takes the port between activation and the final check
+    r = box.run(tmp_path / "home")
+    assert r["ok"] is False and "changed hands" in r["error"]
+    assert not (_state(tmp_path) / ".env").exists()
+
+
+def test_f1_job_without_a_pid_after_activation_is_a_failure_not_a_success(tmp_path):
+    """The crash-loop shape: activation exits 0, the port answers (a server that appeared meanwhile),
+    but launchctl shows no pid for our job."""
+    box = Box()
+    box.job_follows_activation = False  # activation never yields a pid; `up` still flips true
+    r = box.run(tmp_path / "home")
+    assert r["ok"] is False and "no running process" in r["error"] and "11435" in r["error"]
+    assert box.posts == [] and not box.pulled and not (_state(tmp_path) / ".env").exists()
+
+
+def test_f1_happy_path_reports_the_service_pid(tmp_path):
+    r = Box().run(tmp_path / "home")
+    assert r["ok"] and any("service pid 4242" in a for a in r["actions"]), r
+
+
+def test_f1_linux_foreign_server_is_refused_too(tmp_path):
+    box = Box(foreign_server=True)
+    r = box.run(tmp_path / "home", system="Linux")
+    assert r["ok"] is False and "11435" in r["error"]
+    assert box.commands[0] == "systemctl --user show -p MainPID --value llm_router-local-ollama"
+
+
+@pytest.mark.parametrize("out,rc,want", [
+    ("x = {\n\tstate = running\n\tpid = 812\n}", 0, 812),
+    ("x = {\n\tstate = spawn scheduled\n}", 0, None),
+    ("", 113, None),
+    ("x = {\n\tlast exit code = 1\n\tpid = 0\n}", 0, None),
+])
+def test_f1_job_pid_parses_launchctl_print(out, rc, want):
+    run = lambda c, **k: subprocess.CompletedProcess(c, rc, out, "")  # noqa: E731
+    assert lo.job_pid(run, "Darwin") == want
+
+
+def test_f1_job_pid_survives_a_runner_that_raises():
+    def boom(*a, **k):
+        raise OSError("no launchctl")
+    assert lo.job_pid(boom, "Darwin") is None
+
+
+# ── F2: env keys for the launchd-label repair ────────────────────────────────
+
+def test_f2_setup_writes_the_label_and_runner_log_keys_when_unset(tmp_path):
+    home = tmp_path / "home"
+    assert Box().run(home)["ok"]
+    env = (_state(tmp_path) / ".env").read_text()
+    assert f"LLM_ROUTER_RUNNER_LAUNCHD_LABEL={lo.LABEL}\n" in env
+    assert f"LLM_ROUTER_RUNNER_LOG={home}/.llm-router/logs/local-ollama.err.log\n" in env
+
+
+def test_f2_an_explicit_runner_log_or_label_is_never_overridden(tmp_path):
+    home = tmp_path / "home"
+    r = Box().run(home, environ={"LLM_ROUTER_RUNNER_LOG": "/mine.log", "LLM_ROUTER_RUNNER_LAUNCHD_LABEL": "x.y"})
+    assert r["ok"]
+    env = (_state(tmp_path) / ".env").read_text()
+    assert "RUNNER_LOG" not in env and "RUNNER_LAUNCHD_LABEL" not in env
+
+
+# ── F3: the login preload restarts a hand-installed local-agent proxy ─────────
+
+_LA = ["/py", "-m", "llm_router.proxy.server", "--serve", "local-agent", "--ollama-url", "http://127.0.0.1:11435"]
+
+
+def test_f3_preload_kickstarts_a_loaded_local_agent_proxy_without_the_sentinel(tmp_path):
+    _fresh_sentinel()
+    box = Box(proxy_args=_LA)
+    box.up = True
+    assert pd.read_sentinel() is None
+    assert _preload(box, tmp_path) == 0
+    assert len(_kicks(box)) == 1 and f"kickstart -k gui/$(id -u)/{pd.LABEL}" in _kicks(box)[0]
+    assert "proxy restarted" in _log_text()
+
+
+@pytest.mark.parametrize("args,why", [
+    (["/py", "--serve", "local-agent", "--ollama-url", "http://127.0.0.1:11434"], "not on :11435"),
+    (["/py", "--ollama-url", "http://127.0.0.1:11435"], "not --serve local-agent"),
+    (["/py", "--serve", "local-agent"], "not on :11435"),
+    (["/py", "--serve", "tiers", "--ollama-url", "http://127.0.0.1:11435"], "not --serve local-agent"),
+    # argparse: the LATER option wins
+    (["/py", "--serve", "local-agent", "--serve", "tiers", "--ollama-url", "http://127.0.0.1:11435"], "not --serve"),
+    (["/py", "--serve", "local-agent", "--ollama-url", "http://127.0.0.1:11435", "--ollama-url",
+      "http://127.0.0.1:11434"], "not on :11435"),
+    (["/py", "--serve=local-agent", "--ollama-url=http://127.0.0.1:11434"], "not on :11435"),
+    (["/py", "--serve", "local-agent", "--ollama-url", "http://127.0.0.1:notaport"], "not on :11435"),
+    (["/py", "--serve", "local-agent", "--ollama-url"], "not on :11435"),
+])
+def test_f3_other_loaded_proxy_shapes_are_not_restarted_and_say_why(tmp_path, args, why):
+    _fresh_sentinel()
+    box = Box(proxy_args=args)
+    box.up = True
+    assert _preload(box, tmp_path) == 0 and _kicks(box) == []
+    assert "proxy not restarted" in _log_text() and why in _log_text()
+
+
+def test_f3_last_option_wins_in_favour_of_local_agent(tmp_path):
+    _fresh_sentinel()
+    box = Box(proxy_args=["/py", "--serve", "tiers", "--serve=local-agent", "--ollama-url",
+                          "http://127.0.0.1:11434", "--ollama-url=http://127.0.0.1:11435"])
+    box.up = True
+    assert _preload(box, tmp_path) == 0 and len(_kicks(box)) == 1
+
+
+def test_f3_the_disk_plist_is_not_consulted(tmp_path):
+    """The file on disk says local-agent:11435, the loaded job does not: no restart."""
+    import plistlib
+    _fresh_sentinel()
+    d = tmp_path / "Library" / "LaunchAgents"
+    d.mkdir(parents=True)
+    (d / f"{pd.LABEL}.plist").write_bytes(plistlib.dumps({"Label": pd.LABEL, "ProgramArguments": _LA}))
+    box = Box(proxy_args=["/py", "--serve", "tiers"])
+    box.up = True
+    assert _preload(box, tmp_path) == 0 and _kicks(box) == []
+    # and the inverse: no file on disk, loaded job is local-agent -> restart
+    box2 = Box(proxy_args=_LA)
+    box2.up = True
+    assert _preload(box2, tmp_path / "nowhere") == 0 and len(_kicks(box2)) == 1
+
+
+@pytest.mark.parametrize("kw,why", [
+    ({"proxy_args": None}, "not loaded"),                                  # launchctl print rc 113
+    ({"proxy_args": _LA, "proxy_rc": 1}, "not loaded"),                    # non-zero exit with output
+    ({"proxy_out": "garbage with no arguments block\n"}, "could not be parsed"),
+    ({"proxy_out": "x = {\n\targuments = {\n\t}\n}\n"}, "could not be parsed"),   # empty block
+])
+def test_f3_unloaded_or_unparsable_job_is_not_restarted_and_is_logged(tmp_path, kw, why):
+    _fresh_sentinel()
+    box = Box(**kw)
+    box.up = True
+    assert _preload(box, tmp_path) == 0 and _kicks(box) == []
+    assert "proxy not restarted" in _log_text() and why in _log_text()
+
+
+def test_f3_failed_kickstart_of_a_local_agent_proxy_is_non_zero(tmp_path):
+    _fresh_sentinel()
+    box = Box(proxy_args=_LA, activate_rc=1)
+    box.up = True
+    assert _preload(box, tmp_path) == 1 and "could not restart the proxy" in _log_text()
+
+
+def test_f3_linux_reads_execstart_of_the_loaded_unit(tmp_path):
+    _fresh_sentinel()
+    out = "{ path=/py ; argv[]=/py -m x --serve local-agent --ollama-url http://127.0.0.1:11435 ; ignore_errors=no }\n"
+    box = Box(proxy_out=out)
+    box.up = True
+    assert sl.run_preload(system="Linux", home=tmp_path, probe_fn=box.probe, fetch=box.fetch, post=box.post,
+                          runner=box.runner, sleep=lambda s: None, peer_urls=[], retries=3, interval_s=0.0) == 0
+    assert len(_kicks(box)) == 0 and any("systemctl --user restart" in c for c in box.commands)
+
+
+# ── F4: doctor row "Claude Code reaches the shim" ─────────────────────────────
+
+def _shim_row(**over):
+    return [r for r in _rows(**over) if "proxy saw traffic" in r[0]][0]
+
+
+def test_f4_settings_loopback_passes_and_says_so():
+    _n, ok, detail = _shim_row(ledger_rows=[])
+    assert ok and "settings.json points at http://127.0.0.1:8787" in detail
+
+
+def test_f4_wrapper_setup_with_recent_ledger_rows_passes_and_says_so():
+    rows = [{"ts": NOW - 3600, "decision": "forwarded"}]
+    _n, ok, detail = _shim_row(settings_base_url=None, ledger_rows=rows)
+    assert ok and "1 proxy ledger row(s) in the last 24 h" in detail and "not set" in detail
+
+
+def test_f4_a_future_timestamp_is_not_evidence():
+    _n, ok, _d = _shim_row(settings_base_url=None, ledger_rows=[{"ts": NOW + 600, "decision": "forwarded"}])
+    assert not ok
+
+
+def test_f4_label_and_detail_claim_traffic_only_not_claude_code():
+    n, ok, detail = _shim_row(settings_base_url=None, ledger_rows=[{"ts": NOW - 60, "decision": "forwarded"}])
+    assert "reaches" not in n and "not proof it is Claude Code" in detail
+
+
+def test_f4_neither_settings_nor_recent_traffic_fails():
+    for rows in ([], [{"ts": NOW - 90000, "decision": "forwarded"}], [{"decision": "forwarded"}]):
+        _n, ok, detail = _shim_row(settings_base_url="https://corp.example.com", ledger_rows=rows)
+        assert not ok and "no proxy ledger row" in detail
+
+
+def test_f4_section_no_longer_says_none_for_a_wrapper_setup(capsys):
+    from llm_router.commands import doctor
+    lo.write_sentinel(system="Darwin", ollama_bin="/x", env_written={})
+    issues: list[str] = []
+    doctor._local_ollama_section(
+        issues, fetch=lambda u: ({"models": [{"model": lo.MODEL}]} if u.endswith("/api/ps") else {"v": 1}),
+        probe_fn=lambda: {"total_gb": 64.0}, port_up=lambda p: True, settings_base_url=None,
+        environ={"LLM_ROUTER_LOCAL_MODEL_URL": lo.URL},
+        ledger_rows=[{"ts": NOW - 5, "decision": ledger.DECISION_SERVED}], now=NOW)
+    assert "NONE" not in capsys.readouterr().out and issues == []
 
 
 # ── the guard ───────────────────────────────────────────────────────────────
@@ -715,3 +1011,68 @@ def test_the_guard_trips_on_a_real_call():
     with pytest.raises(AssertionError, match="real socket.create_connection"):
         pd.proxy_health("127.0.0.1", 1)
     assert REAL_CALLS == ["subprocess.run", "activate_service default runner", "socket.create_connection"]
+
+
+# ── F1: a failed listener probe never authorizes setup (re-review MUST) ─────
+
+@pytest.mark.parametrize("result", [
+    (1, "p777\n", ""),            # non-zero exit with a partial pid line: never parsed
+    (1, "", "lsof: WARNING: can't stat()"),  # non-zero with an error
+    (2, "", ""),                  # other non-zero exit
+    "raise-missing",              # lsof not installed
+    "raise-timeout",              # probe timed out
+])
+def test_f1_failed_listener_probe_is_not_ownership(tmp_path, result):
+    box = Box(job_pid=777)  # our job has a pid and the port answers: only the probe decides
+    box.up = True
+    real = box.runner
+
+    def runner(cmd_, **kw):
+        if cmd_.startswith("lsof"):
+            box.commands.append(cmd_)
+            if result == "raise-missing":
+                raise FileNotFoundError("lsof")
+            if result == "raise-timeout":
+                raise subprocess.TimeoutExpired(cmd_, 15)
+            rc, out, err = result
+            return subprocess.CompletedProcess(cmd_, rc, out, err)
+        return real(cmd_, **kw)
+    box.runner = runner
+    r = box.run(tmp_path / "home")
+    assert r["ok"] is False
+    assert "could not check which process owns it" in r["error"] and "cannot verify" in r["error"]
+    assert "quit" not in r["error"]  # not misreported as a foreign server
+    assert not (tmp_path / "home" / "Library").exists() and box.posts == [] and not box.pulled
+
+
+def test_f1_lsof_nothing_found_is_an_empty_listener_set():
+    def runner(cmd_, **kw):
+        return subprocess.CompletedProcess(cmd_, 1, "", "")
+    assert lo.port_listeners(runner) == set()
+
+
+def test_f1_lsof_failure_is_none_not_empty():
+    def runner(cmd_, **kw):
+        return subprocess.CompletedProcess(cmd_, 1, "p777\n", "")
+    assert lo.port_listeners(runner) is None
+
+
+@pytest.mark.parametrize("stage", ["after_activation", "after_preload"])
+def test_f1_probe_failure_later_in_setup_is_not_called_a_foreign_server(tmp_path, stage):
+    box = Box()          # fresh install: port free at the start, our job comes up with pid 4242
+    real = box.runner
+    calls = {"n": 0}
+
+    def runner(cmd_, **kw):
+        if cmd_.startswith("lsof"):
+            calls["n"] += 1
+            fail_now = (stage == "after_activation" and calls["n"] >= 1) or (stage == "after_preload" and box.posts)
+            if fail_now:
+                box.commands.append(cmd_)
+                return subprocess.CompletedProcess(cmd_, 1, "p4242\n", "lsof: error")
+        return real(cmd_, **kw)
+    box.runner = runner
+    r = box.run(tmp_path / "home")
+    assert r["ok"] is False and "could not check which process owns" in r["error"]
+    assert "Quit" not in r["error"] and "changed hands" not in r["error"]
+    assert not (_state(tmp_path) / ".env").exists()

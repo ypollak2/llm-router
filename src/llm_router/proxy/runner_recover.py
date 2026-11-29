@@ -8,7 +8,9 @@ fast_empty, empty_burst); this module is the repair that ``BackendRecycle`` runs
 
 WHAT. :class:`RunnerRecover` is awaited by ``BackendRecycle`` (which owns the 1-per-10-min limit,
 the in-flight drain and the ledger event). Steps, each fail-closed:
-1. read the pid in ``LLM_ROUTER_RUNNER_PIDFILE``; missing or not a pid -> ``skipped``;
+1. read the pid in ``LLM_ROUTER_RUNNER_PIDFILE``; missing or not a pid -> ``skipped``. With no pidfile path and
+   ``LLM_ROUTER_RUNNER_LAUNCHD_LABEL`` set (what ``setup-local`` writes), the pid is read at repair time from
+   ``launchctl print gui/<uid>/<label>`` ("pid = N"); no pid -> ``skipped`` (``launchd_pid_missing``);
 2. ``lsof -nP -iTCP:<port> -sTCP:LISTEN``: the listener must be that same pid, else ``skipped``.
    The pid is never taken from the port, only checked against it;
 3. SIGTERM only that pid's ``llama-server`` / ``ollama runner`` children (``pgrep -P``, then
@@ -58,12 +60,22 @@ def _is_runner_cmd(command: str) -> bool:
 
 
 def enabled() -> bool:
-    """Kill flag LLM_ROUTER_RUNNER_AUTORECOVER (default on; inert without a pidfile path)."""
+    """Kill flag LLM_ROUTER_RUNNER_AUTORECOVER (default on; inert without a pidfile path or a launchd label)."""
     return os.environ.get("LLM_ROUTER_RUNNER_AUTORECOVER", "1").strip().lower() not in {"0", "false", "off", "no"}
 
 
 def pidfile_path() -> str:
     return os.environ.get("LLM_ROUTER_RUNNER_PIDFILE", "").strip()
+
+
+def launchd_label() -> str:
+    """LLM_ROUTER_RUNNER_LAUNCHD_LABEL: the launchd job that supervises the runner's server (the
+    ``setup-local`` service has no pidfile). Used only when no pidfile path is set."""
+    return os.environ.get("LLM_ROUTER_RUNNER_LAUNCHD_LABEL", "").strip()
+
+
+def repair_configured() -> bool:
+    return bool(pidfile_path() or launchd_label())
 
 
 STRONG_TRIGGERS = frozenset({"fast_empty", "crash_signature", "empty_burst"})   # always recover (D-601)
@@ -134,12 +146,22 @@ def trip_wants_recover(trigger: str | None, error_kind: str | None, *, watch: "O
 
 async def _run(argv: list[str]) -> str:
     """Run one read-only helper (lsof, pgrep, ps); stdout only, '' on any failure."""
+    proc = None
     try:
         proc = await asyncio.create_subprocess_exec(
             *argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         out, _ = await asyncio.wait_for(proc.communicate(), timeout=CMD_TIMEOUT_S)
-        return out.decode("utf-8", "replace")
-    except (OSError, ValueError, asyncio.TimeoutError):
+        # A failed helper's partial stdout is not evidence (e.g. a `launchctl print` error with a stray pid line).
+        return out.decode("utf-8", "replace") if proc.returncode == 0 else ""
+    except asyncio.TimeoutError:
+        if proc is not None:   # kill and reap: no orphan, no zombie
+            try:
+                proc.kill()
+                await proc.wait()
+            except (OSError, ProcessLookupError):
+                pass
+        return ""
+    except (OSError, ValueError):
         return ""
 
 
@@ -155,8 +177,10 @@ async def _reload(url: str, body: dict) -> bool:
 
 class RunnerRecover:
     def __init__(self, pidfile: str, base_url: str, model: str, num_ctx: int | None, *,
-                 run=None, kill=None, reload=None, clock=None) -> None:
+                 run=None, kill=None, reload=None, clock=None, launchd_label: str = "", uid: int | None = None) -> None:
         self.pidfile = pidfile
+        self.launchd_label = "" if pidfile else launchd_label   # a pidfile path wins
+        self._uid = os.getuid() if uid is None else uid
         self._base = base_url   # str, or a callable resolved at recovery time
         self.model = model.removeprefix("ollama/")
         self.num_ctx = num_ctx
@@ -183,12 +207,20 @@ class RunnerRecover:
         self.starts = [t for t in self.starts if t0 - t < HOUR_S]
         if len(self.starts) >= MAX_PER_HOUR:
             return self._row("skipped", "hourly_cap", t0, self.clock, alarm=True)
-        try:
-            pid = int(open(self.pidfile).read().split()[0])
-        except (OSError, ValueError, IndexError):
-            return self._row("skipped", "pidfile_missing_or_invalid", t0, self.clock)
-        if pid <= 1:
-            return self._row("skipped", "pidfile_missing_or_invalid", t0, self.clock)
+        if self.launchd_label:
+            # Read at repair time: the job may have restarted since the proxy started.
+            out = await self._run(["launchctl", "print", f"gui/{self._uid}/{self.launchd_label}"])
+            m = re.search(r"^\s*pid = (\d+)\s*$", out, re.M)
+            pid = int(m.group(1)) if m else 0
+            if pid <= 1:
+                return self._row("skipped", "launchd_pid_missing", t0, self.clock)
+        else:
+            try:
+                pid = int(open(self.pidfile).read().split()[0])
+            except (OSError, ValueError, IndexError):
+                return self._row("skipped", "pidfile_missing_or_invalid", t0, self.clock)
+            if pid <= 1:
+                return self._row("skipped", "pidfile_missing_or_invalid", t0, self.clock)
         listeners = {int(m) for m in re.findall(
             r"^p(\d+)$", await self._run(["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-Fp"]), re.M)}
         if listeners != {pid}:

@@ -1246,19 +1246,27 @@ another Ollama's resident models plus this one would pass 75% of RAM (the same r
 `scripts/release/quality_gate.py`, PR #992; on 2026-11-27, 22.4 GB on :11435 beside an 18.6 GB model on
 :11434 was 40.9 of 51.5 GB and caused Metal out-of-memory n=3 times).
 
-What it does, in order: RAM gate, `ollama` on PATH, peer-memory check, consent (shows the roughly
+What it does, in order: RAM gate, `ollama` on PATH, peer-memory check, a port check (if something
+already answers on :11435 and the pid of `com.llm_router.local-ollama` is not the only listener on it, per
+`lsof`, it refuses with exit 1: the other server must be quit, `ollama stop` only unloads a model), consent (shows the roughly
 22 GB download; without a terminal it needs `--yes`), then a supervised `com.llm_router.local-ollama`
 service (`ollama serve` on 127.0.0.1:11435, `OLLAMA_KEEP_ALIVE=-1`, `OLLAMA_MAX_LOADED_MODELS=1`),
 the pull of `qwen3.6:35b-a3b-coding`, a preload at the window the proxy asks for (131072, keep-alive
--1), and three `.env` keys (`LLM_ROUTER_LOCAL_MODEL_URL`, `LLM_ROUTER_LOCAL_MODEL`,
-`LLM_ROUTER_WINDOW_STEP=131072`) written only when unset. The window is not in the model table (32768);
+-1), and these `.env` keys, each written only when unset: `LLM_ROUTER_LOCAL_MODEL_URL`,
+`LLM_ROUTER_LOCAL_MODEL`, `LLM_ROUTER_WINDOW_STEP=131072`, `LLM_ROUTER_RUNNER_LAUNCHD_LABEL`
+(`com.llm_router.local-ollama`) and `LLM_ROUTER_RUNNER_LOG` (the service's `local-ollama.err.log`). After
+starting the service, and again after the pull and preload, it fails unless the job's pid is the only
+listener on :11435. The two runner keys let the
+proxy's wedge repair find the server pid from `launchctl print gui/<uid>/<label>` when
+`LLM_ROUTER_RUNNER_PIDFILE` is unset (the other safety checks are unchanged). The window is not in the model table (32768);
 it comes from `LLM_ROUTER_WINDOW_STEP`, so the key is part of the setup.
 
 Then `llm-router install --proxy-default`: because setup-local left a sentinel, the main proxy job gets
 `--serve local-agent --local-with-tiers --model ollama/qwen3.6:35b-a3b-coding --ollama-url
 http://127.0.0.1:11435 --trim none --keep-alive -1` after its usual `--steps/--tiers`. An already
 loaded plist is rewritten but not reloaded: unload then load it (never bootout).
-`llm-router doctor` has a "Local routing" block; any failing row prints `local routing: NONE` and
+`llm-router doctor` has a "Local routing" block (its "settings.json ANTHROPIC_BASE_URL is loopback, or the proxy saw traffic in 24 h" row passes on
+either; a ledger row is evidence of proxy traffic, not proof it is Claude Code); any failing row prints `local routing: NONE` and
 the fix. `llm-router uninstall` stops and removes the service, the sentinel and the `.env` lines it
 wrote; the model stays unless `--purge-models`.
 
@@ -1266,7 +1274,9 @@ After a reboot nothing manual is needed: the `com.llm_router.local-ollama` servi
 server, and the one-shot `com.llm_router.local-ollama-preload` login job runs `llm-router setup-local
 --preload`. That waits up to 120 s for :11435, refuses (non-zero, logged, nothing loaded) when another
 Ollama's resident models would overrun GPU memory, loads the model pinned at the proxy's window, and,
-only when proxy-default is installed, restarts `com.llm_router.proxy` (the proxy decides local serving
+when proxy-default is installed, or when the loaded proxy job (`launchctl print`, not the plist file; the
+later of repeated options wins) runs `--serve local-agent` with an `--ollama-url` on :11435 (otherwise the
+log line says why it was not restarted), restarts `com.llm_router.proxy` (the proxy decides local serving
 once at start, so one that started before the model was resident stays tier-only until restarted). One
 line per run goes to `~/.llm-router/logs/local-ollama-preload.log`. Setup writes the preload job's file
 but does not start it; uninstall removes both jobs.
