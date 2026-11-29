@@ -24,6 +24,7 @@ from pathlib import Path
 import pytest
 
 from llm_router import cli
+from tests._child_ollama_guard import guard_pythonpath
 
 _REPO = Path(__file__).resolve().parent.parent
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
@@ -59,7 +60,7 @@ def test_policy_help_creates_no_state_dir_and_shows_its_own_usage(flag, tmp_path
         [sys.executable, "-m", "llm_router.cli", "policy", flag],
         cwd=tmp_path, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=25,
         env={"PATH": "/usr/bin:/bin", "HOME": str(home), "NO_COLOR": "1", "TERM": "dumb",
-             "PYTHONPATH": str(_REPO / "src")},
+             "PYTHONPATH": guard_pythonpath(str(_REPO / "src"))},
     )
     assert r.returncode == 0, r.stderr[-800:]
     assert "diff <policy_a>" in r.stdout, r.stdout
@@ -104,7 +105,7 @@ def test_help_prints_usage_exits_0_and_changes_no_file(argv, flag, tmp_path):
         [sys.executable, "-m", "llm_router.cli", *argv.split(), flag],
         cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=25,
         env={"PATH": "/usr/bin:/bin", "HOME": str(home), "NO_COLOR": "1", "TERM": "dumb",
-             "PYTHONPATH": str(_REPO / "src"), "OLLAMA_HOST": "127.0.0.1:9",
+             "PYTHONPATH": guard_pythonpath(str(_REPO / "src")), "OLLAMA_HOST": "127.0.0.1:9",
              "OLLAMA_BASE_URL": "http://127.0.0.1:9"},
     )
     out = _ANSI.sub("", r.stdout + r.stderr)
@@ -122,7 +123,7 @@ def test_unknown_subcommand_with_help_is_still_an_error(flag):
     r = subprocess.run(
         [sys.executable, "-m", "llm_router.cli", "nosuchcmd", flag],
         stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=25,
-        env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "PYTHONPATH": str(_REPO / "src")},
+        env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "PYTHONPATH": guard_pythonpath(str(_REPO / "src"))},
     )
     assert r.returncode == 2 and "unknown command 'nosuchcmd'" in r.stderr
 

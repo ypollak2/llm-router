@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from llm_router import env_loader
+from tests._child_ollama_guard import guard_pythonpath
 
 REPO = Path(__file__).resolve().parent.parent
 HOOKS = REPO / "src" / "llm_router" / "hooks"
@@ -198,7 +199,7 @@ def test_a_fresh_cli_process_honours_dotenv(home):
     )
     child_env = {k: v for k, v in os.environ.items() if k != KEY}
     child_env.update(LLM_ROUTER_HOME=str(home.router), HOME=str(home.user),
-                     PYTHONPATH=str(REPO / "src"))
+                     PYTHONPATH=guard_pythonpath(str(REPO / "src")))
     out = subprocess.run([sys.executable, "-c", code], cwd=home.cwd, env=child_env,
                          capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stderr

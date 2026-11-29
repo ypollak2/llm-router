@@ -19,6 +19,7 @@ import pytest
 
 from llm_router.toolkit import local_gate as g
 from llm_router.toolkit.adapters.ollama import LocalModelConflict
+from tests._child_ollama_guard import guard_pythonpath
 
 URL = "http://localhost:11999"  # never contacted: the gate only locks files
 SRC = str(Path(g.__file__).resolve().parents[2])
@@ -75,7 +76,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("LLM_ROUTER_LOCAL_GATE_DIR", str(tmp_path / "gate"))
     monkeypatch.setenv("LLM_ROUTER_LOCAL_QUEUE", "on")
     monkeypatch.setenv("LLM_ROUTER_LOCAL_SLOTS", "1")
-    monkeypatch.setenv("PYTHONPATH", SRC)
+    monkeypatch.setenv("PYTHONPATH", guard_pythonpath(SRC))
     g._FS_CACHE.clear()
     monkeypatch.setattr(g, "_fstype_for", lambda p: "apfs")  # tmp may be any fs; fs tests patch their own
     return tmp_path
@@ -432,7 +433,7 @@ def test_kill_switch_default_off_is_a_noop_without_row(env, procs, monkeypatch, 
     # a fresh process that never had the queue on touches nothing at all
     fresh = env / "fresh"
     (fresh / "home").mkdir(parents=True)
-    e = {"HOME": str(fresh / "home"), "LLM_ROUTER_LOCAL_GATE_DIR": str(fresh / "gate"), "PYTHONPATH": SRC,
+    e = {"HOME": str(fresh / "home"), "LLM_ROUTER_LOCAL_GATE_DIR": str(fresh / "gate"), "PYTHONPATH": guard_pythonpath(SRC),
          "PATH": os.environ.get("PATH", "")}
     code = ("import time; from llm_router.toolkit import local_gate as g; "
             "a = g.admit('%s', time.monotonic() + 1); assert a.disabled; a.release()" % URL)

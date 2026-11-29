@@ -31,6 +31,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from tests._child_ollama_guard import guard_pythonpath, guarded_sitecustomize
 from llm_router.codex_agent import CodexResult
 from llm_router.env_registry import ENV_REGISTRY
 from llm_router.types import LLMResponse, TaskType
@@ -168,13 +169,14 @@ def test_cli_smoke_config_on_fresh_home_exits_zero_offline(tmp_path):
     for d in (home, cwd, sc):
         d.mkdir()
     (sc / "sitecustomize.py").write_text(
-        "import socket\n"
-        "def _b(*a, **k):\n    raise RuntimeError('NETBLOCK')\n"
-        "socket.create_connection = _b\nsocket.socket.connect = _b\nsocket.socket.connect_ex = _b\n")
+        guarded_sitecustomize(
+            "import socket\n"
+            "def _b(*a, **k):\n    raise RuntimeError('NETBLOCK')\n"
+            "socket.create_connection = _b\nsocket.socket.connect = _b\nsocket.socket.connect_ex = _b\n"))
     src = str(Path(__file__).resolve().parents[1] / "src")
     env = {"HOME": str(home), "USERPROFILE": str(home), "APPDATA": str(home), "LOCALAPPDATA": str(home),
            "LLM_ROUTER_HOME": str(home / ".llm-router"), "PATH": "/usr/bin:/bin",
-           "PYTHONPATH": os.pathsep.join([str(sc), src])}
+           "PYTHONPATH": guard_pythonpath(src, ahead=str(sc))}
     r = subprocess.run([sys.executable, "-m", "llm_router.cli", "config"], capture_output=True, text=True,
                        env=env, cwd=str(cwd), timeout=120)
     out = r.stdout + r.stderr

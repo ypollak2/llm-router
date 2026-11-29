@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from llm_router import runtime_offer as ro
+from tests._child_ollama_guard import guard_pythonpath
 
 ROOT = Path(__file__).resolve().parents[1]
 SENTINEL = "SENTINEL-RUNTIME-OFFER-7731"
@@ -378,7 +379,7 @@ def test_shell_hook_site(tmp_path):
         "PATH": str(bindir),
         "HOME": str(tmp_path),
         "LLM_ROUTER_HOME": str(tmp_path),
-        "PYTHONPATH": str(ROOT / "src"),
+        "PYTHONPATH": guard_pythonpath(str(ROOT / "src")),
     }
     hook = ROOT / "src" / "llm_router" / "hooks" / "start-ollama.sh"
     proc = subprocess.run(

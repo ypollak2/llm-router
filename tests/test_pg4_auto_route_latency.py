@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 
 import pytest
+from tests._child_ollama_guard import guard_pythonpath
 
 REPO = Path(__file__).resolve().parent.parent
 SRC = REPO / "src"
@@ -42,7 +43,7 @@ def _env(home: Path) -> dict[str, str]:
     (home / "state").mkdir(parents=True, exist_ok=True)
     return {
         "HOME": str(home), "LLM_ROUTER_HOME": str(home / "state"), "PATH": "/usr/bin:/bin",
-        "PYTHONPATH": str(SRC), "LLM_ROUTER_SYNTHETIC": "1", "LANG": "en_US.UTF-8",
+        "PYTHONPATH": guard_pythonpath(str(SRC)), "LLM_ROUTER_SYNTHETIC": "1", "LANG": "en_US.UTF-8",
         # A closed port: any probe fails fast instead of reaching a real daemon.
         "OLLAMA_HOST": "http://127.0.0.1:9",
     }

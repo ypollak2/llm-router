@@ -23,6 +23,7 @@ import subprocess
 import sys
 
 import pytest
+from tests._child_ollama_guard import guard_pythonpath
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -103,7 +104,7 @@ def test_tui_names_its_optional_extra_instead_of_raising(monkeypatch):
          "import sys; sys.argv=['llm-router','tui'];"
          "from llm_router.cli import main; main()"],
         capture_output=True, text=True, cwd=str(root),
-        env={"PATH": "/usr/bin:/bin", "PYTHONPATH": str(root / "src"),
+        env={"PATH": "/usr/bin:/bin", "PYTHONPATH": guard_pythonpath(str(root / "src")),
              "NO_COLOR": "1", "HOME": str(pathlib.Path.home())},
     )
     combined = proc.stdout + proc.stderr

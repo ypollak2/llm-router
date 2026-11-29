@@ -31,6 +31,7 @@ from llm_router.codex_agent import CodexResult
 from llm_router.health import HealthTracker
 from llm_router.router import route_and_call
 from llm_router.types import RoutingProfile, TaskType
+from tests._child_ollama_guard import guard_pythonpath
 
 
 def _child_pythonpath() -> str:
@@ -199,7 +200,7 @@ class TestPersistence:
             "USERPROFILE": os.environ["HOME"],
             "LLM_ROUTER_HOME": os.environ["LLM_ROUTER_HOME"],
             "LLM_ROUTER_PROVIDER_RESET_PATH": str(provider_reset._state_file()),
-            "PYTHONPATH": _child_pythonpath(),
+            "PYTHONPATH": guard_pythonpath(_child_pythonpath()),
         }
         script = (
             "import time; from llm_router import provider_reset as p; "
@@ -227,7 +228,7 @@ class TestPersistence:
             "USERPROFILE": os.environ["HOME"],
             "LLM_ROUTER_HOME": os.environ["LLM_ROUTER_HOME"],
             "LLM_ROUTER_PROVIDER_RESET_PATH": str(provider_reset._state_file()),
-            "PYTHONPATH": _child_pythonpath(),
+            "PYTHONPATH": guard_pythonpath(_child_pythonpath()),
         }
         script = (
             "import sys, time; from llm_router import provider_reset as p; "

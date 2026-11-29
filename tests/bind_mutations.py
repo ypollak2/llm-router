@@ -35,6 +35,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))  # `python tests/bind_mutations.py` puts tests/ on sys.path, not the repo root
+from tests._child_ollama_guard import guard_pythonpath  # noqa: E402
 RPT = "scripts/release/bind_report.py"
 AUD = "scripts/release/outcome_audit.py"
 GATE = "scripts/release/outcome_gate.py"
@@ -281,7 +283,7 @@ def _copy_tree(dst: Path) -> None:
 
 def _env(tree: Path, home: Path) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if k not in ("LLM_ROUTER_HOME", "CLAUDE_PROJECTS_DIR", "BIND_W1_HOOK")}
-    env.update(HOME=str(home), LLM_ROUTER_HOME=str(home / ".llm-router"), PYTHONPATH=str(tree / "src"),
+    env.update(HOME=str(home), LLM_ROUTER_HOME=str(home / ".llm-router"), PYTHONPATH=guard_pythonpath(str(tree / "src")),
                PYTHONDONTWRITEBYTECODE="1")
     return env
 

@@ -45,6 +45,7 @@ from pathlib import Path
 import pytest
 
 import llm_router
+from tests._child_ollama_guard import guard_pythonpath
 
 _SCRIPT = (
     Path(__file__).resolve().parent.parent
@@ -141,7 +142,7 @@ def _run_health(
 
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
     src = str(Path(llm_router.__file__).resolve().parents[1])
-    env["PYTHONPATH"] = os.pathsep.join(p for p in (src, os.environ.get("PYTHONPATH", "")) if p)
+    env["PYTHONPATH"] = guard_pythonpath(os.pathsep.join(p for p in (src, os.environ.get("PYTHONPATH", "")) if p))
     for k in _PROVIDER_KEYS:
         env.pop(k, None)  # ensure a clean slate regardless of the host's own env
     if provider_env:

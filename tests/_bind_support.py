@@ -19,6 +19,8 @@ import tempfile
 import textwrap
 from pathlib import Path
 
+from tests._child_ollama_guard import guard_pythonpath
+
 REPO = Path(__file__).resolve().parents[1]
 HOOKS_SRC = REPO / "src" / "llm_router" / "hooks"
 AGENT_ROUTE = HOOKS_SRC / "agent-route.py"
@@ -132,7 +134,6 @@ def hook_env(home: Path, **extra: str) -> dict[str, str]:
         {
             "HOME": str(home),
             "LLM_ROUTER_HOME": str(state),
-            "PYTHONPATH": str(REPO / "src"),
             # DEBUG so the log lines that polluted stdout are really emitted; with the default INFO level the
             # debug line is dropped and a leak could not show.
             "LLM_ROUTER_LOG_LEVEL": "DEBUG",
@@ -144,6 +145,8 @@ def hook_env(home: Path, **extra: str) -> dict[str, str]:
             "CLAUDE_CODE_SESSION_ID": "bind-test-session",
         }
     )
+    # Ensure the Ollama guard is on PYTHONPATH so child hooks refuse live ports 11434/11435.
+    env["PYTHONPATH"] = guard_pythonpath(str(REPO / "src"))
     env.update(extra)
     return env
 

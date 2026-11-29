@@ -24,6 +24,7 @@ import pytest
 
 from llm_router import failopen, hook_latency as hl
 from llm_router.commands import kpi
+from tests._child_ollama_guard import guard_pythonpath
 
 REPO = Path(__file__).resolve().parent.parent
 STATUSLINE = REPO / "src" / "llm_router" / "hooks" / "statusline-command.sh"
@@ -266,7 +267,7 @@ def test_zero_claude_edit_times_its_model_call_as_zce_model():
 def _env(home: Path, **extra) -> dict:
     env = {k: v for k, v in os.environ.items() if not k.startswith("LLM_ROUTER_")}
     env.update(HOME=str(home), LLM_ROUTER_HOME=str(home / ".llm-router"),
-               PYTHONPATH=str(REPO / "src"), **extra)
+               PYTHONPATH=guard_pythonpath(str(REPO / "src")), **extra)
     return env
 
 

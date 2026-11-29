@@ -28,6 +28,7 @@ from tests.test_redo_tune import (
     words,
     write,
 )
+from tests._child_ollama_guard import guard_pythonpath
 
 # Planted second prompts (the first of each pair is filler) and the owner's reading of them.
 PLANTED = {
@@ -44,7 +45,7 @@ def _judge_environment(monkeypatch):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(label.shadow_frontier, "quota_skip", lambda *a, **k: None)
     monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
-    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(str(Path(p or os.getcwd()).resolve()) for p in sys.path))
+    monkeypatch.setenv("PYTHONPATH", guard_pythonpath(os.pathsep.join(str(Path(p or os.getcwd()).resolve()) for p in sys.path)))
 
 
 def owner_key(screen: bytes) -> str:

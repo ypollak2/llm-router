@@ -8,6 +8,7 @@ import textwrap
 from pathlib import Path
 
 import pytest
+from tests._child_ollama_guard import guard_pythonpath
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "bench" / "l1_latency.py"
 # Structural tests must not depend on wall-clock speed: under CI contention the real engine's p95 can
@@ -35,7 +36,7 @@ def _run(tmp_path, corpus, *extra, env_extra=None, expect_rc=0):
 
 def _stub(tmp_path: Path, body: str) -> dict:
     (tmp_path / "l1stub.py").write_text(textwrap.dedent(body))
-    return {"PYTHONPATH": str(tmp_path)}
+    return {"PYTHONPATH": guard_pythonpath(str(tmp_path))}
 
 
 def test_real_engine_on_fixture_is_stable_and_shaped(tmp_path):

@@ -20,6 +20,7 @@ import pytest
 
 from llm_router import cli, paths, redo_label as label
 from llm_router.file_lock import exclusive_lock
+from tests._child_ollama_guard import guard_pythonpath
 
 MODEL = "test-model-1"
 NOW = 1_800_000_000.0
@@ -74,8 +75,8 @@ def make_run(tmp_path, monkeypatch):
                            ("CLAUDE_PROJECTS_DIR", projects)):
             monkeypatch.setenv(key, str(value))
         monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
-        monkeypatch.setenv("PYTHONPATH", os.pathsep.join(
-            str(Path(p or os.getcwd()).resolve()) for p in sys.path))
+        monkeypatch.setenv("PYTHONPATH", guard_pythonpath(os.pathsep.join(
+            str(Path(p or os.getcwd()).resolve()) for p in sys.path)))
         salt, rows, prompts, lost = "synthetic-salt", [], {}, set()
         for i in range(n + len(missing)):
             sid, turn = f"session-{i}", 2

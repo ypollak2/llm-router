@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 
 from llm_router import context_pack
+from tests._child_ollama_guard import guard_pythonpath
 
 SRC = Path(context_pack.__file__).parent
 TESTS = Path(__file__).parent
@@ -148,8 +149,8 @@ def test_a_spy_sees_each_door_call_build_pack(tmp_path):
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("LLM_ROUTER_", "PYTEST_", "CLAUDE_"))}
     env.update(DOOR_SPY_OUT=str(out), HOME=str(home), LLM_ROUTER_HOME=str(home / "lr"),
-               PYTHONPATH=os.pathsep.join([str(tmp_path), str(SRC.parent),
-                                           env.get("PYTHONPATH", "")]))
+               PYTHONPATH=guard_pythonpath(os.pathsep.join([str(tmp_path), str(SRC.parent),
+                                           env.get("PYTHONPATH", "")])))
     nodes = [str(TESTS / node) for node in SPY_TESTS.values()]
     proc = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-p", "door_spy_recorder", "-p", "no:cacheprovider",
