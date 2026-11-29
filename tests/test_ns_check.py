@@ -9,6 +9,7 @@ import pytest
 from llm_router import cli
 from llm_router.commands import ns_check
 from llm_router.proxy.cls_decide import TURN_FIELD_DEFAULTS
+from tests._child_ollama_guard import guard_pythonpath
 
 SID = "11111111-2222-3333-4444-555555555555"
 
@@ -189,7 +190,7 @@ def test_python_dash_m_is_never_a_silent_zero(tmp_path):
     src = str(Path(ns_check.__file__).resolve().parents[2])
     home = tmp_path / "home"
     home.mkdir()
-    env = {**os.environ, "PYTHONPATH": src, "LLM_ROUTER_HOME": str(home), "HOME": str(home)}
+    env = {**os.environ, "PYTHONPATH": guard_pythonpath(src), "LLM_ROUTER_HOME": str(home), "HOME": str(home)}
     proc = subprocess.run([sys.executable, "-m", "llm_router.commands.ns_check", "--session", SID],
                           env=env, capture_output=True, text=True, timeout=60)
     assert proc.returncode == 2, (proc.returncode, proc.stdout, proc.stderr)

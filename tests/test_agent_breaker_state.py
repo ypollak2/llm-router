@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from tests._child_ollama_guard import guard_pythonpath, guarded_sitecustomize
 from tests.test_agent_route_hook import _depth_path_for, _load_hook_module, _run
 
 HOOKS = Path(__file__).parent.parent / "src" / "llm_router" / "hooks"
@@ -582,13 +583,13 @@ def test_lock_fallback_logs_the_error_class_never_its_message(tmp_path, script, 
     _seed(tmp_path, slots=_slots(1), pending=[[time.time(), 1, "t"]])
     shim = tmp_path / "shim"
     shim.mkdir()
-    (shim / "sitecustomize.py").write_text(
+    (shim / "sitecustomize.py").write_text(guarded_sitecustomize(
         "import fcntl\n"
         "def _boom(*a, **k):\n"
         f"    raise OSError({_SECRET!r})\n"
-        "fcntl.flock = _boom\n")
+        "fcntl.flock = _boom\n"))
     p = _spawn(script, tmp_path, payload, LLM_ROUTER_BREAKER_LOCK_WAIT_S="0",
-               PYTHONPATH=f"{shim}{os.pathsep}{os.environ.get('PYTHONPATH', '')}")
+               PYTHONPATH=guard_pythonpath(os.environ.get("PYTHONPATH", ""), ahead=str(shim)))
     out, err = p.communicate(json.dumps(payload), timeout=60)
     log = (tmp_path / ".llm-router" / "hook_errors.log").read_text()
     assert "lock unavailable (OSError)" in log and "lock unavailable (OSError)" in err

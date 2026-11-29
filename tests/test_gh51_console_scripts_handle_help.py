@@ -27,6 +27,7 @@ import tomllib
 from pathlib import Path
 
 import pytest
+from tests._child_ollama_guard import guard_pythonpath
 
 _REPO = Path(__file__).resolve().parent.parent
 
@@ -58,7 +59,7 @@ def test_help_exits_cleanly_and_non_interactively(name, target):
         cwd=_REPO, stdin=subprocess.DEVNULL,
         capture_output=True, text=True, timeout=120,
         env={"PATH": "/usr/bin:/bin", "HOME": "/tmp", "NO_COLOR": "1",
-             "PYTHONPATH": str(_REPO / "src")},
+             "PYTHONPATH": guard_pythonpath(str(_REPO / "src"))},
     )
     combined = r.stdout + r.stderr
     assert "EOFError" not in combined, (
@@ -82,7 +83,7 @@ def test_help_prints_usage(name, target):
         [sys.executable, "-c", code], cwd=_REPO, stdin=subprocess.DEVNULL,
         capture_output=True, text=True, timeout=120,
         env={"PATH": "/usr/bin:/bin", "HOME": "/tmp", "NO_COLOR": "1",
-             "PYTHONPATH": str(_REPO / "src")},
+             "PYTHONPATH": guard_pythonpath(str(_REPO / "src"))},
     )
     out = (r.stdout + r.stderr).lower()
     assert any(w in out for w in ("usage", "options", "commands")), (
@@ -115,7 +116,7 @@ def test_help_makes_no_network_call(name, target):
         [sys.executable, "-c", code], cwd=_REPO, stdin=subprocess.DEVNULL,
         capture_output=True, text=True, timeout=120,
         env={"PATH": "/usr/bin:/bin", "HOME": "/tmp", "NO_COLOR": "1",
-             "PYTHONPATH": str(_REPO / "src")},
+             "PYTHONPATH": guard_pythonpath(str(_REPO / "src"))},
     )
     assert "NETWORK_CALL_DURING_HELP" not in (r.stdout + r.stderr), (
         f"{name} --help opened a network connection — on a paid provider key "

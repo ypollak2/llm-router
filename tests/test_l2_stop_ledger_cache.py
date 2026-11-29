@@ -29,6 +29,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from tests._child_ollama_guard import guard_pythonpath
 
 # the 50k-row ledgers are generated in module fixtures; on a loaded runner that setup alone
 # can pass the suite-wide 30 s per-test timeout
@@ -482,7 +483,7 @@ _DRIVER = textwrap.dedent(
 def _stop_subprocess(state: Path, mode: str, what: str = "stop") -> tuple[str, str]:
     env = {"PATH": os.environ.get("PATH", ""), "HOME": str(state), "LLM_ROUTER_HOME": str(state),
            "LLM_ROUTER_STOP_HOOK": mode, "LLM_ROUTER_HOOK_LATENCY": "off",
-           "PYTHONPATH": str(ROOT / "src"), "LANG": "en_US.UTF-8"}
+           "PYTHONPATH": guard_pythonpath(str(ROOT / "src")), "LANG": "en_US.UTF-8"}
     proc = subprocess.run([sys.executable, "-c", _DRIVER, str(HOOK_PATH), what],
                           capture_output=True, text=True, env=env, cwd=str(state), timeout=300)
     assert proc.returncode == 0, proc.stderr[-1500:]
@@ -524,7 +525,7 @@ def test_production_only_lives_in_savings_and_cost_reexports_it():
          "import sys\nfrom llm_router import dashboard_data, savings\n"
          "dashboard_data._production_pred({'is_simulated'})\n"
          "print('llm_router.cost' in sys.modules, 'pydantic' in sys.modules)"],
-        capture_output=True, text=True, timeout=120, env={**os.environ, "PYTHONPATH": str(ROOT / "src")})
+        capture_output=True, text=True, timeout=120, env={**os.environ, "PYTHONPATH": guard_pythonpath(str(ROOT / "src"))})
     assert out.stdout.split() == ["False", "False"], out.stderr[-800:]
 
 
@@ -541,7 +542,7 @@ def _config_probe(state: Path, env_text: str | None, field: str) -> list[str]:
              f"print(config_value({field!r}), 'llm_router.config' in sys.modules)"],
             capture_output=True, text=True, timeout=120, cwd=str(state),
             env={"PATH": os.environ.get("PATH", ""), "HOME": str(state), "LLM_ROUTER_HOME": str(state),
-                 "PYTHONPATH": str(ROOT / "src")})
+                 "PYTHONPATH": guard_pythonpath(str(ROOT / "src"))})
         assert proc.returncode == 0, proc.stderr[-800:]
         return proc.stdout.split()
     finally:

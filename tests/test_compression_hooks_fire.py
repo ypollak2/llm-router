@@ -18,6 +18,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from tests._child_ollama_guard import guard_pythonpath
 
 REPO = Path(__file__).parent.parent
 SRC_HOOK = REPO / "src" / "llm_router" / "hooks" / "bash-compress.py"
@@ -49,9 +50,9 @@ def _run(hook: Path, payload: str, *, isolated: bool = False) -> subprocess.Comp
     # they turn the emission on explicitly.
     env["LLM_ROUTER_COMPRESS_EMIT"] = "1"
     if isolated:
-        env["PYTHONPATH"] = ""          # no llm_router package, as in a shipped plugin
+        env["PYTHONPATH"] = guard_pythonpath("")          # no llm_router package, as in a shipped plugin
     else:
-        env["PYTHONPATH"] = str(REPO / "src")
+        env["PYTHONPATH"] = guard_pythonpath(str(REPO / "src"))
     return subprocess.run([sys.executable, str(hook)], input=payload,
                           capture_output=True, text=True, env=env, timeout=60,
                           cwd=str(REPO))
@@ -90,7 +91,7 @@ def test_a_non_shell_tool_is_ignored():
 
 def test_the_opt_out_still_works():
     env_payload = _payload()
-    env = dict(os.environ, PYTHONPATH=str(REPO / "src"), LLM_ROUTER_BASH_COMPRESS="off")
+    env = dict(os.environ, PYTHONPATH=guard_pythonpath(str(REPO / "src")), LLM_ROUTER_BASH_COMPRESS="off")
     r = subprocess.run([sys.executable, str(SRC_HOOK)], input=env_payload,
                        capture_output=True, text=True, env=env, timeout=60)
     assert r.stdout.strip() == ""
@@ -111,7 +112,7 @@ def test_the_compression_stat_reaches_the_database(tmp_path):
     import sqlite3
 
     db = tmp_path / "usage.db"
-    env = dict(os.environ, PYTHONPATH=str(REPO / "src"),
+    env = dict(os.environ, PYTHONPATH=guard_pythonpath(str(REPO / "src")),
                LLM_ROUTER_DB_PATH=str(db))
     env.pop("LLM_ROUTER_BASH_COMPRESS", None)
     r = subprocess.run([sys.executable, str(SRC_HOOK)], input=_payload(),
@@ -174,7 +175,7 @@ def test_the_hook_is_silent_by_default():
     mechanism exists that can actually substitute (PreToolUse deny, where the
     command never runs at all).
     """
-    env = dict(os.environ, PYTHONPATH=str(REPO / "src"))
+    env = dict(os.environ, PYTHONPATH=guard_pythonpath(str(REPO / "src")))
     env.pop("LLM_ROUTER_COMPRESS_EMIT", None)
     env.pop("LLM_ROUTER_BASH_COMPRESS", None)
     r = subprocess.run([sys.executable, str(SRC_HOOK)], input=_payload(),
@@ -190,7 +191,7 @@ def test_the_stat_is_still_recorded_while_silent(tmp_path):
     import sqlite3
 
     db = tmp_path / "usage.db"
-    env = dict(os.environ, PYTHONPATH=str(REPO / "src"), LLM_ROUTER_DB_PATH=str(db))
+    env = dict(os.environ, PYTHONPATH=guard_pythonpath(str(REPO / "src")), LLM_ROUTER_DB_PATH=str(db))
     env.pop("LLM_ROUTER_COMPRESS_EMIT", None)
     env.pop("LLM_ROUTER_BASH_COMPRESS", None)
     subprocess.run([sys.executable, str(SRC_HOOK)], input=_payload(),

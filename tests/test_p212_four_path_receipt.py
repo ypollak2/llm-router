@@ -42,6 +42,7 @@ from llm_router.tools import consolidated
 from tests.fixtures.dyn import homes
 from tests.test_npm_wrapper import _NO_NET, _node
 from tests.test_p212_preservation_floor import _tree, undeclared_changes
+from tests._child_ollama_guard import guard_pythonpath
 
 REPO = Path(__file__).resolve().parent.parent
 PATHS = ("cli", "npm", "plugin", "nl")
@@ -242,7 +243,7 @@ def _run_npm(home: dict, monkeypatch, tmp: Path) -> dict | None:
     (tmp / "no_net.js").write_text(_NO_NET)
     pkg_src = str(Path(llm_router.__file__).resolve().parent.parent)
     env = {**os.environ, "npm_command": "install", "P212_5_EVENTS": str(events),  # `npm i -g`, not npx
-           "PYTHONPATH": os.pathsep.join(p for p in (pkg_src, str(REPO), os.environ.get("PYTHONPATH", "")) if p)}
+           "PYTHONPATH": guard_pythonpath(os.pathsep.join(p for p in (pkg_src, str(REPO), os.environ.get("PYTHONPATH", "")) if p))}
     code = "process.exitCode = require(process.argv[1]).runInstaller(process.argv[2], process.env);"
     res = subprocess.run([node, "-r", str(tmp / "no_net.js"), "-e", code, str(pkg / "install.js"), str(shim)],
                          cwd=pkg, env=env, capture_output=True, text=True, timeout=300)

@@ -29,6 +29,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
+from tests._child_ollama_guard import guard_pythonpath
 
 ROOT = Path(__file__).resolve().parents[1]
 HOOK = ROOT / "src" / "llm_router" / "hooks" / "auto-route.py"
@@ -388,7 +389,7 @@ def _run(prompt: str, home: Path, repo_dir: Path, ollama_url: str | None, extra_
     env["HOME"] = str(home)
     env["LLM_ROUTER_HOME"] = str(home) + "/.llm-router"
     # The hook imports llm_router: pin it to THIS tree, or an editable install of another checkout answers (ZCE-HOOKTEST-1).
-    env["PYTHONPATH"] = str(ROOT / "src")
+    env["PYTHONPATH"] = guard_pythonpath(str(ROOT / "src"))
     if ollama_url:
         env["LLM_ROUTER_OLLAMA_URL"] = ollama_url
         env["LLM_ROUTER_OLLAMA_MODEL"] = STUB_MODEL

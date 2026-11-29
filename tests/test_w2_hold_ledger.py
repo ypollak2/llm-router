@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from llm_router import counter_registry, hold_ledger, session_kind
+from tests._child_ollama_guard import guard_pythonpath
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -145,7 +146,7 @@ def test_the_cli_prints_the_summary_as_json(tmp_path):
     hold_ledger.record("blocked", "a", tool="Bash")
     # Anything that imports llm_router outside this process gets a temp HOME, never the real one.
     env = {**os.environ, "HOME": str(tmp_path), "LLM_ROUTER_HOME": str(tmp_path),
-           "PYTHONPATH": str(ROOT / "src")}
+           "PYTHONPATH": guard_pythonpath(str(ROOT / "src"))}
 
     def run(*args):
         out = subprocess.run([sys.executable, "-m", "llm_router.hold_ledger", "--days", "30", *args],

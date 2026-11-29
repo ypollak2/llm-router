@@ -18,6 +18,7 @@ from llm_router import chain_builder, failopen, map_reader, resource_map as rm, 
 from llm_router.repo_config import RepoConfig
 from llm_router.types import Complexity, RoutingProfile, TaskType
 from tests import test_tq007_daily_cap_downgrade as tq
+from tests._child_ollama_guard import guard_pythonpath
 
 REPO = Path(__file__).resolve().parents[1]
 HOOK = REPO / "src/llm_router/hooks/agent-route.py"
@@ -414,7 +415,7 @@ def test_d4_agent_gate(monkeypatch):
 
 def test_d4h_fresh_process_and_hook_copies(tmp_path):
     put(m1())
-    env = dict(os.environ, PYTHONPATH=str(REPO / "src"),
+    env = dict(os.environ, PYTHONPATH=guard_pythonpath(str(REPO / "src")),
                HOME=os.environ["HOME"], LLM_ROUTER_HOME=os.environ["LLM_ROUTER_HOME"],
                LLM_ROUTER_PROFILE="quota_balanced")
     script = """

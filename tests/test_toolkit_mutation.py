@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from llm_router.toolkit import sandbox
+from tests._child_ollama_guard import guard_pythonpath
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC_PKG = ROOT / "src" / "llm_router"
@@ -139,7 +140,7 @@ def _reap_leftovers(tag: str) -> None:
 
 def _run(pkg_root: Path, tests: str, k: str, tmp: Path, tag: str = "") -> subprocess.CompletedProcess:
     env = {"LLMR_TEST_RUN_TAG": tag, "PATH": os.environ["PATH"], "HOME": str(tmp), "LLM_ROUTER_HOME": str(tmp / "lr"),
-           "PYTHONPATH": str(pkg_root), "OLLAMA_HOST": "127.0.0.1:1", "PYTHONDONTWRITEBYTECODE": "1"}
+           "PYTHONPATH": guard_pythonpath(str(pkg_root)), "OLLAMA_HOST": "127.0.0.1:1", "PYTHONDONTWRITEBYTECODE": "1"}
     return subprocess.run([sys.executable, "-m", "pytest", tests, "-k", k, "-x", "-q", "-p", "no:cacheprovider",
                            "-p", "no:xdist", "--no-header", "-o", "addopts="],
                           cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=200)
@@ -148,7 +149,7 @@ def _run(pkg_root: Path, tests: str, k: str, tmp: Path, tag: str = "") -> subpro
 @pytest.mark.skipif(sys.platform != "darwin", reason="control run uses the macOS sandbox tests")
 def test_the_mutation_harness_runs_the_copy_not_the_original(pristine_copy, tmp_path):
     (pristine_copy / "llm_router" / "toolkit" / "sentinel_probe.py").write_text("X = 1\n")
-    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "PYTHONPATH": str(pristine_copy)}
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "PYTHONPATH": guard_pythonpath(str(pristine_copy))}
     out = subprocess.run([sys.executable, "-c", "import llm_router, sys; print(llm_router.__file__)"],
                          cwd=str(ROOT), env=env, capture_output=True, text=True).stdout.strip()
     assert out.startswith(str(pristine_copy)), out

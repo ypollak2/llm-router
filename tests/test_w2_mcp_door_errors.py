@@ -27,6 +27,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from llm_router import call_identity, mcp_door
+from tests._child_ollama_guard import guard_pythonpath
 
 PROMPT = "W2-PROMPT-CANARY please answer"
 ROOT = Path(__file__).resolve().parents[1]
@@ -165,7 +166,7 @@ def test_the_server_takes_its_snapshot_at_start(tmp_path):
         "print('SNAP', fp is not None, mcp_door.stale_reason())\n"
     )
     env = {**os.environ, "HOME": str(tmp_path), "LLM_ROUTER_HOME": str(tmp_path / ".llm-router"),
-           "PYTHONPATH": str(ROOT / "src")}
+           "PYTHONPATH": guard_pythonpath(str(ROOT / "src"))}
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                          cwd=str(ROOT), timeout=120, env=env)
     assert out.returncode == 0, out.stderr[-500:]

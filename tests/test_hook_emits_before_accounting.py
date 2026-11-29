@@ -39,6 +39,8 @@ import tempfile
 import textwrap
 from pathlib import Path
 
+from tests._child_ollama_guard import guard_pythonpath, guarded_sitecustomize
+
 
 ROOT = Path(__file__).resolve().parents[1]
 HOOK_PATH = ROOT / "src" / "llm_router" / "hooks" / "auto-route.py"
@@ -65,24 +67,26 @@ def _shim_dir(tmp: Path) -> Path:
     shim = tmp / "shim"
     shim.mkdir(parents=True)
     (shim / "sitecustomize.py").write_text(
-        textwrap.dedent(
-            f"""
-            import sys, time, types
+        guarded_sitecustomize(
+            textwrap.dedent(
+                f"""
+                import sys, time, types
 
-            _m = types.ModuleType("llm_router.execution_ledger")
+                _m = types.ModuleType("llm_router.execution_ledger")
 
-            class LedgerEvent:
-                def __init__(self, **kw):
-                    self.__dict__.update(kw)
+                class LedgerEvent:
+                    def __init__(self, **kw):
+                        self.__dict__.update(kw)
 
-            def record_event(event, **kw):
-                time.sleep({STALL_SECONDS})   # never returns within the test's lifetime
-                return True
+                def record_event(event, **kw):
+                    time.sleep({STALL_SECONDS})   # never returns within the test's lifetime
+                    return True
 
-            _m.LedgerEvent = LedgerEvent
-            _m.record_event = record_event
-            sys.modules["llm_router.execution_ledger"] = _m
-            """
+                _m.LedgerEvent = LedgerEvent
+                _m.record_event = record_event
+                sys.modules["llm_router.execution_ledger"] = _m
+                """
+            )
         )
     )
     return shim
@@ -118,7 +122,7 @@ def test_the_directive_is_emitted_even_when_the_ledger_write_hangs():
     with tempfile.TemporaryDirectory(prefix="llm_router-emit-order-") as td:
         tmp = Path(td)
         shim = _shim_dir(tmp)
-        env = {"PYTHONPATH": str(shim) + os.pathsep + os.environ.get("PYTHONPATH", "")}
+        env = {"PYTHONPATH": guard_pythonpath(os.environ.get("PYTHONPATH", ""), ahead=str(shim))}
 
         try:
             result = _run(env, tmp, timeout=25)

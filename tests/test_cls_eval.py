@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from tests._child_ollama_guard import guard_pythonpath
 
 ROOT = Path(__file__).resolve().parent.parent
 _spec = importlib.util.spec_from_file_location("cls_eval", ROOT / "scripts" / "cls_eval.py")
@@ -1182,7 +1183,7 @@ def test_largest_group_share_and_counts(tmp_path, capsys):
 
 
 def test_help_and_module_entry_point():
-    env = {"PATH": "/usr/bin:/bin", "HOME": str(ROOT), "PYTHONPATH": str(ROOT / "src"), "NO_COLOR": "1"}
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(ROOT), "PYTHONPATH": guard_pythonpath(str(ROOT / "src")), "NO_COLOR": "1"}
     for args in (["--help"], ["score", "--help"], ["fit", "--help"]):
         r = subprocess.run([sys.executable, str(ROOT / "scripts" / "cls_eval.py"), *args], capture_output=True,
                            text=True, timeout=60, env=env, stdin=subprocess.DEVNULL)
@@ -1191,7 +1192,7 @@ def test_help_and_module_entry_point():
 
 def test_module_runs_as_a_script_on_a_table(tmp_path):
     table = write_table(tmp_path / "t.jsonl", _golden())
-    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "PYTHONPATH": str(ROOT / "src")}
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "PYTHONPATH": guard_pythonpath(str(ROOT / "src"))}
     r = subprocess.run([sys.executable, str(ROOT / "scripts" / "cls_eval.py"), "score", table, "--boot-b", "100"],
                        capture_output=True, text=True, timeout=60, env=env, stdin=subprocess.DEVNULL)
     assert r.returncode == 0 and json.loads(r.stdout)["n"] == 12

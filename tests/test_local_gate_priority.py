@@ -15,6 +15,7 @@ import pytest
 
 from llm_router.toolkit import local_gate as g
 from llm_router.toolkit import local_gate_abort as ab
+from tests._child_ollama_guard import guard_pythonpath
 
 SRC = str(Path(__file__).resolve().parent.parent / "src")
 URL = "http://localhost:59999"  # never contacted by the gate; no server needed
@@ -50,7 +51,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("LLM_ROUTER_LOCAL_GATE_DIR", str(tmp_path / "gate"))
     monkeypatch.setenv("LLM_ROUTER_LOCAL_QUEUE", "on")
     monkeypatch.setenv("LLM_ROUTER_LOCAL_SLOTS", "1")
-    monkeypatch.setenv("PYTHONPATH", SRC)
+    monkeypatch.setenv("PYTHONPATH", guard_pythonpath(SRC))
     g._FS_CACHE.clear()
     monkeypatch.setattr(g, "_fstype_for", lambda p: "apfs")
     return tmp_path

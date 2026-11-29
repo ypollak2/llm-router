@@ -14,6 +14,7 @@ import sys
 import pytest
 
 from llm_router import paths
+from tests._child_ollama_guard import guard_pythonpath
 
 pytestmark = pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs os.mkfifo")
 
@@ -42,7 +43,7 @@ def _run(snippet: str, cwd, home) -> subprocess.CompletedProcess:
         "PATH": os.environ.get("PATH", ""),
         "HOME": str(home),
         "LLM_ROUTER_HOME": str(home / ".llm-router"),
-        "PYTHONPATH": os.pathsep.join(p for p in sys.path if p),
+        "PYTHONPATH": guard_pythonpath(os.pathsep.join(p for p in sys.path if p)),
     }
     return subprocess.run(
         [sys.executable, "-c", snippet], cwd=cwd, env=env,

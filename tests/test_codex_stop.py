@@ -17,6 +17,7 @@ import sys
 import time
 
 import pytest
+from tests._child_ollama_guard import guard_pythonpath
 
 ROOT = Path(__file__).resolve().parents[1]
 HOOK = ROOT / "src/llm_router/hooks/codex-stop.py"
@@ -39,7 +40,7 @@ def stop_env(tmp_path):
         "LLM_ROUTER_DB_PATH": str(state / "usage.db"),
         "LLM_ROUTER_STOP_HOOK": "condensed",
         "LLM_ROUTER_STATUSLINE_REFRESH_CMD": str(rec),
-        "PYTHONPATH": str(ROOT / "src"),
+        "PYTHONPATH": guard_pythonpath(str(ROOT / "src")),
         "LITELLM_LOCAL_MODEL_COST_MAP": "True",
     }
 
@@ -143,7 +144,7 @@ def test_hot_path_imports_nothing_from_llm_router(stop_env, tmp_path):
     pkg.mkdir(parents=True)
     marker = tmp_path / "imported.txt"
     (pkg / "__init__.py").write_text(f'open({str(marker)!r}, "w").write("imported")\n')
-    env = {**stop_env, "PYTHONPATH": str(tmp_path / "poison")}
+    env = {**stop_env, "PYTHONPATH": guard_pythonpath(str(tmp_path / "poison"))}
     seed(env)
     assert run_stop(env) == LINE
     assert spawned(env) is not None, "the refresher still starts"

@@ -19,6 +19,7 @@ import pytest
 from llm_router import decision_ledger as DL
 from llm_router import decision_report as DR
 from llm_router import engine, northstar, outcome_link
+from tests._child_ollama_guard import guard_pythonpath
 
 ROOT = Path(__file__).resolve().parents[1]
 SECRET_WORDS = "zebra-quartz-8841 passphrase"  # must never reach a ledger file
@@ -560,7 +561,7 @@ def _run_harness(tmp_path, extra, *, loadavg=None, prelude: str | None = None):
     home = tmp_path / "gatehome"
     home.mkdir()
     env = {**os.environ, "HOME": str(tmp_path), "LLM_ROUTER_HOME": str(home),
-           "PYTHONPATH": os.pathsep.join([str(ROOT / "src"), str(ROOT)])}
+           "PYTHONPATH": guard_pythonpath(os.pathsep.join([str(ROOT / "src"), str(ROOT)]))}
     out = tmp_path / "res.json"
     script = str(ROOT / "scripts" / "bench_shadow_continuation.py")
     args = ["--n", "3", "--warmup", "1", "--sizes", "0", "--fixtures", "one_prompt",

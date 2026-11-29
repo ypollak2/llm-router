@@ -16,6 +16,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from tests._child_ollama_guard import guard_pythonpath
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -36,7 +37,7 @@ def _help_text() -> str:
          "import sys; sys.argv=['llm-router','--help'];"
          "from llm_router.cli import main; main()"],
         capture_output=True, text=True, cwd=str(ROOT),
-        env={"PATH": "/usr/bin:/bin", "PYTHONPATH": str(ROOT / "src"),
+        env={"PATH": "/usr/bin:/bin", "PYTHONPATH": guard_pythonpath(str(ROOT / "src")),
              "NO_COLOR": "1", "HOME": str(Path.home())},
     )
     return proc.stdout + proc.stderr

@@ -38,6 +38,7 @@ from llm_router.commands import kpi
 from llm_router.proxy import ledger as pl
 from llm_router.proxy import server as ps
 from llm_router.proxy import tiers as pt
+from tests._child_ollama_guard import guard_pythonpath
 
 REPO = Path(__file__).resolve().parent.parent
 NOW = 1_800_000_000.0           # a fixed "now"; every ledger fixture is placed relative to it
@@ -861,7 +862,7 @@ def _hook(tmp_path, payload: dict) -> Path:
            "LLM_ROUTER_ENFORCE": "off", "LLM_ROUTER_ZERO_CLAUDE": "0"}
     # Hermetic: import the llm_router under test, not whatever editable install the venv points at.
     src = str(Path(llm_router.__file__).resolve().parents[1])
-    env["PYTHONPATH"] = os.pathsep.join(p for p in (src, os.environ.get("PYTHONPATH", "")) if p)
+    env["PYTHONPATH"] = guard_pythonpath(os.pathsep.join(p for p in (src, os.environ.get("PYTHONPATH", "")) if p))
     subprocess.run([sys.executable, str(hook)], input=json.dumps(payload).encode(), capture_output=True,
                    env=env, timeout=90)
     return home / ".llm-router"

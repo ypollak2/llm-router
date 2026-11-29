@@ -21,6 +21,7 @@ import pytest
 import llm_router.agentic_registry as reg
 import llm_router.install_hooks as ih
 import llm_router.install_manifest as im
+from tests._child_ollama_guard import guard_pythonpath
 
 _REGISTRY = "llm_router.agentic_registry"
 
@@ -158,7 +159,7 @@ print(json.dumps({"spawned": reg.populate_in_background(), "argv": seen}))
 
 def _run_child(env: dict) -> dict:
     src = str(Path(reg.__file__).resolve().parents[1])
-    env = {**env, "PYTHONPATH": os.pathsep.join(filter(None, [src, env.get("PYTHONPATH")]))}
+    env = {**env, "PYTHONPATH": guard_pythonpath(os.pathsep.join(filter(None, [src, env.get("PYTHONPATH")])))}
     out = subprocess.run([sys.executable, "-c", _CHILD], env=env, capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stderr
     return json.loads(out.stdout.strip().splitlines()[-1])

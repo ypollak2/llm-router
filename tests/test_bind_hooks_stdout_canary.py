@@ -33,6 +33,7 @@ import sys
 import pytest
 
 from tests._bind_support import REPO, decision_of, hook_env
+from tests._child_ollama_guard import guard_pythonpath, guarded_sitecustomize
 
 # Every test starts the real hook as a subprocess (up to four per test); the repo default of 30 s is for
 # in-process tests and a loaded runner can double the 8 s the slowest takes here.
@@ -210,17 +211,24 @@ def test_the_stdlib_only_hooks_really_import_nothing_from_llm_router():
         assert "llm_router" not in imported, f"{name} imports llm_router: give it a payload and a guard"
 
 
+def canary_sitecustomize() -> str:
+    """The canary behind the live-Ollama guard. Python imports only the FIRST ``sitecustomize`` on PYTHONPATH, so the
+    canary's own file used to shadow the guard's: the playwright-compress.py cases then loaded a 24B model on the
+    live :11434 (2026-11-29, SUITE-GUARD-2)."""
+    return guarded_sitecustomize(_SITECUSTOMIZE)
+
+
 @pytest.fixture(scope="module")
 def canary_dir(tmp_path_factory):
     d = tmp_path_factory.mktemp("canary")
-    (d / "sitecustomize.py").write_text(_SITECUSTOMIZE)
+    (d / "sitecustomize.py").write_text(guarded_sitecustomize(_SITECUSTOMIZE))
     return d
 
 
 @pytest.mark.parametrize("name", sorted(PAYLOADS))
 def test_hook_stdout_is_only_its_json_even_when_libraries_log(name, tmp_path, canary_dir):
     env = hook_env(tmp_path, LLM_ROUTER_AGENT_ROUTE_CODEX="off")
-    env["PYTHONPATH"] = f"{canary_dir}:{env['PYTHONPATH']}"
+    env["PYTHONPATH"] = guard_pythonpath(env["PYTHONPATH"], ahead=str(canary_dir))
     proc = subprocess.run(
         [sys.executable, str(HOOKS / name)], input=json.dumps(PAYLOADS[name]), capture_output=True, text=True,
         env=env, cwd=str(tmp_path), timeout=120)
@@ -240,7 +248,7 @@ def _canary_env(tmp_path, canary_dir, mode, explicit=None):
     env.pop("LITELLM_LOG", None)  # nothing the user set ...
     if explicit:
         env["LITELLM_LOG"] = explicit  # ... or the user's own value, which must not win over the hook's guard (N4)
-    env["PYTHONPATH"] = f"{canary_dir}:{env['PYTHONPATH']}"
+    env["PYTHONPATH"] = guard_pythonpath(env["PYTHONPATH"], ahead=str(canary_dir))
     return env
 
 
