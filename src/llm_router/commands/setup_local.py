@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import os
 import platform
+import re
 import shlex
 import sys
 from pathlib import Path
@@ -71,14 +72,14 @@ def run_setup_local(
     if conflict:
         return fail(conflict)
 
-    # Something already answers on our port. If it is not OUR supervised job, the job we are about to
-    # start would crash-loop on the bind (KeepAlive) while every probe below succeeded against the foreign
+    # Something already answers on our port. If our supervised job is not the listener, the job we are about
+    # to start would crash-loop on the bind (KeepAlive) while every probe below succeeded against the foreign
     # server and setup reported success. Refuse before changing anything.
-    if lo.is_ready(fetch) and lo.job_pid(runner, system) is None:
+    if lo.is_ready(fetch) and (why := lo.owner_problem(runner, system)):
         return fail(f"another server already answers on 127.0.0.1:{lo.PORT} and it is not the "
-                    f"{lo.LABEL} service, so that service could not bind the port. `ollama stop` only unloads a "
-                    f"model; the server itself must be quit (the process listening on :{lo.PORT}). "
-                    "Then re-run `llm-router setup-local`. Nothing was changed.")
+                    f"{lo.LABEL} service ({why}), so that service could not bind "
+                    f"the port. `ollama stop` only unloads a model; the server itself must be quit (the process "
+                    f"listening on :{lo.PORT}). Then re-run `llm-router setup-local`. Nothing was changed.")
 
     have_model = any((m.get("model") or m.get("name")) == lo.MODEL
                      for m in ((fetch(f"{lo.URL}/api/tags") or {}).get("models") or []))
@@ -116,12 +117,12 @@ def run_setup_local(
         return fail(f"the local Ollama service did not answer on {lo.URL} within "
                     f"{ready_retries * ready_interval_s:.0f}s. Check {home}/.llm-router/logs/local-ollama.err.log, "
                     "then re-run `llm-router setup-local`.")
-    pid = lo.job_pid(runner, system)
-    if pid is None:
-        return fail(f"{lo.URL} answers but the {lo.LABEL} service has no running process: another server "
-                    f"holds :{lo.PORT} and the service cannot start. Quit that server, then re-run "
-                    f"`llm-router setup-local`. Check {home}/.llm-router/logs/local-ollama.err.log")
-    actions.append(f"Local Ollama answers on {lo.URL} (service pid {pid})")
+    problem = lo.owner_problem(runner, system)
+    if problem:
+        return fail(f"{lo.URL} answers but {problem}: another server holds :{lo.PORT} and the service cannot "
+                    f"bind it. Quit that server, then re-run `llm-router setup-local`. "
+                    f"Check {home}/.llm-router/logs/local-ollama.err.log")
+    actions.append(f"Local Ollama answers on {lo.URL} (service pid {lo.job_pid(runner, system)})")
 
     if have_model:
         actions.append(f"{lo.MODEL} already downloaded")
@@ -140,6 +141,11 @@ def run_setup_local(
     if not lo.is_resident(fetch):
         return fail(f"{lo.MODEL} is not resident after the preload; check "
                     f"{home}/.llm-router/logs/local-ollama.err.log")
+    # The pull and the preload can take minutes: confirm the port is still ours before reporting success.
+    problem = lo.owner_problem(runner, system)
+    if problem:
+        return fail(f"the model was loaded but {problem}: the port changed hands during setup. Quit the other "
+                    "server, then re-run `llm-router setup-local`.")
     actions.append(f"{lo.MODEL} resident at window {lo.WINDOW}, kept loaded (keep_alive -1)")
 
     written, kept = lo.write_env(environ, home)
@@ -168,35 +174,66 @@ def _restart_command(system: str, dest: Path) -> str:
     return pd.launchd_activate_command(dest, pd.LABEL)  # kickstart -k when loaded
 
 
-def _proxy_serves_local(system: str, home: Path) -> bool:
-    """True when the installed proxy service file starts ``--serve local-agent`` with an ``--ollama-url``
-    on our port, i.e. a hand-installed local-agent proxy that has no proxy-default sentinel."""
+def _last_wins(argv: list[str]) -> tuple[str | None, str | None]:
+    """(--serve value, --ollama-url value) as argparse resolves repeats: the later one wins."""
+    serve = url = None
+    for i, a in enumerate(argv):
+        nxt = argv[i + 1] if i + 1 < len(argv) else None
+        if a == "--serve":
+            serve = nxt
+        elif a.startswith("--serve="):
+            serve = a.split("=", 1)[1]
+        elif a == "--ollama-url":
+            url = nxt
+        elif a.startswith("--ollama-url="):
+            url = a.split("=", 1)[1]
+    return serve, url
+
+
+def _loaded_proxy_argv(system: str, runner) -> tuple[list[str] | None, str]:
+    """Arguments of the LOADED proxy job (not the file on disk, which may have been rewritten since the job
+    started). ``(None, why)`` when the job is not loaded or the output cannot be parsed."""
+    if system == "Darwin":
+        cmd = f"launchctl print gui/$(id -u)/{pd.LABEL}"
+    else:
+        cmd = f"systemctl --user show -p ExecStart --value {pd._SYSTEMD_UNITS[pd.LABEL]}"  # noqa: SLF001
+    try:
+        res = runner(cmd, shell=True, capture_output=True, text=True, timeout=15)
+    except Exception as exc:  # noqa: BLE001
+        return None, f"could not query the proxy job ({exc})"
+    if res.returncode != 0:
+        return None, "the proxy job is not loaded"
+    out = res.stdout or ""
+    if system == "Darwin":
+        m = re.search(r"^\s*arguments = \{\n(.*?)^\s*\}", out, re.M | re.S)
+        argv = [ln.strip() for ln in m.group(1).splitlines() if ln.strip()] if m else []
+    else:
+        m = re.search(r"argv\[\]=(.*?)(?: ; |\s*\}|$)", out)
+        try:
+            argv = shlex.split(m.group(1)) if m else []
+        except ValueError:
+            argv = []
+    return (argv, "") if argv else (None, "the loaded proxy job's arguments could not be parsed")
+
+
+def _proxy_serves_local(system: str, runner) -> tuple[bool, str]:
+    """``(True, "")`` when the LOADED proxy runs ``--serve local-agent`` with an ``--ollama-url`` on our
+    port (a hand-installed local-agent proxy has no proxy-default sentinel); else ``(False, why)``."""
     from urllib.parse import urlparse
 
+    argv, why = _loaded_proxy_argv(system, runner)
+    if argv is None:
+        return False, why
+    serve, url = _last_wins(argv)
+    if serve != "local-agent":
+        return False, f"the loaded proxy is not --serve local-agent (serve={serve})"
     try:
-        dest = pd.service_target(system, home, label=pd.LABEL)[0]
-        if system == "Darwin":
-            import plistlib
-
-            argv = [str(a) for a in (plistlib.loads(dest.read_bytes()).get("ProgramArguments") or [])]
-        else:
-            import re
-
-            m = re.search(r"^ExecStart=(.*)$", dest.read_text(), re.M)
-            argv = shlex.split(m.group(1)) if m else []
-    except Exception:  # noqa: BLE001 - an unreadable service file means "not a local-agent proxy"
-        return False
-    served = any(a == "local-agent" and i and argv[i - 1] == "--serve" for i, a in enumerate(argv)) \
-        or "--serve=local-agent" in argv
-    urls = [argv[i + 1] for i, a in enumerate(argv[:-1]) if a == "--ollama-url"]
-    urls += [a.split("=", 1)[1] for a in argv if a.startswith("--ollama-url=")]
-    for u in urls:
-        try:
-            if urlparse(u).port == lo.PORT:
-                return served
-        except ValueError:
-            continue
-    return False
+        port = urlparse(url or "").port
+    except ValueError:
+        port = None
+    if port != lo.PORT:
+        return False, f"the loaded proxy's --ollama-url is not on :{lo.PORT} ({url})"
+    return True, ""
 
 
 def run_preload(*, system: str, home: Path, probe_fn, fetch, post, runner, sleep, peer_urls: list[str],
@@ -225,7 +262,12 @@ def run_preload(*, system: str, home: Path, probe_fn, fetch, post, runner, sleep
     # process lifetime; :565 hands it to LocalModeState), so a proxy that started before the model was
     # loaded stays tier-only until restarted. Restart it when proxy-default is installed, or when the
     # installed proxy is a local-agent proxy on our port (a hand-installed one has no sentinel).
-    if pd.read_sentinel() is not None or _proxy_serves_local(system, home):
+    restart = pd.read_sentinel() is not None
+    if not restart:
+        restart, why = _proxy_serves_local(system, runner)
+        if not restart:
+            msg += f"; proxy not restarted: {why}"
+    if restart:
         dest = pd.service_target(system, home, label=pd.LABEL)[0]
         ok, detail = pd.activate_service(dest, _restart_command(system, dest), runner=runner)
         if not ok:

@@ -533,7 +533,7 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
     if runner_recover.empty_trip_enabled() and oom_watch is None:
         print("llm-router proxy: LLM_ROUTER_RUNNER_RECOVER_ON_EMPTY=1 has no effect: it needs LLM_ROUTER_RUNNER_LOG "
               "and the runner repair (LLM_ROUTER_RUNNER_PIDFILE or LLM_ROUTER_RUNNER_LAUNCHD_LABEL, "
-              "no LLM_ROUTER_BACKEND_RECYCLE_CMD)",
+              "LLM_ROUTER_RUNNER_AUTORECOVER not 0, no LLM_ROUTER_BACKEND_RECYCLE_CMD)",
               file=sys.stderr, flush=True)
     health = BackendHealth(cfg.backend_fail_n, cfg.backend_cooldown_s, clock=health_clock,
                            fast_empty=bool(recycle_cmd),

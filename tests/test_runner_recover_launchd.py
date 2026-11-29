@@ -125,3 +125,82 @@ async def test_build_app_builds_the_repair_from_the_label_alone(tmp_path, monkey
     monkeypatch.delenv("LLM_ROUTER_RUNNER_LAUNCHD_LABEL")
     app2 = _app(tmp_path, Idle(), model="ollama/fake:1", num_ctx=131072)
     assert app2.state.recycler is None or app2.state.recycler.action is None
+
+
+# ── _run() through a fake subprocess (review: non-zero exit, timeout, misleading lines) ─────────────────
+
+import asyncio  # noqa: E402
+
+import pytest  # noqa: E402
+
+
+class FakeProc:
+    def __init__(self, out=b"", rc=0, hang=False):
+        self.out, self.returncode, self.hang = out, rc, hang
+        self.killed = self.waited = False
+
+    async def communicate(self):
+        if self.hang:
+            await asyncio.sleep(30)
+        return self.out, b""
+
+    def kill(self):
+        self.killed = True
+
+    async def wait(self):
+        self.waited = True
+        return -9
+
+
+def _patch_exec(monkeypatch, proc):
+    async def fake_exec(*argv, **kw):
+        return proc
+    monkeypatch.setattr(rr.asyncio, "create_subprocess_exec", fake_exec)
+
+
+async def test_run_returns_stdout_on_success(monkeypatch):
+    _patch_exec(monkeypatch, FakeProc(b"pid = 5\n"))
+    assert await rr._run(["x"]) == "pid = 5\n"
+
+
+async def test_run_returns_empty_on_non_zero_exit_even_with_stdout(monkeypatch):
+    _patch_exec(monkeypatch, FakeProc(b"state = running\n\tpid = 50274\n", rc=113))
+    assert await rr._run(["launchctl", "print", "x"]) == ""
+
+
+async def test_run_timeout_kills_and_reaps_the_child(monkeypatch):
+    proc = FakeProc(hang=True)
+    _patch_exec(monkeypatch, proc)
+    monkeypatch.setattr(rr, "CMD_TIMEOUT_S", 0.01)
+    assert await rr._run(["x"]) == ""
+    assert proc.killed and proc.waited
+
+
+async def test_failed_launchctl_with_a_pid_line_does_not_authorize_a_repair(monkeypatch):
+    """End to end through the real _run and a fake subprocess: rc != 0 means no pid, nothing signalled."""
+    _patch_exec(monkeypatch, FakeProc(b"\tpid = 50274\n", rc=1))
+    killed = []
+    rec = rr.RunnerRecover("", "http://127.0.0.1:11435", "m", 1, kill=lambda p, s: killed.append(p),
+                           clock=Clock(), launchd_label=LABEL, uid=501)
+    r = await rec()
+    assert r["reason"] == "launchd_pid_missing" and killed == []
+
+
+@pytest.mark.parametrize("out", [
+    "x = {\n\tlast pid = 50274\n}\n", "x = {\n\tpid = 1\n}\n", "x = {\n\tpid = 0\n}\n",
+    "x = {\n\tpid = 5027x\n}\n", "x = {\n\tsub = { pid = 50274 }\n}\n", "",
+])
+async def test_misleading_pid_lines_are_not_a_pid(out):
+    f = Fake()
+    f.print_out = out
+    r = await make(f)()
+    assert r["reason"] == "launchd_pid_missing" and f.killed == []
+
+
+async def test_invalid_pidfile_alongside_a_valid_label_does_not_fall_back(tmp_path):
+    p = tmp_path / "bad.pid"
+    p.write_text("not-a-pid\n")
+    f = Fake()
+    r = await make(f, pidfile=str(p))()
+    assert r["reason"] == "pidfile_missing_or_invalid" and f.killed == []
+    assert all(a[0] != "launchctl" for a in f.argvs)

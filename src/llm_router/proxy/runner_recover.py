@@ -146,12 +146,22 @@ def trip_wants_recover(trigger: str | None, error_kind: str | None, *, watch: "O
 
 async def _run(argv: list[str]) -> str:
     """Run one read-only helper (lsof, pgrep, ps); stdout only, '' on any failure."""
+    proc = None
     try:
         proc = await asyncio.create_subprocess_exec(
             *argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         out, _ = await asyncio.wait_for(proc.communicate(), timeout=CMD_TIMEOUT_S)
-        return out.decode("utf-8", "replace")
-    except (OSError, ValueError, asyncio.TimeoutError):
+        # A failed helper's partial stdout is not evidence (e.g. a `launchctl print` error with a stray pid line).
+        return out.decode("utf-8", "replace") if proc.returncode == 0 else ""
+    except asyncio.TimeoutError:
+        if proc is not None:   # kill and reap: no orphan, no zombie
+            try:
+                proc.kill()
+                await proc.wait()
+            except (OSError, ProcessLookupError):
+                pass
+        return ""
+    except (OSError, ValueError):
         return ""
 
 

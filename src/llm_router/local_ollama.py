@@ -213,6 +213,31 @@ def job_pid(runner, system: str, label: str = LABEL, unit: str = SYSTEMD_UNIT) -
     return pid if pid > 1 else None
 
 
+def port_listeners(runner, port: int = PORT) -> set[int]:
+    """Pids LISTENing on the port (``lsof -nP -iTCP:<port> -sTCP:LISTEN -Fp``). Empty when none or when
+    the probe fails: an unknown owner is never "ours". ``runner`` is injected."""
+    try:
+        res = runner(f"lsof -nP -iTCP:{port} -sTCP:LISTEN -Fp", shell=True, capture_output=True, text=True,
+                     timeout=15)
+    except Exception:  # noqa: BLE001
+        return set()
+    return {int(m) for m in re.findall(r"^p(\d+)$", res.stdout or "", re.M)}
+
+
+def owner_problem(runner, system: str) -> str | None:
+    """None when the supervised job's pid is exactly the one pid listening on our port; else why not.
+    A pid in `launchctl print` alone is not enough: a crash-looping KeepAlive job shows a transient pid
+    while a foreign server holds the port."""
+    pid = job_pid(runner, system)
+    if pid is None:
+        return f"the {LABEL} service has no running process"
+    listeners = port_listeners(runner)
+    if listeners != {pid}:
+        seen = ", ".join(str(p) for p in sorted(listeners)) or "none"
+        return f"the {LABEL} service (pid {pid}) is not the listener on :{PORT} (listening pid: {seen})"
+    return None
+
+
 # ── service files ────────────────────────────────────────────────────────────
 
 def render_ollama_plist(ollama_bin: str, home: Path) -> str:
@@ -406,13 +431,13 @@ def routing_rows(*, total_gb: float | None, fetch: Fetch, port_up: Callable[[int
     resident = is_resident(fetch)
     # A wrapper-script setup leaves settings.json without a base URL while Claude Code still reaches the
     # shim; any proxy ledger row in the last 24 h proves traffic arrives, whichever way it was pointed.
-    traffic = [r for r in ledger_rows if isinstance(r.get("ts"), (int, float)) and now - r["ts"] <= 86400]
+    traffic = [r for r in ledger_rows if isinstance(r.get("ts"), (int, float)) and 0 <= now - r["ts"] <= 86400]
     settings_loopback = routes_to_local_port(settings_base_url, [shim_port])
     if settings_loopback:
         reach_detail = f"settings.json points at {settings_base_url}"
     elif traffic:
-        reach_detail = (f"{len(traffic)} proxy ledger row(s) in the last 24 h; "
-                        f"settings.json: {settings_base_url or 'not set'}")
+        reach_detail = (f"{len(traffic)} proxy ledger row(s) in the last 24 h (evidence of proxy traffic, "
+                        f"not proof it is Claude Code); settings.json: {settings_base_url or 'not set'}")
     else:
         reach_detail = f"settings.json: {settings_base_url or 'not set'}; no proxy ledger row in the last 24 h"
     return [
@@ -421,7 +446,7 @@ def routing_rows(*, total_gb: float | None, fetch: Fetch, port_up: Callable[[int
         (f"local Ollama answers on :{PORT}", is_ready(fetch), URL),
         (f"{MODEL} resident", resident, "loaded" if resident else "not loaded"),
         (f"fail-open shim answers on :{shim_port}", bool(port_up(shim_port)), f"127.0.0.1:{shim_port}"),
-        ("Claude Code reaches the shim (settings.json ANTHROPIC_BASE_URL, or proxy traffic in 24 h)",
+        ("settings.json ANTHROPIC_BASE_URL is loopback, or the proxy saw traffic in 24 h",
          bool(settings_loopback or traffic), reach_detail),
         ("LLM_ROUTER_LOCAL_MODEL_URL set", bool(environ.get("LLM_ROUTER_LOCAL_MODEL_URL", "").strip()),
          environ.get("LLM_ROUTER_LOCAL_MODEL_URL", "").strip() or "not set"),
