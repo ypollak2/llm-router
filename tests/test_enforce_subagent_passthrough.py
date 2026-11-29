@@ -8,6 +8,7 @@ The hook payload names a sub-agent with ``agent_id``; ``agent_type`` alone is th
 """
 from __future__ import annotations
 
+from tests._child_ollama_guard import guard_pythonpath
 import json
 import os
 import subprocess
@@ -27,7 +28,7 @@ BASH = {"tool_name": "Bash", "tool_input": {"command": "git commit -m x"}}
 def _run(hook, payload, home, mode="hard"):
     env = {k: v for k, v in os.environ.items() if k not in ("LLM_ROUTER_ENFORCE", "LLM_ROUTER_SLIM")}
     env.update(HOME=str(home), LLM_ROUTER_HOME=str(home / ".llm-router"), LLM_ROUTER_ENFORCE=mode,
-               PYTHONPATH=str(ROOT / "src"))
+               PYTHONPATH=guard_pythonpath(str(ROOT / "src")))
     return subprocess.run([sys.executable, str(hook)], input=json.dumps(payload), capture_output=True, text=True,
                           env=env, timeout=60)
 

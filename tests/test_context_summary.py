@@ -1,6 +1,7 @@
 """P1.2 rolling summary: restart, compaction, cadence, spawn p95, opt-in inertness."""
 from __future__ import annotations
 
+from tests._child_ollama_guard import guard_pythonpath
 import json
 import os
 import subprocess
@@ -202,7 +203,7 @@ def test_spawn_p95_harness_under_50ms():
     """P1.2-a wall clock, in the serial timing lane, measured in a small separate process."""
     root = Path(cs.__file__).resolve().parents[2]
     out = subprocess.run([sys.executable, "-I", str(root / "scripts/bench/context_summary_spawn_bench.py"), "100"],
-                         capture_output=True, text=True, env={**os.environ, "PYTHONPATH": str(root / "src")},
+                         capture_output=True, text=True, env={**os.environ, "PYTHONPATH": guard_pythonpath(str(root / "src"))},
                          cwd=str(root), timeout=120)
     r = json.loads(out.stdout.strip().splitlines()[-1])
     print(r)

@@ -10,6 +10,7 @@ loader, each process entry point and the hook scripts, and assert on what
 
 from __future__ import annotations
 
+from tests._child_ollama_guard import guard_pythonpath
 import importlib.util
 import os
 import subprocess
@@ -198,7 +199,7 @@ def test_a_fresh_cli_process_honours_dotenv(home):
     )
     child_env = {k: v for k, v in os.environ.items() if k != KEY}
     child_env.update(LLM_ROUTER_HOME=str(home.router), HOME=str(home.user),
-                     PYTHONPATH=str(REPO / "src"))
+                     PYTHONPATH=guard_pythonpath(str(REPO / "src")))
     out = subprocess.run([sys.executable, "-c", code], cwd=home.cwd, env=child_env,
                          capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stderr

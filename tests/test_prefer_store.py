@@ -6,6 +6,7 @@ write, including CRLF, comments and a missing trailing newline.
 
 from __future__ import annotations
 
+from tests._child_ollama_guard import guard_pythonpath
 import json
 import os
 import subprocess
@@ -253,7 +254,7 @@ def test_hook_safe_import_without_pyyaml_or_the_router(path, tmp_path):
         "assert 'llm_router.router' not in sys.modules and sys.modules['yaml'] is None\n"
         "print(len(rules))\n"
     )
-    env = {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path), "PYTHONPATH": str(src),
+    env = {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path), "PYTHONPATH": guard_pythonpath(str(src)),
            "LLM_ROUTER_HOME": str(path.parent), "PYTHONDONTWRITEBYTECODE": "1"}
     out = subprocess.run([sys.executable, "-c", code, str(src)], env=env,
                          capture_output=True, text=True, timeout=60)

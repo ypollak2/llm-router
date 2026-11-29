@@ -3,6 +3,7 @@ the owner sample being fixed once a canonical tune scoring exists. No live state
 # ruff: noqa: F811
 from __future__ import annotations
 
+from tests._child_ollama_guard import guard_pythonpath
 import argparse
 import errno
 import json
@@ -44,7 +45,7 @@ def _judge_environment(monkeypatch):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(label.shadow_frontier, "quota_skip", lambda *a, **k: None)
     monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
-    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(str(Path(p or os.getcwd()).resolve()) for p in sys.path))
+    monkeypatch.setenv("PYTHONPATH", guard_pythonpath(os.pathsep.join(str(Path(p or os.getcwd()).resolve()) for p in sys.path)))
 
 
 def owner_key(screen: bytes) -> str:

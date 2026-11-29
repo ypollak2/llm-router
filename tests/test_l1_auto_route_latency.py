@@ -12,6 +12,7 @@ draft counter scans from. Fixtures are generated here, made-up text only.
 
 from __future__ import annotations
 
+from tests._child_ollama_guard import guard_pythonpath
 import importlib.util
 import json
 import os
@@ -426,7 +427,7 @@ def _run_hook(tmp_path: Path, transcript: Path, session_id="l1-e2e", prompt="ple
     home = tmp_path / "e2e-home"
     (home / "state").mkdir(parents=True, exist_ok=True)
     env = {"HOME": str(home), "LLM_ROUTER_HOME": str(home / "state"), "PATH": "/usr/bin:/bin",
-           "PYTHONPATH": str(SRC), "LLM_ROUTER_SYNTHETIC": "1", "LANG": "en_US.UTF-8",
+           "PYTHONPATH": guard_pythonpath(str(SRC)), "LLM_ROUTER_SYNTHETIC": "1", "LANG": "en_US.UTF-8",
            "OLLAMA_HOST": "http://127.0.0.1:9"}
     env.update(extra_env or {})
     payload = {"hook_event_name": "UserPromptSubmit", "session_id": session_id, "cwd": str(tmp_path),
@@ -462,7 +463,7 @@ def test_the_hook_persisted_claudes_previous_answer_end_to_end(big, tmp_path):
             "print(json.dumps([e.get('content') for e in ev if e.get('role')=='assistant']))")
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60,
                          env={"HOME": str(env_home), "LLM_ROUTER_HOME": str(state), "PATH": "/usr/bin:/bin",
-                              "PYTHONPATH": str(SRC)})
+                              "PYTHONPATH": guard_pythonpath(str(SRC))})
     contents = json.loads(out.stdout.strip().splitlines()[-1])
     assert any("FINAL-ANSWER" in c for c in contents), contents
 
@@ -674,7 +675,7 @@ def test_knowledge_pattern_has_one_definition():
 def test_session_store_import_does_not_load_tiktoken():
     code = "import sys, llm_router.session_store; print('tiktoken' in sys.modules)"
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60,
-                         env={"PATH": "/usr/bin:/bin", "PYTHONPATH": str(SRC), "HOME": "/nonexistent-l1"})
+                         env={"PATH": "/usr/bin:/bin", "PYTHONPATH": guard_pythonpath(str(SRC)), "HOME": "/nonexistent-l1"})
     assert out.stdout.strip() == "False", out.stderr[-300:]
 
 

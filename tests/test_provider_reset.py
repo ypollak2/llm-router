@@ -14,6 +14,7 @@ captured 2026-10-03.
 
 from __future__ import annotations
 
+from tests._child_ollama_guard import guard_pythonpath
 import json
 import os
 import subprocess
@@ -199,7 +200,7 @@ class TestPersistence:
             "USERPROFILE": os.environ["HOME"],
             "LLM_ROUTER_HOME": os.environ["LLM_ROUTER_HOME"],
             "LLM_ROUTER_PROVIDER_RESET_PATH": str(provider_reset._state_file()),
-            "PYTHONPATH": _child_pythonpath(),
+            "PYTHONPATH": guard_pythonpath(_child_pythonpath()),
         }
         script = (
             "import time; from llm_router import provider_reset as p; "
@@ -227,7 +228,7 @@ class TestPersistence:
             "USERPROFILE": os.environ["HOME"],
             "LLM_ROUTER_HOME": os.environ["LLM_ROUTER_HOME"],
             "LLM_ROUTER_PROVIDER_RESET_PATH": str(provider_reset._state_file()),
-            "PYTHONPATH": _child_pythonpath(),
+            "PYTHONPATH": guard_pythonpath(_child_pythonpath()),
         }
         script = (
             "import sys, time; from llm_router import provider_reset as p; "

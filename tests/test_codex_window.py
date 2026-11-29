@@ -8,6 +8,7 @@ than half of it remains. Fakes only: no real `codex exec` is started.
 
 from __future__ import annotations
 
+from tests._child_ollama_guard import guard_pythonpath
 import importlib.util
 import json
 import os
@@ -383,8 +384,8 @@ def test_eight_processes_at_14_of_15_admit_at_most_one():
     then spins until the same instant before it reserves."""
     _seed(14)
     env = dict(os.environ)
-    env["PYTHONPATH"] = os.pathsep.join(
-        [str(REPO / "src"), env.get("PYTHONPATH", "")]).rstrip(os.pathsep)
+    env["PYTHONPATH"] = guard_pythonpath(os.pathsep.join(
+        [str(REPO / "src"), env.get("PYTHONPATH", "")]).rstrip(os.pathsep))
     go_at = time.time() + 12
     procs = [
         subprocess.Popen([sys.executable, "-c", _CHILD, repr(go_at)], env=env,

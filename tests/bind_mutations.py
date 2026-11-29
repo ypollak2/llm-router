@@ -23,6 +23,7 @@ listed apart with its reason) and none is BROKEN. The result of the last full ru
 """
 from __future__ import annotations
 
+from tests._child_ollama_guard import guard_pythonpath
 import argparse
 import concurrent.futures as cf
 import os
@@ -281,7 +282,7 @@ def _copy_tree(dst: Path) -> None:
 
 def _env(tree: Path, home: Path) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if k not in ("LLM_ROUTER_HOME", "CLAUDE_PROJECTS_DIR", "BIND_W1_HOOK")}
-    env.update(HOME=str(home), LLM_ROUTER_HOME=str(home / ".llm-router"), PYTHONPATH=str(tree / "src"),
+    env.update(HOME=str(home), LLM_ROUTER_HOME=str(home / ".llm-router"), PYTHONPATH=guard_pythonpath(str(tree / "src")),
                PYTHONDONTWRITEBYTECODE="1")
     return env
 

@@ -1,6 +1,7 @@
 """UN-11: scripts/bench/l1_latency.py on an INVENTED fixture corpus (no real prompt text here)."""
 from __future__ import annotations
 
+from tests._child_ollama_guard import guard_pythonpath
 import json
 import subprocess
 import sys
@@ -35,7 +36,7 @@ def _run(tmp_path, corpus, *extra, env_extra=None, expect_rc=0):
 
 def _stub(tmp_path: Path, body: str) -> dict:
     (tmp_path / "l1stub.py").write_text(textwrap.dedent(body))
-    return {"PYTHONPATH": str(tmp_path)}
+    return {"PYTHONPATH": guard_pythonpath(str(tmp_path))}
 
 
 def test_real_engine_on_fixture_is_stable_and_shaped(tmp_path):

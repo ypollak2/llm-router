@@ -16,6 +16,7 @@ Every test drives a tool over the MCP protocol (``mcp.client.Client``, in memory
 """
 from __future__ import annotations
 
+from tests._child_ollama_guard import guard_pythonpath
 import asyncio
 import os
 import subprocess
@@ -165,7 +166,7 @@ def test_the_server_takes_its_snapshot_at_start(tmp_path):
         "print('SNAP', fp is not None, mcp_door.stale_reason())\n"
     )
     env = {**os.environ, "HOME": str(tmp_path), "LLM_ROUTER_HOME": str(tmp_path / ".llm-router"),
-           "PYTHONPATH": str(ROOT / "src")}
+           "PYTHONPATH": guard_pythonpath(str(ROOT / "src"))}
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                          cwd=str(ROOT), timeout=120, env=env)
     assert out.returncode == 0, out.stderr[-500:]

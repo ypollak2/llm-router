@@ -5,6 +5,7 @@ Each test was run against the pre-fix code and failed there (see the PR body).
 """
 from __future__ import annotations
 
+from tests._child_ollama_guard import guard_pythonpath
 import asyncio
 import gc
 import json
@@ -251,7 +252,7 @@ def test_agents_yaml_resolves_from_a_zipped_package(tmp_path):
     )
     import os
     env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "LLM_ROUTER_AGENTS_CONFIG")}
-    env.update(PYTHONPATH=str(z), HOME=str(tmp_path / "h"))
+    env.update(PYTHONPATH=guard_pythonpath(str(z)), HOME=str(tmp_path / "h"))
     (tmp_path / "h").mkdir()
     # run from an empty dir so no project config/agents.yaml is found
     r = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True,

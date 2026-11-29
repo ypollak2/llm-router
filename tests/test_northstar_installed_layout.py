@@ -14,6 +14,7 @@ fresh interpreter, then asserts the exclusions by their REASON.
 """
 from __future__ import annotations
 
+from tests._child_ollama_guard import guard_pythonpath
 import json
 import os
 import shutil
@@ -87,7 +88,7 @@ def test_exclusions_hold_when_scripts_dir_is_absent(tmp_path):
     ])
 
     env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "TMPDIR")}
-    env.update(PYTHONPATH=str(site), LLM_ROUTER_HOME=str(home),
+    env.update(PYTHONPATH=guard_pythonpath(str(site)), LLM_ROUTER_HOME=str(home),
                CLAUDE_PROJECTS_DIR=str(projects), PYTHONDONTWRITEBYTECODE="1")
     proc = subprocess.run([sys.executable, "-c", _PROBE, str(projects)],
                           capture_output=True, text=True, env=env, cwd=tmp_path, timeout=120)

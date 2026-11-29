@@ -1,6 +1,7 @@
 """F10/D-164: scripts/check_live_matches_lock.py exit codes, using a fake interpreter."""
 from __future__ import annotations
 
+from tests._child_ollama_guard import guard_pythonpath
 import json
 import stat
 import subprocess
@@ -99,7 +100,7 @@ def test_old_python_without_tomllib_exits_two(tmp_path):
     shim.mkdir()
     (shim / "tomllib.py").write_text("raise ModuleNotFoundError(\"No module named 'tomllib'\")\n")
     import os
-    env = dict(os.environ, PYTHONPATH=str(shim))
+    env = dict(os.environ, PYTHONPATH=guard_pythonpath(str(shim)))
     r = subprocess.run([sys.executable, str(SCRIPT), "x"], capture_output=True, text=True, env=env)
     assert r.returncode == 2
     assert "Traceback" not in r.stderr and "needs Python >= 3.11" in r.stderr

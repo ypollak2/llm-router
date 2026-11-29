@@ -12,6 +12,7 @@ the model phases (``draft_chain``, ``zce_model``, ``cold_wait``).
 
 from __future__ import annotations
 
+from tests._child_ollama_guard import guard_pythonpath
 import json
 import os
 import shutil
@@ -266,7 +267,7 @@ def test_zero_claude_edit_times_its_model_call_as_zce_model():
 def _env(home: Path, **extra) -> dict:
     env = {k: v for k, v in os.environ.items() if not k.startswith("LLM_ROUTER_")}
     env.update(HOME=str(home), LLM_ROUTER_HOME=str(home / ".llm-router"),
-               PYTHONPATH=str(REPO / "src"), **extra)
+               PYTHONPATH=guard_pythonpath(str(REPO / "src")), **extra)
     return env
 
 

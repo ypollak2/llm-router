@@ -4,6 +4,7 @@ Model-free and offline. The full-set hash runs in child processes (PYTHONHASHSEE
 """
 from __future__ import annotations
 
+from tests._child_ollama_guard import guard_pythonpath
 import json
 import os
 import pathlib
@@ -23,7 +24,7 @@ SUBSET = [i * gen.PER_CATEGORY for i in range(len(gen.CATEGORIES))]  # one item 
 
 
 def _hash_child(seed: str) -> str:
-    env = {**os.environ, "PYTHONHASHSEED": seed, "PYTHONPATH": str(REPO / "src"),
+    env = {**os.environ, "PYTHONHASHSEED": seed, "PYTHONPATH": guard_pythonpath(str(REPO / "src")),
            "PYTHONDONTWRITEBYTECODE": "1"}
     out = subprocess.run([sys.executable, str(RELEASE / "fid_long_gen.py"), "--hash"], env=env,
                          capture_output=True, text=True, check=True, timeout=300)

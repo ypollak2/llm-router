@@ -1,4 +1,5 @@
 """Synthetic transcripts, injected judges, and real terminal interactions."""
+from tests._child_ollama_guard import guard_pythonpath
 import argparse
 import errno
 import hashlib
@@ -74,8 +75,8 @@ def make_run(tmp_path, monkeypatch):
                            ("CLAUDE_PROJECTS_DIR", projects)):
             monkeypatch.setenv(key, str(value))
         monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
-        monkeypatch.setenv("PYTHONPATH", os.pathsep.join(
-            str(Path(p or os.getcwd()).resolve()) for p in sys.path))
+        monkeypatch.setenv("PYTHONPATH", guard_pythonpath(os.pathsep.join(
+            str(Path(p or os.getcwd()).resolve()) for p in sys.path)))
         salt, rows, prompts, lost = "synthetic-salt", [], {}, set()
         for i in range(n + len(missing)):
             sid, turn = f"session-{i}", 2

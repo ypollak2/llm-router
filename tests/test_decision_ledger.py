@@ -6,6 +6,7 @@ is NOT proven here; the instruments that will measure them are.
 """
 from __future__ import annotations
 
+from tests._child_ollama_guard import guard_pythonpath
 import hashlib
 import json
 import os
@@ -560,7 +561,7 @@ def _run_harness(tmp_path, extra, *, loadavg=None, prelude: str | None = None):
     home = tmp_path / "gatehome"
     home.mkdir()
     env = {**os.environ, "HOME": str(tmp_path), "LLM_ROUTER_HOME": str(home),
-           "PYTHONPATH": os.pathsep.join([str(ROOT / "src"), str(ROOT)])}
+           "PYTHONPATH": guard_pythonpath(os.pathsep.join([str(ROOT / "src"), str(ROOT)]))}
     out = tmp_path / "res.json"
     script = str(ROOT / "scripts" / "bench_shadow_continuation.py")
     args = ["--n", "3", "--warmup", "1", "--sizes", "0", "--fixtures", "one_prompt",

@@ -7,6 +7,7 @@ hard timeout so a regression fails instead of wedging the suite.
 """
 from __future__ import annotations
 
+from tests._child_ollama_guard import guard_pythonpath
 import os
 import subprocess
 import sys
@@ -42,7 +43,7 @@ def _run(snippet: str, cwd, home) -> subprocess.CompletedProcess:
         "PATH": os.environ.get("PATH", ""),
         "HOME": str(home),
         "LLM_ROUTER_HOME": str(home / ".llm-router"),
-        "PYTHONPATH": os.pathsep.join(p for p in sys.path if p),
+        "PYTHONPATH": guard_pythonpath(os.pathsep.join(p for p in sys.path if p)),
     }
     return subprocess.run(
         [sys.executable, "-c", snippet], cwd=cwd, env=env,

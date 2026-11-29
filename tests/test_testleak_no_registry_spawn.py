@@ -10,6 +10,7 @@ that records every argv and never starts the registry child.
 """
 from __future__ import annotations
 
+from tests._child_ollama_guard import guard_pythonpath
 import json
 import os
 import subprocess
@@ -158,7 +159,7 @@ print(json.dumps({"spawned": reg.populate_in_background(), "argv": seen}))
 
 def _run_child(env: dict) -> dict:
     src = str(Path(reg.__file__).resolve().parents[1])
-    env = {**env, "PYTHONPATH": os.pathsep.join(filter(None, [src, env.get("PYTHONPATH")]))}
+    env = {**env, "PYTHONPATH": guard_pythonpath(os.pathsep.join(filter(None, [src, env.get("PYTHONPATH")])))}
     out = subprocess.run([sys.executable, "-c", _CHILD], env=env, capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stderr
     return json.loads(out.stdout.strip().splitlines()[-1])

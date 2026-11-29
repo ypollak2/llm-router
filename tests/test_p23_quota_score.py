@@ -1,6 +1,7 @@
 """P2.3 score, margin and the pre-registered D1-D8 doors."""
 from __future__ import annotations
 
+from tests._child_ollama_guard import guard_pythonpath
 import filecmp
 import importlib.util
 import itertools
@@ -414,7 +415,7 @@ def test_d4_agent_gate(monkeypatch):
 
 def test_d4h_fresh_process_and_hook_copies(tmp_path):
     put(m1())
-    env = dict(os.environ, PYTHONPATH=str(REPO / "src"),
+    env = dict(os.environ, PYTHONPATH=guard_pythonpath(str(REPO / "src")),
                HOME=os.environ["HOME"], LLM_ROUTER_HOME=os.environ["LLM_ROUTER_HOME"],
                LLM_ROUTER_PROFILE="quota_balanced")
     script = """

@@ -11,6 +11,7 @@ These tests run the real hook script as a subprocess beside a FAKE sibling
 
 from __future__ import annotations
 
+from tests._child_ollama_guard import guard_pythonpath
 import importlib.util
 import json
 import os
@@ -66,7 +67,7 @@ def _env(home: Path, tmp: Path, **extra) -> dict:
     env["PATH"] = f"{shim}{os.pathsep}{env.get('PATH', '')}"
     env.update(
         HOME=str(tmp / "home"), LLM_ROUTER_HOME=str(home),
-        PYTHONPATH=str(ROOT / "src"), OLLAMA_HOST="127.0.0.1:1",
+        PYTHONPATH=guard_pythonpath(str(ROOT / "src")), OLLAMA_HOST="127.0.0.1:1",
         LLM_ROUTER_DISABLE_LLM_CLASSIFIERS="1",
         # _get_pressure() only runs in subscription mode (_CC_MODE).
         LLM_ROUTER_CLAUDE_SUBSCRIPTION="1",

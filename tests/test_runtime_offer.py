@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from tests._child_ollama_guard import guard_pythonpath
 import asyncio
 import os
 import re
@@ -378,7 +379,7 @@ def test_shell_hook_site(tmp_path):
         "PATH": str(bindir),
         "HOME": str(tmp_path),
         "LLM_ROUTER_HOME": str(tmp_path),
-        "PYTHONPATH": str(ROOT / "src"),
+        "PYTHONPATH": guard_pythonpath(str(ROOT / "src")),
     }
     hook = ROOT / "src" / "llm_router" / "hooks" / "start-ollama.sh"
     proc = subprocess.run(

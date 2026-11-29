@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from tests._child_ollama_guard import guard_pythonpath
 import importlib.util
 import json
 import os
@@ -137,7 +138,7 @@ def _run_zero_claude_hook(
         {
             "HOME": str(home_dir),
             "LLM_ROUTER_HOME": str(router_dir),
-            "PYTHONPATH": str(ROOT / "src"),
+            "PYTHONPATH": guard_pythonpath(str(ROOT / "src")),
             "LLM_ROUTER_DISABLE_LLM_CLASSIFIERS": "1",
             "OLLAMA_BUDGET_MODELS": "scenario-model",
             "OPENAI_API_KEY": "",
