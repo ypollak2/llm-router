@@ -16,6 +16,7 @@ statement that writes it.
 from __future__ import annotations
 
 import ast
+import functools
 import os
 import subprocess
 import sys
@@ -148,8 +149,13 @@ def unguarded(text: str) -> tuple[list[int], list[int]]:
             [n for n, v in sitecustomize_writes(tree) if not _has_helper_call(v, SITE_HELPER)])
 
 
+@functools.lru_cache(maxsize=1)
 def _scan() -> tuple[dict[str, list[int]], dict[str, list[int]], int, set[tuple[str, str]]]:
-    """(unexcused PYTHONPATH sites, unexcused sitecustomize writes, sites seen, exceptions used)."""
+    """(unexcused PYTHONPATH sites, unexcused sitecustomize writes, sites seen, exceptions used).
+
+    Parses every file under tests/ (~5 s locally); cached so the four tests that read it share one
+    scan per worker. On a loaded CI worker four separate scans crashed an xdist worker at the 30 s
+    timeout (#999, run 46226127131). Callers only read the result."""
     bad_path: dict[str, list[int]] = {}
     bad_site: dict[str, list[int]] = {}
     used: set[tuple[str, str]] = set()
@@ -173,6 +179,7 @@ def _scan() -> tuple[dict[str, list[int]], dict[str, list[int]], int, set[tuple[
     return bad_path, bad_site, seen, used
 
 
+@pytest.mark.timeout(120)  # one whole-tree parse per worker (see _scan)
 def test_the_scan_finds_something_to_check():
     """An empty scan passes everything: the scanner must see the sites known to exist."""
     _, _, seen, _ = _scan()
@@ -183,6 +190,7 @@ def test_the_scan_finds_something_to_check():
     assert pythonpath_sites(support)
 
 
+@pytest.mark.timeout(120)  # one whole-tree parse per worker (see _scan)
 def test_every_pythonpath_a_test_builds_keeps_the_guard_dir():
     bad, _, _, _ = _scan()
     assert not bad, (
@@ -191,6 +199,7 @@ def test_every_pythonpath_a_test_builds_keeps_the_guard_dir():
     )
 
 
+@pytest.mark.timeout(120)  # one whole-tree parse per worker (see _scan)
 def test_every_sitecustomize_a_test_writes_carries_the_guard():
     _, bad, _, _ = _scan()
     assert not bad, (
@@ -199,6 +208,7 @@ def test_every_sitecustomize_a_test_writes_carries_the_guard():
     )
 
 
+@pytest.mark.timeout(120)  # one whole-tree parse per worker (see _scan)
 def test_exceptions_are_all_used():
     _, _, _, used = _scan()
     listed = {(f, t) for f, t, _ in (*PYTHONPATH_EXCEPTIONS, *SITECUSTOMIZE_EXCEPTIONS)}
