@@ -1,0 +1,1 @@
+The `setup-local` Ollama service (launchd and systemd) now sets `OLLAMA_NUM_PARALLEL=1` and `OLLAMA_CONTEXT_LENGTH=131072`, matching the hand-started runner it replaces. Without them Ollama may choose more than one parallel slot for the pinned 131072-token model, which multiplies its KV-cache memory.

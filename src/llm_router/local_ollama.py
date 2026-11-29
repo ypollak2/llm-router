@@ -269,6 +269,8 @@ def render_ollama_plist(ollama_bin: str, home: Path) -> str:
         <key>OLLAMA_HOST</key><string>127.0.0.1:{PORT}</string>
         <key>OLLAMA_KEEP_ALIVE</key><string>-1</string>
         <key>OLLAMA_MAX_LOADED_MODELS</key><string>1</string>
+        <key>OLLAMA_NUM_PARALLEL</key><string>1</string>
+        <key>OLLAMA_CONTEXT_LENGTH</key><string>{WINDOW}</string>
     </dict>
     <key>RunAtLoad</key><true/>
     <key>KeepAlive</key><true/>
@@ -290,6 +292,8 @@ Type=simple
 Environment=OLLAMA_HOST=127.0.0.1:{PORT}
 Environment=OLLAMA_KEEP_ALIVE=-1
 Environment=OLLAMA_MAX_LOADED_MODELS=1
+Environment=OLLAMA_NUM_PARALLEL=1
+Environment=OLLAMA_CONTEXT_LENGTH={WINDOW}
 ExecStart={ollama_bin} serve
 Restart=on-failure
 RestartSec=5

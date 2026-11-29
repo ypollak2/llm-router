@@ -1250,7 +1250,7 @@ What it does, in order: RAM gate, `ollama` on PATH, peer-memory check, a port ch
 already answers on :11435 and the pid of `com.llm_router.local-ollama` is not the only listener on it, per
 `lsof`, it refuses with exit 1: the other server must be quit, `ollama stop` only unloads a model), consent (shows the roughly
 22 GB download; without a terminal it needs `--yes`), then a supervised `com.llm_router.local-ollama`
-service (`ollama serve` on 127.0.0.1:11435, `OLLAMA_KEEP_ALIVE=-1`, `OLLAMA_MAX_LOADED_MODELS=1`),
+service (`ollama serve` on 127.0.0.1:11435, `OLLAMA_KEEP_ALIVE=-1`, `OLLAMA_MAX_LOADED_MODELS=1`, `OLLAMA_NUM_PARALLEL=1`, `OLLAMA_CONTEXT_LENGTH=131072`),
 the pull of `qwen3.6:35b-a3b-coding`, a preload at the window the proxy asks for (131072, keep-alive
 -1), and these `.env` keys, each written only when unset: `LLM_ROUTER_LOCAL_MODEL_URL`,
 `LLM_ROUTER_LOCAL_MODEL`, `LLM_ROUTER_WINDOW_STEP=131072`, `LLM_ROUTER_RUNNER_LAUNCHD_LABEL`
