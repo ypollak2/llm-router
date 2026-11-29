@@ -271,7 +271,8 @@ def test_happy_path_darwin(tmp_path):
     assert lo.LABEL == "com.llm_router.local-ollama" and lo.LABEL != pd.LABEL
     for needle in (f"<string>{lo.LABEL}</string>", "<string>serve</string>", "/opt/homebrew/bin/ollama",
                    "OLLAMA_HOST</key><string>127.0.0.1:11435", "OLLAMA_KEEP_ALIVE</key><string>-1",
-                   "OLLAMA_MAX_LOADED_MODELS</key><string>1", "<key>RunAtLoad</key><true/>",
+                   "OLLAMA_MAX_LOADED_MODELS</key><string>1", "OLLAMA_NUM_PARALLEL</key><string>1",
+                   "OLLAMA_CONTEXT_LENGTH</key><string>131072", "<key>RunAtLoad</key><true/>",
                    "<key>KeepAlive</key><true/>"):
         assert needle in text, needle
     assert box.commands and lo.LABEL in box.commands[0]
@@ -1076,3 +1077,15 @@ def test_f1_probe_failure_later_in_setup_is_not_called_a_foreign_server(tmp_path
     assert r["ok"] is False and "could not check which process owns" in r["error"]
     assert "Quit" not in r["error"] and "changed hands" not in r["error"]
     assert not (_state(tmp_path) / ".env").exists()
+
+
+def test_service_pins_one_parallel_slot_and_the_window_on_both_platforms():
+    """A pinned 131072-token model with Ollama's automatic parallel slots multiplies the KV cache; the
+    hand-started runner this service replaces ran with OLLAMA_NUM_PARALLEL=1 and
+    OLLAMA_CONTEXT_LENGTH=131072 (migration dry run, 2026-11-29). The service must carry both."""
+    plist = lo.render_ollama_plist("/opt/homebrew/bin/ollama", Path("/h"))
+    unit = lo.render_systemd_unit("/usr/bin/ollama")
+    for env in (("OLLAMA_NUM_PARALLEL", "1"), ("OLLAMA_CONTEXT_LENGTH", str(lo.WINDOW))):
+        assert f"<key>{env[0]}</key><string>{env[1]}</string>" in plist, env
+        assert f"Environment={env[0]}={env[1]}" in unit, env
+    assert lo.WINDOW == 131072
