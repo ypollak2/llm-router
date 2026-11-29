@@ -1,7 +1,6 @@
 """P1.2 rolling summary: restart, compaction, cadence, spawn p95, opt-in inertness."""
 from __future__ import annotations
 
-from tests._child_ollama_guard import guard_pythonpath
 import json
 import os
 import subprocess
@@ -11,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from llm_router import context_summary as cs
+from tests._child_ollama_guard import guard_pythonpath
 
 GOOD = "\n".join(f"## {s}\nx" for s in cs.SECTIONS)
 

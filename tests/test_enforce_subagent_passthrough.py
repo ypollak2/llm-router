@@ -8,7 +8,6 @@ The hook payload names a sub-agent with ``agent_id``; ``agent_type`` alone is th
 """
 from __future__ import annotations
 
-from tests._child_ollama_guard import guard_pythonpath
 import json
 import os
 import subprocess
@@ -17,6 +16,7 @@ import time
 from pathlib import Path
 
 import pytest
+from tests._child_ollama_guard import guard_pythonpath
 
 ROOT = Path(__file__).resolve().parents[1]
 HOOKS = [ROOT / "hooks" / "enforce-route.py", ROOT / "src" / "llm_router" / "hooks" / "enforce-route.py"]

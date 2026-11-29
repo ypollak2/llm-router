@@ -9,13 +9,13 @@ success.
 """
 from __future__ import annotations
 
-from tests._child_ollama_guard import guard_pythonpath
 import os
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+from tests._child_ollama_guard import guard_pythonpath
 
 
 def _run(tmp_path, *argv):

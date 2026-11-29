@@ -16,7 +16,6 @@ named that. No source file reads it, so it is not in env_registry.
 """
 from __future__ import annotations
 
-from tests._child_ollama_guard import guard_pythonpath
 import json
 import os
 import shutil
@@ -27,6 +26,7 @@ from pathlib import Path
 import pytest
 
 import llm_router
+from tests._child_ollama_guard import guard_pythonpath
 
 REQUIRE = os.environ.get("PI_SMOKE_REQUIRED", "") not in ("", "0", "false", "no")
 PI = shutil.which("pi")

@@ -10,7 +10,6 @@ that records every argv and never starts the registry child.
 """
 from __future__ import annotations
 
-from tests._child_ollama_guard import guard_pythonpath
 import json
 import os
 import subprocess
@@ -22,6 +21,7 @@ import pytest
 import llm_router.agentic_registry as reg
 import llm_router.install_hooks as ih
 import llm_router.install_manifest as im
+from tests._child_ollama_guard import guard_pythonpath
 
 _REGISTRY = "llm_router.agentic_registry"
 

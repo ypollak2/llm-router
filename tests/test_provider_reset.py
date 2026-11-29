@@ -14,7 +14,6 @@ captured 2026-10-03.
 
 from __future__ import annotations
 
-from tests._child_ollama_guard import guard_pythonpath
 import json
 import os
 import subprocess
@@ -32,6 +31,7 @@ from llm_router.codex_agent import CodexResult
 from llm_router.health import HealthTracker
 from llm_router.router import route_and_call
 from llm_router.types import RoutingProfile, TaskType
+from tests._child_ollama_guard import guard_pythonpath
 
 
 def _child_pythonpath() -> str:

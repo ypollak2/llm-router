@@ -11,7 +11,6 @@ how a plugin is actually distributed.
 """
 from __future__ import annotations
 
-from tests._child_ollama_guard import guard_pythonpath
 import json
 import os
 import subprocess
@@ -19,6 +18,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from tests._child_ollama_guard import guard_pythonpath
 
 REPO = Path(__file__).parent.parent
 SRC_HOOK = REPO / "src" / "llm_router" / "hooks" / "bash-compress.py"

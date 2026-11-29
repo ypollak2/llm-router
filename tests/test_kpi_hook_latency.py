@@ -13,7 +13,6 @@ happens to be.
 
 from __future__ import annotations
 
-from tests._child_ollama_guard import guard_pythonpath
 import ast
 import json
 import os
@@ -28,6 +27,7 @@ import pytest
 import llm_router
 from llm_router import capped_log, failopen, hook_latency as hl
 from llm_router.commands import kpi
+from tests._child_ollama_guard import guard_pythonpath
 
 
 def _src_pythonpath() -> str:

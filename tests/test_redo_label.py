@@ -1,5 +1,4 @@
 """Synthetic transcripts, injected judges, and real terminal interactions."""
-from tests._child_ollama_guard import guard_pythonpath
 import argparse
 import errno
 import hashlib
@@ -21,6 +20,7 @@ import pytest
 
 from llm_router import cli, paths, redo_label as label
 from llm_router.file_lock import exclusive_lock
+from tests._child_ollama_guard import guard_pythonpath
 
 MODEL = "test-model-1"
 NOW = 1_800_000_000.0

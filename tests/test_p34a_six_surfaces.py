@@ -21,7 +21,6 @@ every ``routing_decisions`` row has NULL ``latency_ms`` (``usage.latency_ms`` is
 """
 from __future__ import annotations
 
-from tests._child_ollama_guard import guard_pythonpath
 import importlib.util
 import json
 import re
@@ -48,6 +47,7 @@ from tests.test_p34a_ledger_view_identity import (  # noqa: F401  (home is a fix
     _summary_line,
     home,
 )
+from tests._child_ollama_guard import guard_pythonpath
 
 REAL_TIME = time.time            # the shell and its cache age run on the wall clock
 HOOKS = Path(__file__).resolve().parents[1] / "src" / "llm_router" / "hooks"

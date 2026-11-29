@@ -13,7 +13,6 @@ both before and after.
 """
 from __future__ import annotations
 
-from tests._child_ollama_guard import guard_pythonpath
 import hashlib
 import inspect
 import json
@@ -25,6 +24,7 @@ from pathlib import Path
 import pytest
 
 from llm_router import cli
+from tests._child_ollama_guard import guard_pythonpath
 
 _REPO = Path(__file__).resolve().parent.parent
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")

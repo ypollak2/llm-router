@@ -9,7 +9,6 @@ cache_miss | fast: elapsed}`` so the render path is measurable.
 
 from __future__ import annotations
 
-from tests._child_ollama_guard import guard_pythonpath
 import json
 import os
 import subprocess
@@ -18,6 +17,7 @@ import time
 from pathlib import Path
 
 from llm_router import hook_latency as hl
+from tests._child_ollama_guard import guard_pythonpath
 
 REPO = Path(__file__).resolve().parent.parent
 SCRIPT = REPO / "src" / "llm_router" / "hooks" / "statusline-command.sh"

@@ -5,7 +5,6 @@ reads docs/measurements/p17d-synthetic.json (ids and tiers, no text). Output fil
 """
 from __future__ import annotations
 
-from tests._child_ollama_guard import guard_pythonpath
 import importlib.util
 import itertools
 import json
@@ -17,6 +16,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from tests._child_ollama_guard import guard_pythonpath
 
 ROOT = Path(__file__).resolve().parent.parent
 _spec = importlib.util.spec_from_file_location("cls_eval", ROOT / "scripts" / "cls_eval.py")

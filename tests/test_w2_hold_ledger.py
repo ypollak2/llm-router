@@ -7,7 +7,6 @@ per-kind view are pinned here too.
 """
 from __future__ import annotations
 
-from tests._child_ollama_guard import guard_pythonpath
 import json
 import os
 import subprocess
@@ -18,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from llm_router import counter_registry, hold_ledger, session_kind
+from tests._child_ollama_guard import guard_pythonpath
 
 ROOT = Path(__file__).resolve().parents[1]
 

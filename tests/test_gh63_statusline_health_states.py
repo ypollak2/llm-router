@@ -32,7 +32,6 @@ to, an actual Ollama installation).
 """
 from __future__ import annotations
 
-from tests._child_ollama_guard import guard_pythonpath
 import http.server
 import json
 import os
@@ -46,6 +45,7 @@ from pathlib import Path
 import pytest
 
 import llm_router
+from tests._child_ollama_guard import guard_pythonpath
 
 _SCRIPT = (
     Path(__file__).resolve().parent.parent

@@ -8,7 +8,6 @@ a mutation whose text is not found fails loudly: no silent no-op mutations).
 """
 from __future__ import annotations
 
-from tests._child_ollama_guard import guard_pythonpath
 import os
 import shutil
 import subprocess
@@ -18,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from llm_router.toolkit import sandbox
+from tests._child_ollama_guard import guard_pythonpath
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC_PKG = ROOT / "src" / "llm_router"

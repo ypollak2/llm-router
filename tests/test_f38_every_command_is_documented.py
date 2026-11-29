@@ -12,11 +12,11 @@ so a new command must be documented or the suite goes red.
 
 from __future__ import annotations
 
-from tests._child_ollama_guard import guard_pythonpath
 import re
 import subprocess
 import sys
 from pathlib import Path
+from tests._child_ollama_guard import guard_pythonpath
 
 
 ROOT = Path(__file__).resolve().parents[1]

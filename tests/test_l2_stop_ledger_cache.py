@@ -13,7 +13,6 @@ Nothing here starts the real child or touches a keychain: every test replaces
 
 from __future__ import annotations
 
-from tests._child_ollama_guard import guard_pythonpath
 import asyncio
 import importlib.util
 import io
@@ -30,6 +29,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from tests._child_ollama_guard import guard_pythonpath
 
 # the 50k-row ledgers are generated in module fixtures; on a loaded runner that setup alone
 # can pass the suite-wide 30 s per-test timeout

@@ -8,7 +8,6 @@ than half of it remains. Fakes only: no real `codex exec` is started.
 
 from __future__ import annotations
 
-from tests._child_ollama_guard import guard_pythonpath
 import importlib.util
 import json
 import os
@@ -22,6 +21,7 @@ import pytest
 
 from llm_router import codex_window
 from llm_router.codex_agent import CodexResult
+from tests._child_ollama_guard import guard_pythonpath
 
 HOUR = 3600
 REPO = Path(__file__).resolve().parents[1]

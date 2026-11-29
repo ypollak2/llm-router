@@ -6,7 +6,6 @@ is NOT proven here; the instruments that will measure them are.
 """
 from __future__ import annotations
 
-from tests._child_ollama_guard import guard_pythonpath
 import hashlib
 import json
 import os
@@ -20,6 +19,7 @@ import pytest
 from llm_router import decision_ledger as DL
 from llm_router import decision_report as DR
 from llm_router import engine, northstar, outcome_link
+from tests._child_ollama_guard import guard_pythonpath
 
 ROOT = Path(__file__).resolve().parents[1]
 SECRET_WORDS = "zebra-quartz-8841 passphrase"  # must never reach a ledger file

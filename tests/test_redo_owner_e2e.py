@@ -3,7 +3,6 @@ the owner sample being fixed once a canonical tune scoring exists. No live state
 # ruff: noqa: F811
 from __future__ import annotations
 
-from tests._child_ollama_guard import guard_pythonpath
 import argparse
 import errno
 import json
@@ -29,6 +28,7 @@ from tests.test_redo_tune import (
     words,
     write,
 )
+from tests._child_ollama_guard import guard_pythonpath
 
 # Planted second prompts (the first of each pair is filler) and the owner's reading of them.
 PLANTED = {

@@ -4,7 +4,6 @@ Model-free and offline. The full-set hash runs in child processes (PYTHONHASHSEE
 """
 from __future__ import annotations
 
-from tests._child_ollama_guard import guard_pythonpath
 import json
 import os
 import pathlib
@@ -12,6 +11,7 @@ import subprocess
 import sys
 
 import pytest
+from tests._child_ollama_guard import guard_pythonpath
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
 RELEASE = REPO / "scripts" / "release"

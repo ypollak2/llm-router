@@ -21,13 +21,13 @@ just a clean exit.
 """
 from __future__ import annotations
 
-from tests._child_ollama_guard import guard_pythonpath
 import subprocess
 import sys
 import tomllib
 from pathlib import Path
 
 import pytest
+from tests._child_ollama_guard import guard_pythonpath
 
 _REPO = Path(__file__).resolve().parent.parent
 

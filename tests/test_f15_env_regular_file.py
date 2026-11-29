@@ -7,7 +7,6 @@ hard timeout so a regression fails instead of wedging the suite.
 """
 from __future__ import annotations
 
-from tests._child_ollama_guard import guard_pythonpath
 import os
 import subprocess
 import sys
@@ -15,6 +14,7 @@ import sys
 import pytest
 
 from llm_router import paths
+from tests._child_ollama_guard import guard_pythonpath
 
 pytestmark = pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs os.mkfifo")
 

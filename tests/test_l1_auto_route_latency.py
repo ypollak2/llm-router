@@ -12,7 +12,6 @@ draft counter scans from. Fixtures are generated here, made-up text only.
 
 from __future__ import annotations
 
-from tests._child_ollama_guard import guard_pythonpath
 import importlib.util
 import json
 import os
@@ -26,6 +25,7 @@ import pytest
 import yaml
 
 from llm_router import capped_log, hook_latency, routing_report, session_store
+from tests._child_ollama_guard import guard_pythonpath
 
 REPO = Path(__file__).resolve().parent.parent
 SRC = REPO / "src"

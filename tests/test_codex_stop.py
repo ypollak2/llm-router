@@ -7,7 +7,6 @@ identity) are the statusline snapshot's job now; tests/test_p35_statusline.py an
 pin them. What stays here is the Codex JSON contract, the honest n/a, the refresher and the pair."""
 from __future__ import annotations
 
-from tests._child_ollama_guard import guard_pythonpath
 import json
 import os
 from pathlib import Path
@@ -18,6 +17,7 @@ import sys
 import time
 
 import pytest
+from tests._child_ollama_guard import guard_pythonpath
 
 ROOT = Path(__file__).resolve().parents[1]
 HOOK = ROOT / "src/llm_router/hooks/codex-stop.py"

@@ -16,7 +16,6 @@ Every test drives a tool over the MCP protocol (``mcp.client.Client``, in memory
 """
 from __future__ import annotations
 
-from tests._child_ollama_guard import guard_pythonpath
 import asyncio
 import os
 import subprocess
@@ -28,6 +27,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from llm_router import call_identity, mcp_door
+from tests._child_ollama_guard import guard_pythonpath
 
 PROMPT = "W2-PROMPT-CANARY please answer"
 ROOT = Path(__file__).resolve().parents[1]

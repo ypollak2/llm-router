@@ -10,7 +10,6 @@ loader, each process entry point and the hook scripts, and assert on what
 
 from __future__ import annotations
 
-from tests._child_ollama_guard import guard_pythonpath
 import importlib.util
 import os
 import subprocess
@@ -20,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from llm_router import env_loader
+from tests._child_ollama_guard import guard_pythonpath
 
 REPO = Path(__file__).resolve().parent.parent
 HOOKS = REPO / "src" / "llm_router" / "hooks"

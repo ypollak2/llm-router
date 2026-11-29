@@ -12,7 +12,6 @@ requires that the doors seen are exactly the seven, one per test.
 """
 from __future__ import annotations
 
-from tests._child_ollama_guard import guard_pythonpath
 import json
 import os
 import re
@@ -24,6 +23,7 @@ from pathlib import Path
 import pytest
 
 from llm_router import context_pack
+from tests._child_ollama_guard import guard_pythonpath
 
 SRC = Path(context_pack.__file__).parent
 TESTS = Path(__file__).parent

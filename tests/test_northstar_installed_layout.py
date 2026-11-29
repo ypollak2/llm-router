@@ -14,7 +14,6 @@ fresh interpreter, then asserts the exclusions by their REASON.
 """
 from __future__ import annotations
 
-from tests._child_ollama_guard import guard_pythonpath
 import json
 import os
 import shutil
@@ -24,6 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import llm_router
+from tests._child_ollama_guard import guard_pythonpath
 
 SID_REAL = "aaaaaaaa-1111-2222-3333-444444444444"
 SID_SANDBOX = "bbbbbbbb-1111-2222-3333-444444444444"

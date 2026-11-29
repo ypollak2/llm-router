@@ -21,7 +21,6 @@ dir, and settings.json never registers an llm-router hook twice.
 """
 from __future__ import annotations
 
-from tests._child_ollama_guard import guard_pythonpath
 import asyncio
 import hashlib
 import importlib.util
@@ -43,6 +42,7 @@ from llm_router.tools import consolidated
 from tests.fixtures.dyn import homes
 from tests.test_npm_wrapper import _NO_NET, _node
 from tests.test_p212_preservation_floor import _tree, undeclared_changes
+from tests._child_ollama_guard import guard_pythonpath
 
 REPO = Path(__file__).resolve().parent.parent
 PATHS = ("cli", "npm", "plugin", "nl")

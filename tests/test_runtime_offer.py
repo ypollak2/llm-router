@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from tests._child_ollama_guard import guard_pythonpath
 import asyncio
 import os
 import re
@@ -14,6 +13,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from llm_router import runtime_offer as ro
+from tests._child_ollama_guard import guard_pythonpath
 
 ROOT = Path(__file__).resolve().parents[1]
 SENTINEL = "SENTINEL-RUNTIME-OFFER-7731"

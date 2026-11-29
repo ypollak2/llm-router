@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from tests._child_ollama_guard import guard_pythonpath
 import importlib.util
 import json
 import os
@@ -13,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
+from tests._child_ollama_guard import guard_pythonpath
 
 # Exercises the Q&A routing machinery, which is off by default (LLM_ROUTER_QA_ROUTING).
 

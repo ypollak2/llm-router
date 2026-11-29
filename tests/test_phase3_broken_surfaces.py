@@ -17,13 +17,13 @@ every invocation, with no test exercising it.
 
 from __future__ import annotations
 
-from tests._child_ollama_guard import guard_pythonpath
 import ast
 import pathlib
 import subprocess
 import sys
 
 import pytest
+from tests._child_ollama_guard import guard_pythonpath
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))

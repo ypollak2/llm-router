@@ -1,7 +1,6 @@
 """UN-11: scripts/bench/l1_latency.py on an INVENTED fixture corpus (no real prompt text here)."""
 from __future__ import annotations
 
-from tests._child_ollama_guard import guard_pythonpath
 import json
 import subprocess
 import sys
@@ -9,6 +8,7 @@ import textwrap
 from pathlib import Path
 
 import pytest
+from tests._child_ollama_guard import guard_pythonpath
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "bench" / "l1_latency.py"
 # Structural tests must not depend on wall-clock speed: under CI contention the real engine's p95 can

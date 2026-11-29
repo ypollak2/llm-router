@@ -12,7 +12,6 @@ pinned here so it does not come back.)
 
 from __future__ import annotations
 
-from tests._child_ollama_guard import guard_pythonpath
 import importlib.util
 import json
 
@@ -23,6 +22,7 @@ import sys
 from pathlib import Path
 
 import llm_router
+from tests._child_ollama_guard import guard_pythonpath
 
 HOOK = Path(__file__).parent.parent / "src" / "llm_router" / "hooks" / "auto-route.py"
 

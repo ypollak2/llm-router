@@ -18,7 +18,6 @@ a number. The rule they share is the repo's: an empty or all-excluded set report
 
 from __future__ import annotations
 
-from tests._child_ollama_guard import guard_pythonpath
 import ast
 import json
 import os
@@ -39,6 +38,7 @@ from llm_router.commands import kpi
 from llm_router.proxy import ledger as pl
 from llm_router.proxy import server as ps
 from llm_router.proxy import tiers as pt
+from tests._child_ollama_guard import guard_pythonpath
 
 REPO = Path(__file__).resolve().parent.parent
 NOW = 1_800_000_000.0           # a fixed "now"; every ledger fixture is placed relative to it

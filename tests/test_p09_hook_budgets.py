@@ -12,7 +12,6 @@ the model phases (``draft_chain``, ``zce_model``, ``cold_wait``).
 
 from __future__ import annotations
 
-from tests._child_ollama_guard import guard_pythonpath
 import json
 import os
 import shutil
@@ -25,6 +24,7 @@ import pytest
 
 from llm_router import failopen, hook_latency as hl
 from llm_router.commands import kpi
+from tests._child_ollama_guard import guard_pythonpath
 
 REPO = Path(__file__).resolve().parent.parent
 STATUSLINE = REPO / "src" / "llm_router" / "hooks" / "statusline-command.sh"

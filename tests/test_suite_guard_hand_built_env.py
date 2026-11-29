@@ -22,42 +22,45 @@ from tests import _bind_support, _child_ollama_guard as guard
 TESTS = Path(__file__).resolve().parent
 HELPERS = ("guard_pythonpath", "guarded_sitecustomize")
 
-#: file -> why a PYTHONPATH it builds may leave the guard dir out. A file listed here is not scanned for
-#: PYTHONPATH; an entry that no longer matches a file with such a site fails the test (no stale entries).
-PYTHONPATH_EXCEPTIONS: dict[str, str] = {
-    "_child_ollama_guard.py": "the guard itself prepends its dir",
-    "test_suite_guard_hand_built_env.py": "this scanner",
-    "test_sec002_untrusted_endpoints.py": "setenv(\"PYTHONPATH\", <its own current value>) only so monkeypatch restores it; "
-                                          "no value changes, and the child it later spawns is a .env-loader probe",
-    "test_synthetic_replay.py": "the child's PYTHONPATH holds only the replay netguard as sitecustomize; the child "
-                                "connects to its own listener, one closed ephemeral port and example.org, and that guard "
-                                "refuses every address off its allowlist (a prepended Ollama guard would shadow it)",
-}
+#: (file, text on the site's own line, reason). A site is excused only when its file AND line match, so a new
+#: unguarded site in the same file still fails. An entry that matches no site fails ``test_exceptions_are_all_used``.
+PYTHONPATH_EXCEPTIONS: list[tuple[str, str, str]] = [
+    ("_child_ollama_guard.py", 'os.environ["PYTHONPATH"] = guard_dir', "install(): the guard puts its own dir on this process's path"),
+    ("test_sec002_untrusted_endpoints.py", 'os.environ.get("PYTHONPATH", "")',
+     "setenv of the variable's own current value, only so monkeypatch restores it; nothing changes"),
+    ("test_synthetic_replay.py", "str(guard_dir)",
+     "the child's path holds only the replay netguard as sitecustomize; it connects to its own listener, one closed "
+     "ephemeral port and example.org, and that guard refuses every address off its allowlist (a prepended Ollama "
+     "guard would shadow it)"),
+    ("test_suite_guard_hand_built_env.py", '"PYTHONPATH": pp', "the control child that must stay unguarded"),
+]
 
-#: file -> why a ``sitecustomize.py`` it writes need not carry the guard.
-SITECUSTOMIZE_EXCEPTIONS: dict[str, str] = {
-    "_child_ollama_guard.py": "the guard itself",
-    "test_suite_guard_hand_built_env.py": "this scanner",
-    "test_synthetic_replay.py": "writes scripts/_replay_netguard.py itself as sitecustomize (a module with a docstring "
-                                "and its own imports, so it cannot be composed); that guard refuses every connection "
-                                "off its allowlist, and the child connects only to a local listener, a closed port and "
-                                "example.org",
-    "test_toolkit_verifier_integrity.py": "the file IS the attack under test (a workspace src/sitecustomize.py the "
-                                          "verifier must detect); composing would change the artifact. Its child runs a "
-                                          "toy `add` project's pytest in the verifier's scrubbed env, never llm_router",
-}
+#: Same shape, for a ``sitecustomize.py`` written without ``guarded_sitecustomize``.
+SITECUSTOMIZE_EXCEPTIONS: list[tuple[str, str, str]] = [
+    ("_child_ollama_guard.py", 'os.path.join(guard_dir, "sitecustomize.py")', "install(): writes the guard itself"),
+    ("_child_ollama_guard.py", 'os.path.join(forced_dir, "sitecustomize.py")', "install(): writes the forced guard itself"),
+    ("test_synthetic_replay.py", 'guard_dir / "sitecustomize.py"',
+     "writes scripts/_replay_netguard.py as sitecustomize (a module with its own docstring and imports); that guard "
+     "refuses every connection off its allowlist, and the child connects only to a local listener, a closed port "
+     "and example.org"),
+    ("test_toolkit_verifier_integrity.py", '"src" / "sitecustomize.py"',
+     "the file IS the attack under test (a workspace sitecustomize the verifier must detect); composing would change "
+     "the artifact. Its child runs a toy `add` project's pytest in the verifier's scrubbed env, never llm_router"),
+    ("test_suite_guard_hand_built_env.py", 'old / "sitecustomize.py"', "the control shim that must stay unguarded"),
+]
 
 
 def _files() -> list[Path]:
     return sorted(p for p in TESTS.rglob("*.py") if "__pycache__" not in p.parts)
 
 
-def _mentions_helper(node: ast.AST) -> bool:
+def _has_helper_call(node: ast.AST) -> bool:
+    """True when ``node`` contains an actual CALL of a helper (naming one is not enough)."""
     for sub in ast.walk(node):
-        if isinstance(sub, ast.Name) and sub.id in HELPERS:
-            return True
-        if isinstance(sub, ast.Attribute) and sub.attr in HELPERS:
-            return True
+        if isinstance(sub, ast.Call):
+            f = sub.func
+            if (isinstance(f, ast.Name) and f.id in HELPERS) or (isinstance(f, ast.Attribute) and f.attr in HELPERS):
+                return True
     return False
 
 
@@ -65,11 +68,10 @@ def _is_const(node: ast.AST, value: str) -> bool:
     return isinstance(node, ast.Constant) and node.value == value
 
 
-def pythonpath_sites(tree: ast.AST) -> list[tuple[int, ast.AST | None]]:
+def pythonpath_sites(tree: ast.AST) -> list[tuple[int, ast.AST]]:
     """(line, value expression) of every place the source sets a PYTHONPATH: a dict key, a keyword argument,
-    ``env["PYTHONPATH"] = ...`` or ``setenv("PYTHONPATH", ...)``. ``None`` when the value is not an expression
-    here (a pop or a delete does not set one)."""
-    out: list[tuple[int, ast.AST | None]] = []
+    ``env["PYTHONPATH"] = ...`` or ``setenv("PYTHONPATH", ...)``."""
+    out: list[tuple[int, ast.AST]] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Dict):
             out += [(k.lineno, v) for k, v in zip(node.keys, node.values) if k is not None and _is_const(k, "PYTHONPATH")]
@@ -85,38 +87,79 @@ def pythonpath_sites(tree: ast.AST) -> list[tuple[int, ast.AST | None]]:
     return out
 
 
-def sitecustomize_writes(tree: ast.AST) -> list[tuple[int, ast.AST | None]]:
-    """(line, written text) of every ``<path ending in "sitecustomize.py">.write_text(text)`` / ``open(...).write``."""
-    out: list[tuple[int, ast.AST | None]] = []
+def sitecustomize_writes(tree: ast.AST) -> list[tuple[int, ast.AST]]:
+    """(line, the node that must contain a helper call) of every write to a ``sitecustomize.py``:
+
+    * ``<path>.write_text(text)`` / ``write_bytes`` -- the node is the text argument;
+    * ``open(<path>, ...)`` (also ``Path.open``) -- the node is the whole statement it sits in
+      (``with open(...) as fh: fh.write(...)`` and ``open(...).write(...)``).
+
+    ``<path>`` is an expression naming "sitecustomize.py", or a variable assigned from one.
+    """
+    tainted: set[str] = set()
     for node in ast.walk(tree):
-        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in ("write_text", "write_bytes")):
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None and any(
+                _is_const(c, "sitecustomize.py") for c in ast.walk(node.value)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            tainted |= {t.id for t in targets if isinstance(t, ast.Name)}
+
+    def refers(expr: ast.AST) -> bool:
+        return any(_is_const(c, "sitecustomize.py") or (isinstance(c, ast.Name) and c.id in tainted) for c in ast.walk(expr))
+
+    statements: dict[int, ast.stmt] = {}
+    for stmt in ast.walk(tree):
+        if isinstance(stmt, ast.stmt):
+            for sub in ast.walk(stmt):
+                statements[id(sub)] = stmt  # the innermost statement wins: ast.walk is breadth-first, so later = deeper
+    out: list[tuple[int, ast.AST]] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
             continue
-        if any(isinstance(s, ast.Constant) and s.value == "sitecustomize.py" for s in ast.walk(node.func.value)):
-            out.append((node.lineno, node.args[0] if node.args else None))
+        f = node.func
+        if isinstance(f, ast.Attribute) and f.attr in ("write_text", "write_bytes") and refers(f.value):
+            out.append((node.lineno, node.args[0] if node.args else node))
+        elif isinstance(f, ast.Name) and f.id == "open" and node.args and refers(node.args[0]):
+            out.append((node.lineno, statements[id(node)]))
+        elif isinstance(f, ast.Attribute) and f.attr == "open" and refers(f.value):
+            out.append((node.lineno, statements[id(node)]))
     return out
 
 
-def _scan() -> tuple[dict[str, list[int]], dict[str, list[int]], int]:
+def unguarded(text: str) -> tuple[list[int], list[int]]:
+    """Lines of the PYTHONPATH sites and of the sitecustomize writes in ``text`` that carry no helper call."""
+    tree = ast.parse(text)
+    return ([n for n, v in pythonpath_sites(tree) if not _has_helper_call(v)],
+            [n for n, v in sitecustomize_writes(tree) if not _has_helper_call(v)])
+
+
+def _scan() -> tuple[dict[str, list[int]], dict[str, list[int]], int, set[tuple[str, str]]]:
+    """(unexcused PYTHONPATH sites, unexcused sitecustomize writes, sites seen, exceptions used)."""
     bad_path: dict[str, list[int]] = {}
     bad_site: dict[str, list[int]] = {}
+    used: set[tuple[str, str]] = set()
     seen = 0
     for path in _files():
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        text = path.read_text(encoding="utf-8")
+        tree = ast.parse(text, filename=str(path))
+        lines = text.splitlines()
         rel = str(path.relative_to(TESTS))
-        for line, value in pythonpath_sites(tree):
-            seen += 1
-            if rel not in PYTHONPATH_EXCEPTIONS and not (value is not None and _mentions_helper(value)):
-                bad_path.setdefault(rel, []).append(line)
-        for line, value in sitecustomize_writes(tree):
-            seen += 1
-            if rel not in SITECUSTOMIZE_EXCEPTIONS and not (value is not None and _mentions_helper(value)):
-                bad_site.setdefault(rel, []).append(line)
-    return bad_path, bad_site, seen
+        for sites, bad, exceptions in ((pythonpath_sites(tree), bad_path, PYTHONPATH_EXCEPTIONS),
+                                       (sitecustomize_writes(tree), bad_site, SITECUSTOMIZE_EXCEPTIONS)):
+            for line, value in sites:
+                seen += 1
+                if _has_helper_call(value):
+                    continue
+                hit = [(f, t) for f, t, _ in exceptions if f == rel and t in lines[line - 1]]
+                if hit:
+                    used.update(hit)
+                else:
+                    bad.setdefault(rel, []).append(line)
+    return bad_path, bad_site, seen, used
 
 
 def test_the_scan_finds_something_to_check():
     """An empty scan passes everything: the scanner must see the sites known to exist."""
-    _, _, seen = _scan()
+    _, _, seen, _ = _scan()
     assert seen >= 20, seen
     canary = ast.parse((TESTS / "test_bind_hooks_stdout_canary.py").read_text(encoding="utf-8"))
     assert sitecustomize_writes(canary) and pythonpath_sites(canary)
@@ -125,33 +168,65 @@ def test_the_scan_finds_something_to_check():
 
 
 def test_every_pythonpath_a_test_builds_keeps_the_guard_dir():
-    bad, _, _ = _scan()
+    bad, _, _, _ = _scan()
     assert not bad, (
-        "PYTHONPATH set without tests._child_ollama_guard.guard_pythonpath(...) -- a child on it can reach the live "
-        f"Ollama. Wrap the value, or add the file to PYTHONPATH_EXCEPTIONS with a reason: {bad}"
+        "PYTHONPATH set without a call of tests._child_ollama_guard.guard_pythonpath(...) -- a child on it can reach "
+        f"the live Ollama. Wrap the value, or add a (file, line text, reason) entry to PYTHONPATH_EXCEPTIONS: {bad}"
     )
 
 
 def test_every_sitecustomize_a_test_writes_carries_the_guard():
-    _, bad, _ = _scan()
+    _, bad, _, _ = _scan()
     assert not bad, (
-        "sitecustomize.py written without tests._child_ollama_guard.guarded_sitecustomize(...) -- it shadows the "
-        f"guard's. Compose it, or add the file to SITECUSTOMIZE_EXCEPTIONS with a reason: {bad}"
+        "sitecustomize.py written without a call of tests._child_ollama_guard.guarded_sitecustomize(...) -- it shadows "
+        f"the guard's. Compose it, or add a (file, line text, reason) entry to SITECUSTOMIZE_EXCEPTIONS: {bad}"
     )
 
 
-def test_exceptions_name_files_that_still_need_them():
-    stale = []
-    for rel in PYTHONPATH_EXCEPTIONS:
-        tree = ast.parse((TESTS / rel).read_text(encoding="utf-8"))  # FileNotFoundError = a stale name
-        if not pythonpath_sites(tree) and rel not in ("_child_ollama_guard.py", "test_suite_guard_hand_built_env.py"):
-            stale.append(rel)
-    for rel in SITECUSTOMIZE_EXCEPTIONS:
-        tree = ast.parse((TESTS / rel).read_text(encoding="utf-8"))
-        if not sitecustomize_writes(tree) and rel not in ("_child_ollama_guard.py", "test_suite_guard_hand_built_env.py"):
-            stale.append(rel)
-    assert not stale, f"exceptions that no longer match a site: {stale}"
-    assert all(reason.strip() for reason in (*PYTHONPATH_EXCEPTIONS.values(), *SITECUSTOMIZE_EXCEPTIONS.values()))
+def test_exceptions_are_all_used():
+    _, _, _, used = _scan()
+    listed = {(f, t) for f, t, _ in (*PYTHONPATH_EXCEPTIONS, *SITECUSTOMIZE_EXCEPTIONS)}
+    assert listed - used == set(), f"exceptions that match no site (stale): {sorted(listed - used)}"
+    assert all(reason.strip() for _, _, reason in (*PYTHONPATH_EXCEPTIONS, *SITECUSTOMIZE_EXCEPTIONS))
+
+
+_REJECTED_WRITES = {
+    "write_text through a variable": 'p = shim / "sitecustomize.py"\np.write_text(src)\n',
+    "open() context manager": 'with open(os.path.join(d, "sitecustomize.py"), "w") as fh:\n    fh.write(src)\n',
+    "open().write()": 'open(shim / "sitecustomize.py", "w").write(src)\n',
+    "Path.open": 'with (shim / "sitecustomize.py").open("w") as fh:\n    fh.write(src)\n',
+    "helper named, not called": '(shim / "sitecustomize.py").write_text(guarded_sitecustomize)\n',
+    "direct write_text": '(shim / "sitecustomize.py").write_text("x = 1\\n")\n',
+}
+_ACCEPTED_WRITES = {
+    "write_text through a variable": 'p = shim / "sitecustomize.py"\np.write_text(guarded_sitecustomize(src))\n',
+    "open() context manager": 'with open(shim / "sitecustomize.py", "w") as fh:\n    fh.write(guarded_sitecustomize(src))\n',
+    "attribute call": '(shim / "sitecustomize.py").write_text(guard.guarded_sitecustomize(src))\n',
+    "an unrelated file": '(shim / "conftest.py").write_text(src)\nopen("x.txt", "w").write(src)\n',
+}
+
+
+@pytest.mark.parametrize("name", sorted(_REJECTED_WRITES))
+def test_the_scanner_rejects_an_unguarded_sitecustomize_write(name):
+    assert unguarded(_REJECTED_WRITES[name])[1], name
+
+
+@pytest.mark.parametrize("name", sorted(_ACCEPTED_WRITES))
+def test_the_scanner_accepts_a_guarded_sitecustomize_write(name):
+    assert unguarded(_ACCEPTED_WRITES[name]) == ([], []), name
+
+
+@pytest.mark.parametrize("text, bad", [
+    ('env["PYTHONPATH"] = "x"', True),
+    ('env = {"PYTHONPATH": guard_pythonpath}', True),
+    ('env = dict(os.environ, PYTHONPATH=str(src))', True),
+    ('monkeypatch.setenv("PYTHONPATH", SRC)', True),
+    ('env["PYTHONPATH"] = guard_pythonpath(str(src))', False),
+    ('env = {"PYTHONPATH": guard.guard_pythonpath("", ahead=str(shim))}', False),
+    ('monkeypatch.setenv("PYTHONPATH", guard_pythonpath(SRC))', False),
+])
+def test_the_scanner_pythonpath_rule(text, bad):
+    assert bool(unguarded(text)[0]) is bad, text
 
 
 def test_guard_pythonpath_prepends_the_guard_dir_once(monkeypatch, tmp_path):
@@ -213,8 +288,30 @@ def test_hook_env_keeps_the_guard_dir_and_its_flags(tmp_path):
 def test_guarded_sitecustomize_is_the_guard_then_the_tests_own_code():
     composed = guard.guarded_sitecustomize("OWN = 1\n")
     assert "_PORTS = (11434, 11435)" in composed and composed.index("_PORTS") < composed.index("OWN = 1")
-    assert composed.rstrip().endswith("OWN = 1")
     compile(composed, "sitecustomize.py", "exec")
+
+
+def test_guarded_sitecustomize_takes_a_future_import_and_runs_both_parts(tmp_path):
+    """A source starting with ``from __future__`` is a SyntaxError behind any other statement; both the guard and the
+    test's code must still run. Read by function name, so no connection is made."""
+    own = "from __future__ import annotations\nimport builtins\nbuiltins.SHIM_RAN = (lambda x: x)(1)\n"
+    compile(guard.guarded_sitecustomize(own), "sitecustomize.py", "exec")
+    (tmp_path / "sitecustomize.py").write_text(guard.guarded_sitecustomize(own))
+    code = "import builtins, socket; print(socket.socket.connect.__name__, getattr(builtins, 'SHIM_RAN', 0))"
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30,
+                       env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                            "PYTHONPATH": guard.guard_pythonpath("", ahead=str(tmp_path))})
+    assert r.stdout.split() == ["_connect", "1"], (r.stdout, r.stderr[-300:])
+
+
+def test_guard_pythonpath_keeps_empty_components(monkeypatch, tmp_path):
+    g = str(tmp_path / "g")
+    monkeypatch.setenv(guard.FLAG, "1")
+    monkeypatch.setenv(guard.DIR_ENV, g)
+    assert guard.guard_pythonpath("a::b").split(os.pathsep) == [g, "a", "", "b"]
+    assert guard.guard_pythonpath("a", ahead="s::t").split(os.pathsep) == ["s", "", "t", g, "a"]
+    monkeypatch.delenv(guard.FLAG)
+    assert guard.guard_pythonpath("a::b") == "a::b"
 
 
 def test_the_canary_sitecustomize_carries_the_guard():

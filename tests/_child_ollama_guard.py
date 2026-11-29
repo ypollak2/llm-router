@@ -120,10 +120,15 @@ def guarded_sitecustomize(own_source: str) -> str:
     Python imports the first ``sitecustomize`` on sys.path only, so a test shim ahead of the guard dir
     would otherwise switch the guard off. While the guard is on, the composed guard blocks whatever env the
     child gets (see ``_forced_source``); with it off (a ``requires_ollama`` test) it stays flag-conditional.
+
+    ``own_source`` is compiled as a unit of its own and run in the module namespace, so a source that starts with
+    ``from __future__ import ...`` (a SyntaxError after any other statement) still works, and its syntax errors
+    surface as they would in a plain ``sitecustomize.py``.
     """
+    guard = SITECUSTOMIZE_SOURCE
     if os.environ.get(FLAG) == "1" and os.environ.get(LOG_ENV):
-        return _forced_source(os.environ[LOG_ENV]) + "\n" + own_source
-    return SITECUSTOMIZE_SOURCE + "\n" + own_source
+        guard = _forced_source(os.environ[LOG_ENV])
+    return guard + "\nexec(compile(%r, __file__, 'exec'))\n" % own_source
 
 
 def guard_pythonpath(path: str = "", ahead: str = "") -> str:
@@ -131,13 +136,14 @@ def guard_pythonpath(path: str = "", ahead: str = "") -> str:
 
     ``ahead`` entries go in front of the guard dir: a test shim dir whose ``sitecustomize.py`` was written with
     ``guarded_sitecustomize`` must come first, because only the first ``sitecustomize`` on the path is imported.
+    Empty components are kept (``a::b`` still names the current directory).
     """
     guard_dir = os.environ.get(DIR_ENV)
     if os.environ.get(FLAG) != "1" or not guard_dir:
         return os.pathsep.join(p for p in (ahead, path) if p)
-    front = [p for p in ahead.split(os.pathsep) if p and p != guard_dir]
-    rest = [p for p in path.split(os.pathsep) if p and p != guard_dir]
-    return os.pathsep.join([*front, guard_dir, *rest])
+    front = [p for p in ahead.split(os.pathsep)] if ahead else []
+    rest = [p for p in path.split(os.pathsep) if p != guard_dir] if path else []
+    return os.pathsep.join([*(p for p in front if p != guard_dir), guard_dir, *rest])
 
 
 def record_refusal(port: int) -> None:

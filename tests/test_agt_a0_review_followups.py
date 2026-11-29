@@ -5,7 +5,6 @@ Each test was run against the pre-fix code and failed there (see the PR body).
 """
 from __future__ import annotations
 
-from tests._child_ollama_guard import guard_pythonpath
 import asyncio
 import gc
 import json
@@ -17,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from llm_router import agent_exec, jobs
+from tests._child_ollama_guard import guard_pythonpath
 
 
 @pytest.fixture(autouse=True)

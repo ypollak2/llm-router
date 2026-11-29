@@ -1,7 +1,6 @@
 """P12: priority classes, yield signal, abort primitive, stale waiters for the local-model gate."""
 from __future__ import annotations
 
-from tests._child_ollama_guard import guard_pythonpath
 import http.server
 import os
 import signal
@@ -16,6 +15,7 @@ import pytest
 
 from llm_router.toolkit import local_gate as g
 from llm_router.toolkit import local_gate_abort as ab
+from tests._child_ollama_guard import guard_pythonpath
 
 SRC = str(Path(__file__).resolve().parent.parent / "src")
 URL = "http://localhost:59999"  # never contacted by the gate; no server needed

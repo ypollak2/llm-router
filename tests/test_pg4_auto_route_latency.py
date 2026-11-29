@@ -10,7 +10,6 @@ modules imported, network connects, processes spawned, work done on the sync pat
 
 from __future__ import annotations
 
-from tests._child_ollama_guard import guard_pythonpath
 import json
 import subprocess
 import sys
@@ -19,6 +18,7 @@ import time
 from pathlib import Path
 
 import pytest
+from tests._child_ollama_guard import guard_pythonpath
 
 REPO = Path(__file__).resolve().parent.parent
 SRC = REPO / "src"

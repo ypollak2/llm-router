@@ -1,7 +1,6 @@
 """PR-1 of PLAN-LOCAL-QUEUE: the cross-process local gate. Real subprocesses with barriers."""
 from __future__ import annotations
 
-from tests._child_ollama_guard import guard_pythonpath
 import asyncio
 import errno
 import gc
@@ -20,6 +19,7 @@ import pytest
 
 from llm_router.toolkit import local_gate as g
 from llm_router.toolkit.adapters.ollama import LocalModelConflict
+from tests._child_ollama_guard import guard_pythonpath
 
 URL = "http://localhost:11999"  # never contacted: the gate only locks files
 SRC = str(Path(g.__file__).resolve().parents[2])

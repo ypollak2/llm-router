@@ -1,7 +1,6 @@
 """P2.3 score, margin and the pre-registered D1-D8 doors."""
 from __future__ import annotations
 
-from tests._child_ollama_guard import guard_pythonpath
 import filecmp
 import importlib.util
 import itertools
@@ -19,6 +18,7 @@ from llm_router import chain_builder, failopen, map_reader, resource_map as rm, 
 from llm_router.repo_config import RepoConfig
 from llm_router.types import Complexity, RoutingProfile, TaskType
 from tests import test_tq007_daily_cap_downgrade as tq
+from tests._child_ollama_guard import guard_pythonpath
 
 REPO = Path(__file__).resolve().parents[1]
 HOOK = REPO / "src/llm_router/hooks/agent-route.py"

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from tests._child_ollama_guard import guard_pythonpath
 import json
 
 import pytest
@@ -10,6 +9,7 @@ import pytest
 from llm_router import cli
 from llm_router.commands import ns_check
 from llm_router.proxy.cls_decide import TURN_FIELD_DEFAULTS
+from tests._child_ollama_guard import guard_pythonpath
 
 SID = "11111111-2222-3333-4444-555555555555"
 

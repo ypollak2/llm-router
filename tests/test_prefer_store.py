@@ -6,7 +6,6 @@ write, including CRLF, comments and a missing trailing newline.
 
 from __future__ import annotations
 
-from tests._child_ollama_guard import guard_pythonpath
 import json
 import os
 import subprocess
@@ -19,6 +18,7 @@ import yaml
 
 from llm_router import failopen, user_rules
 from llm_router import prefer_grammar as g
+from tests._child_ollama_guard import guard_pythonpath
 
 A = {"providers": ["anthropic"], "model": None}
 C = {"providers": ["codex"], "model": None}

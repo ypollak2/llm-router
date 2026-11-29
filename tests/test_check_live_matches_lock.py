@@ -1,12 +1,12 @@
 """F10/D-164: scripts/check_live_matches_lock.py exit codes, using a fake interpreter."""
 from __future__ import annotations
 
-from tests._child_ollama_guard import guard_pythonpath
 import json
 import stat
 import subprocess
 import sys
 from pathlib import Path
+from tests._child_ollama_guard import guard_pythonpath
 
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "check_live_matches_lock.py"
 

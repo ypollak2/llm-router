@@ -11,7 +11,6 @@ These tests run the real hook script as a subprocess beside a FAKE sibling
 
 from __future__ import annotations
 
-from tests._child_ollama_guard import guard_pythonpath
 import importlib.util
 import json
 import os
@@ -22,6 +21,7 @@ import time
 from pathlib import Path
 
 import pytest
+from tests._child_ollama_guard import guard_pythonpath
 
 ROOT = Path(__file__).resolve().parents[1]
 HOOK_SRC = ROOT / "src" / "llm_router" / "hooks" / "auto-route.py"

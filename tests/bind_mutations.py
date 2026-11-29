@@ -23,7 +23,6 @@ listed apart with its reason) and none is BROKEN. The result of the last full ru
 """
 from __future__ import annotations
 
-from tests._child_ollama_guard import guard_pythonpath
 import argparse
 import concurrent.futures as cf
 import os
@@ -36,6 +35,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))  # `python tests/bind_mutations.py` puts tests/ on sys.path, not the repo root
+from tests._child_ollama_guard import guard_pythonpath  # noqa: E402
 RPT = "scripts/release/bind_report.py"
 AUD = "scripts/release/outcome_audit.py"
 GATE = "scripts/release/outcome_gate.py"
