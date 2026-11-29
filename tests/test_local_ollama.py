@@ -61,11 +61,14 @@ class Box:
     """A fake machine: a launchd that records commands, an Ollama that comes up after activation."""
 
     def __init__(self, *, total_gb=48.0, tags=(), peer_models=(), ollama="/opt/homebrew/bin/ollama",
-                 activate_rc=0, comes_up=True, pull_ok=True):
+                 activate_rc=0, comes_up=True, pull_ok=True, foreign_server=False, job_pid=None):
         self.total_gb, self.ollama = total_gb, ollama
         self.tags, self.peer_models = list(tags), list(peer_models)
         self.activate_rc, self.comes_up, self.pull_ok = activate_rc, comes_up, pull_ok
-        self.up = False
+        # foreign_server: a server NOT supervised by our launchd job already holds :11435.
+        self.up = foreign_server
+        self.job_pid = job_pid          # what `launchctl print` reports for our job (None = no pid line)
+        self.job_follows_activation = job_pid is None and not foreign_server
         self.resident = False
         self.commands: list = []
         self.posts: list = []
@@ -101,8 +104,15 @@ class Box:
 
     def runner(self, cmd_, **kw):
         self.commands.append(cmd_)
+        if cmd_.startswith("launchctl print") or cmd_.startswith("systemctl --user show"):
+            if self.job_pid is None:
+                return subprocess.CompletedProcess(cmd_, 113, "", "not found")
+            out = f"{lo.LABEL} = {{\n\tstate = running\n\tpid = {self.job_pid}\n}}\n"
+            return subprocess.CompletedProcess(cmd_, 0, out if "launchctl" in cmd_ else f"{self.job_pid}\n", "")
         if self.activate_rc == 0 and self.comes_up:
             self.up = True
+            if self.job_follows_activation:
+                self.job_pid = 4242
         return subprocess.CompletedProcess(cmd_, self.activate_rc, "", "boom" if self.activate_rc else "")
 
     def stream(self, url, body):
@@ -181,7 +191,7 @@ def test_peer_that_fits_is_allowed(tmp_path):
 
 
 def test_peer_check_skipped_when_our_model_is_already_resident(tmp_path):
-    box = Box(total_gb=48.0, peer_models=[{"model": "big", "size": 30e9}])
+    box = Box(total_gb=48.0, peer_models=[{"model": "big", "size": 30e9}], job_pid=777)  # our job serves it
     box.up = box.resident = True
     assert box.run(tmp_path / "home")["ok"] is True
 
@@ -225,8 +235,8 @@ def test_interactive_yes_proceeds(tmp_path):
 
 
 def test_already_downloaded_model_says_so_and_skips_the_pull(tmp_path, capsys):
-    box = Box(tags=[lo.MODEL])
-    box.up = True  # a server is already answering, e.g. a re-run
+    box = Box(tags=[lo.MODEL], job_pid=777)
+    box.up = True  # our own job is already serving, e.g. a re-run
     r = box.run(tmp_path / "home")
     assert r["ok"] is True and box.pulled is False and any("already downloaded" in a for a in r["actions"])
 
@@ -254,10 +264,10 @@ def test_happy_path_darwin(tmp_path):
     assert body["keep_alive"] == -1 and body["options"]["num_ctx"] == 131072 and body["model"] == lo.MODEL
     assert body["stream"] is False
     env = (_state(tmp_path) / ".env").read_text()
-    for k, v in lo.ENV_KEYS.items():
+    for k, v in lo.env_wanted(home).items():
         assert f"{k}={v}\n" in env
     s = lo.read_sentinel()
-    assert s["model"] == lo.MODEL and s["port"] == 11435 and s["env_written"] == lo.ENV_KEYS
+    assert s["model"] == lo.MODEL and s["port"] == 11435 and s["env_written"] == lo.env_wanted(home)
     # only GET probes of our own server plus the generate POST were sent to :11435
     assert all(u.startswith(lo.URL) or u.endswith("/api/ps") for u in box.fetched)
 
@@ -310,7 +320,7 @@ def test_a_rerun_is_idempotent(tmp_path):
     first = (_state(tmp_path) / ".env").read_text()
     assert box.run(home)["ok"]
     assert (_state(tmp_path) / ".env").read_text() == first  # keys not appended twice
-    assert lo.read_sentinel()["env_written"] == lo.ENV_KEYS  # the re-run wrote nothing but must not forget run 1
+    assert lo.read_sentinel()["env_written"] == lo.env_wanted(home)  # the re-run wrote nothing but must not forget run 1
 
 
 # ── window: the num_ctx question ────────────────────────────────────────────
@@ -337,7 +347,8 @@ def test_explicit_env_value_is_never_overridden_and_survives_uninstall(tmp_path)
     r = box.run(home)
     assert r["ok"], r
     written = lo.read_sentinel()["env_written"]
-    assert "LLM_ROUTER_LOCAL_MODEL_URL" not in written and set(written) == {"LLM_ROUTER_LOCAL_MODEL", "LLM_ROUTER_WINDOW_STEP"}
+    assert "LLM_ROUTER_LOCAL_MODEL_URL" not in written and set(written) == {
+        "LLM_ROUTER_LOCAL_MODEL", "LLM_ROUTER_WINDOW_STEP", "LLM_ROUTER_RUNNER_LAUNCHD_LABEL", "LLM_ROUTER_RUNNER_LOG"}
     assert any("Kept your existing LLM_ROUTER_LOCAL_MODEL_URL" in a for a in r["actions"])
     sl.uninstall_local_ollama(home=home, system="Darwin", runner=box.runner)
     left = (state / ".env").read_text()
@@ -352,14 +363,14 @@ def test_a_value_set_in_the_process_environment_wins_too(tmp_path):
     assert "WINDOW_STEP" not in (_state(tmp_path) / ".env").read_text()
 
 
-def test_uninstall_after_a_rerun_removes_all_three_keys(tmp_path):
+def test_uninstall_after_a_rerun_removes_every_key_it_wrote(tmp_path):
     home = tmp_path / "home"
     box = Box()
     assert box.run(home)["ok"]
     assert box.run(home)["ok"]  # re-run: finds the keys set, writes none
     sl.uninstall_local_ollama(home=home, system="Darwin", runner=box.runner)
     left = (_state(tmp_path) / ".env").read_text()
-    assert not any(k in left for k in lo.ENV_KEYS), left
+    assert not any(k in left for k in lo.env_wanted(home)), left
 
 
 def test_peer_urls_include_the_quality_gate_list(monkeypatch):
@@ -523,8 +534,6 @@ def test_doctor_rows_all_ok():
     ({"fetch": lambda u: None}, "answers on :11435"),  # server down: not resident either (2 rows)
     ({"fetch": lambda u: {"models": []} if u.endswith("/api/ps") else {"v": 1}}, "resident"),
     ({"port_up": lambda p: False}, "shim"),
-    ({"settings_base_url": None}, "ANTHROPIC_BASE_URL"),
-    ({"settings_base_url": "https://corp.example.com"}, "ANTHROPIC_BASE_URL"),
     ({"environ": {}}, "LLM_ROUTER_LOCAL_MODEL_URL"),
     ({"ledger_rows": []}, "served locally"),
     ({"ledger_rows": [{"ts": NOW - 90000, "decision": ledger.DECISION_SERVED}]}, "served locally"),
@@ -695,6 +704,175 @@ def test_cli_preload_flag_dispatches_to_run_preload(monkeypatch):
     seen = []
     monkeypatch.setattr(sl, "run_preload", lambda **kw: seen.append(kw) or 7)
     assert sl.cmd_setup_local(["--preload"]) == 7 and len(seen) == 1
+
+
+
+# ── F1: a foreign server on :11435 ───────────────────────────────────────────
+
+def test_f1_foreign_server_on_the_port_is_refused_and_changes_nothing(tmp_path):
+    box = Box(foreign_server=True)  # answers on :11435, our launchd job has no pid
+    r = box.run(tmp_path / "home")
+    assert r["ok"] is False
+    assert "11435" in r["error"] and "ollama stop" in r["error"] and "quit" in r["error"]
+    assert not (tmp_path / "home" / "Library").exists() and not lo.sentinel_path().exists()
+    assert not (_state(tmp_path) / ".env").exists() and box.posts == [] and not box.pulled
+    assert all(c.startswith("launchctl print") for c in box.commands)  # only the read-only state probe ran
+
+
+def test_f1_refusal_happens_before_the_consent_prompt(tmp_path):
+    box = Box(foreign_server=True)
+    r = box.run(tmp_path / "home", yes=False, tty=False)
+    assert "answers on 127.0.0.1:11435" in r["error"] and "not interactive" not in r["error"]
+
+
+def test_f1_our_own_job_already_serving_is_a_clean_rerun(tmp_path):
+    box = Box(foreign_server=True, job_pid=777)  # port answers AND our job owns a pid
+    r = box.run(tmp_path / "home")
+    assert r["ok"] is True, r
+
+
+def test_f1_job_without_a_pid_after_activation_is_a_failure_not_a_success(tmp_path):
+    """The crash-loop shape: activation exits 0, the port answers (a server that appeared meanwhile),
+    but launchctl shows no pid for our job."""
+    box = Box()
+    box.job_follows_activation = False  # activation never yields a pid; `up` still flips true
+    r = box.run(tmp_path / "home")
+    assert r["ok"] is False and "no running process" in r["error"] and "11435" in r["error"]
+    assert box.posts == [] and not box.pulled and not (_state(tmp_path) / ".env").exists()
+
+
+def test_f1_happy_path_reports_the_service_pid(tmp_path):
+    r = Box().run(tmp_path / "home")
+    assert r["ok"] and any("service pid 4242" in a for a in r["actions"]), r
+
+
+def test_f1_linux_foreign_server_is_refused_too(tmp_path):
+    box = Box(foreign_server=True)
+    r = box.run(tmp_path / "home", system="Linux")
+    assert r["ok"] is False and "11435" in r["error"]
+    assert box.commands == ["systemctl --user show -p MainPID --value llm_router-local-ollama"]
+
+
+@pytest.mark.parametrize("out,rc,want", [
+    ("x = {\n\tstate = running\n\tpid = 812\n}", 0, 812),
+    ("x = {\n\tstate = spawn scheduled\n}", 0, None),
+    ("", 113, None),
+    ("x = {\n\tlast exit code = 1\n\tpid = 0\n}", 0, None),
+])
+def test_f1_job_pid_parses_launchctl_print(out, rc, want):
+    run = lambda c, **k: subprocess.CompletedProcess(c, rc, out, "")  # noqa: E731
+    assert lo.job_pid(run, "Darwin") == want
+
+
+def test_f1_job_pid_survives_a_runner_that_raises():
+    def boom(*a, **k):
+        raise OSError("no launchctl")
+    assert lo.job_pid(boom, "Darwin") is None
+
+
+# ── F2: env keys for the launchd-label repair ────────────────────────────────
+
+def test_f2_setup_writes_the_label_and_runner_log_keys_when_unset(tmp_path):
+    home = tmp_path / "home"
+    assert Box().run(home)["ok"]
+    env = (_state(tmp_path) / ".env").read_text()
+    assert f"LLM_ROUTER_RUNNER_LAUNCHD_LABEL={lo.LABEL}\n" in env
+    assert f"LLM_ROUTER_RUNNER_LOG={home}/.llm-router/logs/local-ollama.err.log\n" in env
+
+
+def test_f2_an_explicit_runner_log_or_label_is_never_overridden(tmp_path):
+    home = tmp_path / "home"
+    r = Box().run(home, environ={"LLM_ROUTER_RUNNER_LOG": "/mine.log", "LLM_ROUTER_RUNNER_LAUNCHD_LABEL": "x.y"})
+    assert r["ok"]
+    env = (_state(tmp_path) / ".env").read_text()
+    assert "RUNNER_LOG" not in env and "RUNNER_LAUNCHD_LABEL" not in env
+
+
+# ── F3: the login preload restarts a hand-installed local-agent proxy ─────────
+
+def _proxy_plist(home, args):
+    import plistlib
+    d = home / "Library" / "LaunchAgents"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"{pd.LABEL}.plist").write_bytes(plistlib.dumps({"Label": pd.LABEL, "ProgramArguments": args}))
+
+
+_LA = ["/py", "-m", "llm_router.proxy.server", "--serve", "local-agent", "--ollama-url", "http://127.0.0.1:11435"]
+
+
+def test_f3_preload_kickstarts_a_local_agent_proxy_without_the_sentinel(tmp_path):
+    _fresh_sentinel()
+    _proxy_plist(tmp_path, _LA)
+    box = Box()
+    box.up = True
+    assert pd.read_sentinel() is None
+    assert _preload(box, tmp_path) == 0
+    assert len(box.commands) == 1 and f"kickstart -k gui/$(id -u)/{pd.LABEL}" in box.commands[0]
+    assert "proxy restarted" in _log_text()
+
+
+@pytest.mark.parametrize("args", [
+    ["/py", "--serve", "local-agent", "--ollama-url", "http://127.0.0.1:11434"],   # other port
+    ["/py", "--ollama-url", "http://127.0.0.1:11435"],                              # not local-agent
+    ["/py", "--serve", "local-agent"],                                              # no url
+    ["/py", "--serve", "tiers", "--ollama-url", "http://127.0.0.1:11435"],
+])
+def test_f3_other_proxy_shapes_are_not_restarted(tmp_path, args):
+    _fresh_sentinel()
+    _proxy_plist(tmp_path, args)
+    box = Box()
+    box.up = True
+    assert _preload(box, tmp_path) == 0 and box.commands == []
+
+
+def test_f3_no_proxy_plist_is_not_restarted(tmp_path):
+    _fresh_sentinel()
+    box = Box()
+    box.up = True
+    assert _preload(box, tmp_path) == 0 and box.commands == []
+
+
+def test_f3_failed_kickstart_of_a_local_agent_proxy_is_non_zero(tmp_path):
+    _fresh_sentinel()
+    _proxy_plist(tmp_path, _LA)
+    box = Box(activate_rc=1)
+    box.up = True
+    assert _preload(box, tmp_path) == 1 and "could not restart the proxy" in _log_text()
+
+
+# ── F4: doctor row "Claude Code reaches the shim" ─────────────────────────────
+
+def _shim_row(**over):
+    return [r for r in _rows(**over) if "reaches the shim" in r[0]][0]
+
+
+def test_f4_settings_loopback_passes_and_says_so():
+    _n, ok, detail = _shim_row(ledger_rows=[])
+    assert ok and "settings.json points at http://127.0.0.1:8787" in detail
+
+
+def test_f4_wrapper_setup_with_recent_ledger_rows_passes_and_says_so():
+    rows = [{"ts": NOW - 3600, "decision": "forwarded"}]
+    _n, ok, detail = _shim_row(settings_base_url=None, ledger_rows=rows)
+    assert ok and "1 proxy ledger row(s) in the last 24 h" in detail and "not set" in detail
+
+
+def test_f4_neither_settings_nor_recent_traffic_fails():
+    for rows in ([], [{"ts": NOW - 90000, "decision": "forwarded"}], [{"decision": "forwarded"}]):
+        _n, ok, detail = _shim_row(settings_base_url="https://corp.example.com", ledger_rows=rows)
+        assert not ok and "no proxy ledger row" in detail
+
+
+def test_f4_section_no_longer_says_none_for_a_wrapper_setup(capsys):
+    from llm_router.commands import doctor
+    lo.write_sentinel(system="Darwin", ollama_bin="/x", env_written={})
+    issues: list[str] = []
+    doctor._local_ollama_section(
+        issues, fetch=lambda u: ({"models": [{"model": lo.MODEL}]} if u.endswith("/api/ps") else {"v": 1}),
+        probe_fn=lambda: {"total_gb": 64.0}, port_up=lambda p: True, settings_base_url=None,
+        environ={"LLM_ROUTER_LOCAL_MODEL_URL": lo.URL},
+        ledger_rows=[{"ts": NOW - 5, "decision": ledger.DECISION_SERVED}], now=NOW)
+    assert "NONE" not in capsys.readouterr().out and issues == []
 
 
 # ── the guard ───────────────────────────────────────────────────────────────

@@ -25,6 +25,7 @@ So the window is not a property of the model, it is a property of two env keys.
 from __future__ import annotations
 
 import json
+import re
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -55,7 +56,14 @@ ENV_KEYS = {
     "LLM_ROUTER_LOCAL_MODEL_URL": URL,
     "LLM_ROUTER_LOCAL_MODEL": MODEL,
     "LLM_ROUTER_WINDOW_STEP": str(WINDOW),
+    # The proxy's runner repair reads the server pid from this launchd job (proxy/runner_recover.py).
+    "LLM_ROUTER_RUNNER_LAUNCHD_LABEL": LABEL,
 }
+
+
+def env_wanted(home: Path) -> dict[str, str]:
+    """``ENV_KEYS`` plus the runner log path, which depends on the home the service plist logs to."""
+    return {**ENV_KEYS, "LLM_ROUTER_RUNNER_LOG": f"{home}/.llm-router/logs/local-ollama.err.log"}
 
 Fetch = Callable[[str], "dict | None"]
 Post = Callable[[str, dict], "dict | None"]
@@ -180,6 +188,29 @@ def wait_ready(fetch: Fetch, sleep: Callable[[float], None], *, retries: int = 3
             return True
         sleep(interval_s)
     return False
+
+
+# ── is OUR service running (not merely something answering on the port)? ─────
+
+_PID_RE = re.compile(r"^\s*pid = (\d+)\s*$", re.M)
+
+
+def job_pid(runner, system: str, label: str = LABEL, unit: str = SYSTEMD_UNIT) -> int | None:
+    """Pid of the supervised server, or None when the job is absent or has no running process.
+    macOS: ``launchctl print gui/<uid>/<label>`` ("pid = N" is absent while a KeepAlive job is crash-looping
+    or throttled). Linux: ``systemctl --user show -p MainPID`` (0 = not running). ``runner`` is injected."""
+    cmd = (f"launchctl print gui/$(id -u)/{label}" if system == "Darwin"
+           else f"systemctl --user show -p MainPID --value {unit}")
+    try:
+        res = runner(cmd, shell=True, capture_output=True, text=True, timeout=15)
+    except Exception:  # noqa: BLE001 - "cannot tell" is "not running"
+        return None
+    if res.returncode != 0:
+        return None
+    out = res.stdout or ""
+    m = _PID_RE.search(out) if system == "Darwin" else re.match(r"\s*(\d+)\s*$", out)
+    pid = int(m.group(1)) if m else 0
+    return pid if pid > 1 else None
 
 
 # ── service files ────────────────────────────────────────────────────────────
@@ -323,14 +354,14 @@ def _env_keys_present(env_path: Path) -> set[str]:
     return present
 
 
-def write_env(environ: dict[str, str]) -> tuple[dict[str, str], list[str]]:
-    """Append each of ``ENV_KEYS`` to the state ``.env`` unless it is already set in ``environ`` or the
+def write_env(environ: dict[str, str], home: Path | None = None) -> tuple[dict[str, str], list[str]]:
+    """Append each of ``env_wanted(home)`` to the state ``.env`` unless it is already set in ``environ`` or the
     file (an explicit value, whatever it is, is never overridden). Returns ``(written, kept)``."""
     env_path = paths.state_path(".env")
     present = _env_keys_present(env_path)
     written: dict[str, str] = {}
     kept: list[str] = []
-    for key, value in ENV_KEYS.items():
+    for key, value in env_wanted(home or Path.home()).items():
         if key in environ or key in present:
             kept.append(key)
         else:
@@ -373,14 +404,25 @@ def routing_rows(*, total_gb: float | None, fetch: Fetch, port_up: Callable[[int
               if isinstance(r.get("ts"), (int, float)) and now - r["ts"] <= 86400
               and cost_accounting.served_by(r) == cost_accounting.SERVED_BY_LOCAL]
     resident = is_resident(fetch)
+    # A wrapper-script setup leaves settings.json without a base URL while Claude Code still reaches the
+    # shim; any proxy ledger row in the last 24 h proves traffic arrives, whichever way it was pointed.
+    traffic = [r for r in ledger_rows if isinstance(r.get("ts"), (int, float)) and now - r["ts"] <= 86400]
+    settings_loopback = routes_to_local_port(settings_base_url, [shim_port])
+    if settings_loopback:
+        reach_detail = f"settings.json points at {settings_base_url}"
+    elif traffic:
+        reach_detail = (f"{len(traffic)} proxy ledger row(s) in the last 24 h; "
+                        f"settings.json: {settings_base_url or 'not set'}")
+    else:
+        reach_detail = f"settings.json: {settings_base_url or 'not set'}; no proxy ledger row in the last 24 h"
     return [
         (f"RAM >= {MIN_RAM_GB} GB", ram_gate(total_gb) is None,
          f"{total_gb:.0f} GB" if total_gb is not None else "unknown"),
         (f"local Ollama answers on :{PORT}", is_ready(fetch), URL),
         (f"{MODEL} resident", resident, "loaded" if resident else "not loaded"),
         (f"fail-open shim answers on :{shim_port}", bool(port_up(shim_port)), f"127.0.0.1:{shim_port}"),
-        ("settings.json ANTHROPIC_BASE_URL is loopback",
-         routes_to_local_port(settings_base_url, [shim_port]), settings_base_url or "not set"),
+        ("Claude Code reaches the shim (settings.json ANTHROPIC_BASE_URL, or proxy traffic in 24 h)",
+         bool(settings_loopback or traffic), reach_detail),
         ("LLM_ROUTER_LOCAL_MODEL_URL set", bool(environ.get("LLM_ROUTER_LOCAL_MODEL_URL", "").strip()),
          environ.get("LLM_ROUTER_LOCAL_MODEL_URL", "").strip() or "not set"),
         ("a call was served locally in the last 24 h", bool(recent), f"{len(recent)} row(s)"),

@@ -521,9 +521,10 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
 
     recycle_cmd = recycle_command()
     recover_action = None
-    if not recycle_cmd and runner_recover.enabled() and runner_recover.pidfile_path():
+    if not recycle_cmd and runner_recover.enabled() and runner_recover.repair_configured():
         recover_action = runner_recover.RunnerRecover(
-            runner_recover.pidfile_path(), lambda: _ollama_url(), cfg.model or "", cfg.num_ctx)
+            runner_recover.pidfile_path(), lambda: _ollama_url(), cfg.model or "", cfg.num_ctx,
+            launchd_label=runner_recover.launchd_label())
     recycler = (BackendRecycle(recycle_cmd, clock=health_clock, action=recover_action)
                 if recycle_cmd or recover_action else None)
     recycle_cmd = recycle_cmd or ("runner_recover" if recover_action else "")
@@ -531,7 +532,8 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
     oom_watch = runner_recover.OomLogWatch(_runner_log) if _runner_log and recover_action else None
     if runner_recover.empty_trip_enabled() and oom_watch is None:
         print("llm-router proxy: LLM_ROUTER_RUNNER_RECOVER_ON_EMPTY=1 has no effect: it needs LLM_ROUTER_RUNNER_LOG "
-              "and the runner repair (LLM_ROUTER_RUNNER_PIDFILE, no LLM_ROUTER_BACKEND_RECYCLE_CMD)",
+              "and the runner repair (LLM_ROUTER_RUNNER_PIDFILE or LLM_ROUTER_RUNNER_LAUNCHD_LABEL, "
+              "no LLM_ROUTER_BACKEND_RECYCLE_CMD)",
               file=sys.stderr, flush=True)
     health = BackendHealth(cfg.backend_fail_n, cfg.backend_cooldown_s, clock=health_clock,
                            fast_empty=bool(recycle_cmd),
