@@ -12,6 +12,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [16.2.0] - 2026-12-02
+
+### Added
+- Local routing is sized to the Mac: `setup-local` and `install` read the RAM and pick a profile (`qwen3.6:35b-a3b-coding` @ 131072 from 45.0 GiB, measured; `qwen3.5:latest` @ 131072 from 9.1 GiB, estimated; below that "cloud only"), stored in `~/.llm-router/local_profile.json` and read everywhere through `local_profile.effective()`. macOS arm64 only. Existing installs adopt their current model and window unchanged; a copied home on different hardware is re-resolved with one notice. Limits (docs/measurements/local_profiles_20261202.md): simulated on one 48 GB Mac, prompt about 69% of the window, 2 requests, no full-window generation, quality on real tasks not measured for the smaller profile. `doctor` shows the profile and a red row on a mismatch; `local-check` uses the same 0.75 x RAM budget; sizes are GiB everywhere.
+
+### Fixed
+- A combined-mode proxy whose start-up preflight refused (the model was not yet resident, as after every reboot) no longer stays tier-only for its whole life: a background task re-runs the preflight at a 30 s interval and enables local serving on a pass (`llm-router proxy: local-agent ENABLED after N s`). Requests never wait on it. On the maintainer's machine this bug sent every eligible call to Claude from 2026-11-30 15:08Z to 2026-12-02 13:02Z: 2,429 calls refused with `preflight_refused`, 0 served locally (the maintainer's proxy ledger, `proxy_calls.jsonl`).
+
 ## [16.1.3] - 2026-11-29
 
 ### Fixed
