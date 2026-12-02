@@ -91,17 +91,17 @@ def test_big_machine_ranks_measured_first_then_untested_by_size():
 
 
 def test_busy_machine_low_free_but_enough_total_still_fits():
-    # 48 GiB Mac with 2 GB free right now: capacity 48 - 9.6 = 38.4 >= 28.4 (the review's case)
+    # 48 GiB Mac with 2 GB free right now: capacity 0.75 x 48 = 36.0 >= 28.4 (the review's case; the same budget as setup-local's gate)
     r = R.recommend(mac(48, free=2.0), "ollama", None, None, today=date(2026, 10, 21))
     assert r and all(x.fit == "ok" for x in r)
     assert any(x.need_gb == 28.4 for x in r)
-    assert R.capacity_gb(mac(48, free=2.0)) == 38.4
+    assert R.capacity_gb(mac(48, free=2.0)) == 36.0
 
 
 def test_small_machine_filters_out_big_models():
-    # 12 GiB: capacity 12 - 4 = 8.0
+    # 12 GiB: capacity 0.75 x 12 = 9.0
     r = R.recommend(mac(12), "ollama", None, None, today=date(2026, 10, 21))
-    assert r and all(x.need_gb <= 8.0 for x in r) and not any(x.status == "measured" for x in r)
+    assert r and all(x.need_gb <= 9.0 for x in r) and not any(x.status == "measured" for x in r)
     assert R.recommend(mac(4), "ollama") == []  # capacity 0: nothing fits, and it is not "unknown"
 
 
@@ -109,13 +109,15 @@ def test_capacity_reserve_is_max_4_or_20_percent():
     assert R.capacity_gb({"total_gb": 8}) == 4.0
     assert R.capacity_gb({"total_gb": 16}) == 12.0   # 4 GiB floor
     assert R.capacity_gb({"total_gb": 48}) == 38.4   # 20%
+    # Apple unified memory uses the setup-local budget instead (0.75 x RAM): the 36 GB contradiction
+    assert R.capacity_gb({"total_gb": 48, "gpu": "apple_unified"}) == 36.0
 
 
 def test_headroom_and_kv_boundary():
     e = next(x for x in D["entries"] if x["status"] == "measured")
     need = R.need_gb(e)
     assert need == round(22 * 1.2 + 2.0, 2)
-    total = need / 0.8
+    total = need / 0.75   # Apple unified memory: capacity is 0.75 x RAM
     assert R.capacity_gb(mac(total)) == need
     model_id = e["ids"]["ollama"]
     assert model_id in [x.model_id for x in R.recommend(mac(total), "ollama")]

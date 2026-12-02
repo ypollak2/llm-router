@@ -307,6 +307,18 @@ def _isolate_user_home(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_host_hardware_profile(monkeypatch):
+    """The machine's local profile (llm_router.local_profile) is read from the HOST's RAM on a Mac, so a
+    developer's 48 GiB Mac would adopt/ignore env values that a test sets. Tests get an unreadable probe (the
+    env-only behaviour of every other platform); a test that wants a machine passes ``hw=`` to ``effective()``."""
+    from llm_router import local_profile
+
+    local_profile._NOTICED.clear()  # one notice per process: each test starts without having printed any
+    monkeypatch.setattr(local_profile, "probe_hw", lambda: {
+        "total_gb": None, "gpu": None, "arch": None, "os": None, "chip": None, "errors": ["suite: no host probe"]})
+
+
+@pytest.fixture(autouse=True)
 def _real_home_untouched():
     """Fail the test that tried to touch the real ~/.llm-router or ~/.claude.
 

@@ -73,7 +73,7 @@ Usage:
     llm-router welcome          — the post-install orientation screen
     llm-router onboard          — interactive onboarding walkthrough
     llm-router update           — re-sync hooks, rules and MCP config from this version
-    llm-router setup-local [--yes] — opt-in local routing on a 48 GB+ Mac: supervised Ollama on :11435 with qwen3.6 pinned resident
+    llm-router setup-local [--yes] — opt-in local routing sized to this Mac's RAM (45 GiB+: qwen3.6, 9.1 GiB+: qwen3.5 estimated, else cloud only): supervised Ollama on :11435
     llm-router dev-refresh      — reinstall from a source checkout (developers)
     llm-router init-claude-memory — write CLAUDE.md routing guidance into this repo
 
@@ -1045,7 +1045,7 @@ def main() -> None:
         from llm_router.commands.setup import cmd_setup
         sys.exit(cmd_setup(args[1:]))
     elif args and args[0] == "setup-local":
-        # Opt-in local routing (48 GB+): dedicated supervised Ollama + pinned qwen3.6. Never run by install.
+        # Opt-in local routing, model and window from the machine's profile (local_profile.resolve). Never run by install.
         from llm_router.commands.setup_local import cmd_setup_local
         sys.exit(cmd_setup_local(args[1:]))
     elif args and args[0] == "status":

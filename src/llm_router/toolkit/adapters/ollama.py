@@ -184,7 +184,15 @@ def url_for_model(model: str | None = None) -> str:
 
 
 def get_local_model() -> str | None:
-    """``LLM_ROUTER_LOCAL_MODEL``: the single big local model allowed, or None when unset."""
+    """The single big local model allowed, or None. On a machine with a local profile
+    (``llm_router.local_profile.effective``) that is the profile's model; otherwise ``LLM_ROUTER_LOCAL_MODEL``."""
+    from llm_router import local_profile
+
+    eff = local_profile.effective()
+    if eff is local_profile.CLOUD_ONLY:   # authoritative: no local model, never the env value
+        return None
+    if eff is not None:
+        return eff[0]
     return os.environ.get("LLM_ROUTER_LOCAL_MODEL", "").strip() or None
 
 
@@ -209,7 +217,16 @@ def resolve_main_model(model: str | None, site: str = "", *, quiet: bool = False
     Unset: ``model`` unchanged. ``quiet`` suppresses the override log (pure lookups).
     """
     allowed = get_local_model()
-    if not allowed or _is_small_model(model):
+    if not allowed:
+        from llm_router import local_profile
+
+        if (local_profile.effective() is local_profile.CLOUD_ONLY
+                and (not model or model.startswith(("ollama/", "ollama_chat/")) or "/" not in model)):
+            # a bare tag ("qwen3.5:latest") is a local model too; only "provider/model" names are cloud
+            # Authoritative cloud only: a local model is not kept, not defaulted, not invented.
+            raise CloudOnly("cloud only on this machine: no local model is allowed here")
+        return model
+    if _is_small_model(model):
         return model
     if model:
         had_prefix = next((p for p in ("ollama_chat/", "ollama/") if model.startswith(p)), "")
@@ -235,6 +252,16 @@ class LocalModelConflict(RuntimeError):
             f"(limit for any model other than {allowed}: {limit_gb:g} GB). Not sending the request. "
             f"With eviction on (the default when LLM_ROUTER_LOCAL_MODEL is set; LLM_ROUTER_MEM_ON_PRESSURE) the "
             f"router unloads it itself and re-checks; otherwise stop it with `ollama stop {resident}`.")
+
+
+class CloudOnly(LocalModelConflict):
+    """The machine profile says there is no local model here (typed, fail closed; callers fall through to the cloud)."""
+
+    kind = "cloud_only"
+
+    def __init__(self, message: str):
+        self.resident, self.size_gb, self.url, self.allowed, self.limit_gb = "", 0.0, "", "", 0.0
+        RuntimeError.__init__(self, message)
 
 
 class MemoryBudgetExceeded(LocalModelConflict):
@@ -698,6 +725,10 @@ def ensure_fits(model: str | None, base_url: str | None = None, purpose: str = "
     of LLM_ROUTER_LOCAL_MODEL stays).
     """
     allowed = get_local_model()
+    from llm_router import local_profile
+
+    if local_profile.effective() is local_profile.CLOUD_ONLY:   # before and regardless of the memory guard switch
+        raise CloudOnly("cloud only on this machine: no local model may be loaded")
     model = model or allowed
     on = mem_guard_enabled()
     if not model or (not on and not allowed):     # off keeps only the one-model rule (#864) of LLM_ROUTER_LOCAL_MODEL
@@ -917,7 +948,7 @@ class OllamaAdapter:
 __all__ = [
     "AdapterError", "AdapterReply", "OllamaAdapter", "agent_temperature",
     "constrained_decoding_enabled", "default_num_ctx", "estimate_payload_tokens", "get_local_model_url", "get_ollama_url", "url_for_model", "get_local_model",
-    "resolve_main_model", "check_resident", "main_url", "record_refusal", "last_refusal", "LocalModelConflict",
+    "resolve_main_model", "check_resident", "main_url", "record_refusal", "last_refusal", "LocalModelConflict", "CloudOnly",
     "num_ctx", "parse_constrained_call", "repair_toolcalls", "repair_xml_toolcalls",
     "tool_call_schema", "validated_ollama_url",
 ]

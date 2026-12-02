@@ -319,6 +319,8 @@ class OllamaBackend:
         # worker thread so they never stall the loop that is relaying Claude's reply.
         self.offload_cpu = offload_cpu
         self.model = model.split("/", 1)[1] if model.startswith("ollama/") else model
+        from llm_router import local_profile
+        self.model = local_profile.reconcile_model(self.model)   # a stale copied model: the profile wins
         self.client = client
         self.base_url = base_url.rstrip("/")
         # None: the per-model table value (llm_router.local_models, M3.4).

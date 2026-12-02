@@ -42,6 +42,7 @@ import hashlib
 import os
 import re
 import subprocess
+import threading
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
@@ -529,6 +530,7 @@ class LocalModeState:
     def __init__(self, kill_path: Path | None = None, *, max_pins: int = 4096,
                  max_pending: int = 256, disabled: str | None = None) -> None:
         self.disabled = disabled  # preflight refusals joined; set => every turn takes the tier path
+        self.lock = threading.Lock()  # guards ``disabled`` against the recovery task (server.local_recovery_loop)
         self.kill_path = kill_path if kill_path is not None else kill_switch_path()
         self.max_pins = max_pins
         self.max_pending = max_pending
@@ -904,7 +906,8 @@ def resident_context(base_url: str, model: str, get: Callable[[str], dict]) -> t
 
 def preflight(*, model: str | None, trim: str | None, ollama_url: str, num_ctx: int | None, ledger_path: Path,
               kill_path: Path, tiers_off: bool, compaction_off: bool,
-              get: Callable[[str], dict], runner: Runner = _run, with_tiers: bool = False) -> list[str]:
+              get: Callable[[str], dict], runner: Runner = _run, with_tiers: bool = False,
+              profile_window: int | None = None) -> list[str]:
     """Every reason local-agent mode must not start; empty means go. Each reason
     names what to change. ``llm-router proxy`` prints them and exits non-zero."""
     num_ctx = resolve_num_ctx(model, num_ctx)
@@ -932,6 +935,10 @@ def preflight(*, model: str | None, trim: str | None, ollama_url: str, num_ctx: 
             problems.append(f"model not resident with a known context: {note}")
         elif ctx < MIN_NUM_CTX:
             problems.append(f"{note} is resident with num_ctx {ctx} < {MIN_NUM_CTX}")
+        elif profile_window is not None and ctx != profile_window:
+            # R6: no proxy-only clamp; every caller must use the one window, so the service is rewritten.
+            problems.append(f"resident window {ctx} != profile window {profile_window}; "
+                            "run `llm-router setup-local --yes`")
     np_server, note = server_num_parallel(ollama_url, runner)
     if np_server is None:
         problems.append(f"OLLAMA_NUM_PARALLEL=1 not verifiable: {note}")

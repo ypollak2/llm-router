@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
 """The dedicated local-model Ollama that ``llm-router setup-local`` installs.
 
-One model (``qwen3.6:35b-a3b-coding``), one server (127.0.0.1:11435), one resident
-runner that never expires. This is the shape the owner's live setup runs by hand
+One model, chosen for this machine by ``local_profile.resolve`` (``qwen3.6:35b-a3b-coding`` on a
+48 GiB Mac), one server (127.0.0.1:11435), one resident runner that never expires. This is the shape the owner's live setup runs by hand
 (no supervisor, so a reboot silently turned local routing off). This module holds
 everything that is a fact about that shape and nothing that touches the machine:
 every probe takes an injected ``fetch`` / ``post`` so a test never opens a socket.
@@ -11,15 +11,14 @@ What window the proxy asks Ollama for (the question this module must answer, not
 
 * ``proxy/server.py`` ``ProxyConfig.__post_init__`` leaves ``num_ctx`` None when no
   ``--num-ctx`` is given and then calls ``local_models.num_ctx(model)``.
-* ``local_models.num_ctx`` returns ``raised_window()`` for the shared model when
-  ``LLM_ROUTER_WINDOW_STEP`` >= 32768 and ``LLM_ROUTER_LOCAL_MODEL`` is set;
-  otherwise the table value (32768 for this model).
-* The live ``~/.llm-router/.env`` sets both, so the live runner sits at 131072.
+* ``local_models.num_ctx`` returns ``raised_window()`` for the shared model. On macOS arm64 that is the
+  window of ``local_profile.effective()`` (the machine's profile file); elsewhere it is
+  ``LLM_ROUTER_WINDOW_STEP`` (>= 32768, with ``LLM_ROUTER_LOCAL_MODEL`` set), else the table value.
 
-So the window is not a property of the model, it is a property of two env keys.
-``setup-local`` writes those keys (``ENV_KEYS``), and the preload sends the same window
-(``WINDOW``); ``tests/test_local_ollama.py`` pins that the two agree through
-``local_models.num_ctx`` itself. A preload at another window would load a second runner.
+So the window is not a property of the model, it is a property of the profile. ``setup-local`` writes the
+profile and the env keys (``env_wanted``), and the preload sends the same window;
+``tests/test_local_ollama.py`` pins that the two agree through ``local_models.num_ctx`` itself.
+A preload at another window would load a second runner.
 """
 
 from __future__ import annotations
@@ -30,40 +29,42 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from llm_router import failopen, paths, proxy_default as pd, state_files
+from llm_router import failopen, local_profile, paths, proxy_default as pd, state_files
 
-MODEL = "qwen3.6:35b-a3b-coding"
 PORT = 11435
 URL = f"http://127.0.0.1:{PORT}"
-#: Below this the 22.4 GB resident runner plus macOS and a browser do not fit (owner decision 2026-11-28).
+# Import-compatibility names, derived from the largest profile. They are NOT the source of truth on a
+# Mac: that is ``local_profile.effective()`` / ``local_profile.resolve()``. Elsewhere (Linux) they are
+# today's single configuration: the largest profile, needing its minimum RAM.
+MODEL = local_profile.PROFILES[0]["model"]
+WINDOW = local_profile.PROFILES[0]["window"]
+#: Non-Apple platforms keep the single configuration they had before 16.2.0, with its 48 GiB gate (owner decision
+#: 2026-11-28); the 45.0 GiB derived from the measured peak applies only to the macOS arm64 profile path.
 MIN_RAM_GB = 48
-#: Window the live proxy requests (see the module docstring).
-WINDOW = 131072
-#: /api/ps size of the runner at WINDOW on the owner's 48 GB Mac (2026-11-27).
-RESIDENT_GB = 22.4
-#: Metal's usual working-set cap, as in scripts/release/quality_gate.py GPU_MEMORY_FRACTION (#992).
-GPU_MEMORY_FRACTION = 0.75
-#: Approximate download, shown at consent time ("about 22 GB"). Source: `ollama list` on 2026-11-28 shows
-#: qwen3.6:35b-a3b-coding as 22 GB; /api/ps resident size on 2026-11-27 was 22,384,570,530 B (= RESIDENT_GB).
-DOWNLOAD_GB = 22.0
+GPU_MEMORY_FRACTION = local_profile.GPU_MEMORY_FRACTION
 LABEL = pd.LOCAL_OLLAMA_LABEL
 SYSTEMD_UNIT = "llm_router-local-ollama"
 PRELOAD_LABEL = pd.LOCAL_PRELOAD_LABEL
 _SENTINEL_NAME = "local_ollama.json"
 
-#: What ``setup-local`` persists to the state ``.env`` (explicit-set-wins, recorded, removed on uninstall).
-ENV_KEYS = {
-    "LLM_ROUTER_LOCAL_MODEL_URL": URL,
-    "LLM_ROUTER_LOCAL_MODEL": MODEL,
-    "LLM_ROUTER_WINDOW_STEP": str(WINDOW),
-    # The proxy's runner repair reads the server pid from this launchd job (proxy/runner_recover.py).
-    "LLM_ROUTER_RUNNER_LAUNCHD_LABEL": LABEL,
-}
+def env_keys(model: str = MODEL, window: int = WINDOW) -> dict[str, str]:
+    """What ``setup-local`` persists to the state ``.env`` (explicit-set-wins, recorded, removed on uninstall)."""
+    return {
+        "LLM_ROUTER_LOCAL_MODEL_URL": URL,
+        "LLM_ROUTER_LOCAL_MODEL": model,
+        "LLM_ROUTER_WINDOW_STEP": str(window),
+        # The proxy's runner repair reads the server pid from this launchd job (proxy/runner_recover.py).
+        "LLM_ROUTER_RUNNER_LAUNCHD_LABEL": LABEL,
+    }
 
 
-def env_wanted(home: Path) -> dict[str, str]:
-    """``ENV_KEYS`` plus the runner log path, which depends on the home the service plist logs to."""
-    return {**ENV_KEYS, "LLM_ROUTER_RUNNER_LOG": f"{home}/.llm-router/logs/local-ollama.err.log"}
+#: The largest profile's keys, kept for import compatibility.
+ENV_KEYS = env_keys()
+
+
+def env_wanted(home: Path, model: str = MODEL, window: int = WINDOW) -> dict[str, str]:
+    """``env_keys`` plus the runner log path, which depends on the home the service plist logs to."""
+    return {**env_keys(model, window), "LLM_ROUTER_RUNNER_LOG": f"{home}/.llm-router/logs/local-ollama.err.log"}
 
 Fetch = Callable[[str], "dict | None"]
 Post = Callable[[str, dict], "dict | None"]
@@ -84,7 +85,7 @@ def read_sentinel() -> dict | None:
 
 
 def write_sentinel(*, system: str, ollama_bin: str, env_written: dict[str, str],
-                   preload_label: str | None = None) -> None:
+                   preload_label: str | None = None, model: str = MODEL, window: int = WINDOW) -> None:
     """``env_written`` is MERGED over the previous sentinel's: a re-run that finds its keys already set
     writes nothing, and must not make uninstall forget the lines an earlier run added."""
     prior = (read_sentinel() or {}).get("env_written")
@@ -92,7 +93,7 @@ def write_sentinel(*, system: str, ollama_bin: str, env_written: dict[str, str],
     p = sentinel_path()
     with state_files.open_private(p, "w") as fh:
         fh.write(json.dumps({
-            "enabled": True, "model": MODEL, "port": PORT, "window": WINDOW, "label": LABEL,
+            "enabled": True, "model": model, "port": PORT, "window": window, "label": LABEL,
             "system": system, "ollama_bin": ollama_bin, "preload_label": preload_label,
             "env_written": env_written,  # exactly the lines this command added, nothing else
             "installed_at": time.time(),
@@ -108,42 +109,72 @@ def remove_sentinel() -> None:
 
 # ── gates ───────────────────────────────────────────────────────────────────
 
-def ram_gate(total_gb: float | None) -> str | None:
-    """None when this machine may run the model, else the refusal. Unknown RAM is a refusal:
-    the favourable answer must not be the default for a probe that failed."""
-    if total_gb is None:
-        return (f"could not read this machine's RAM; local routing needs {MIN_RAM_GB} GB or more, "
-                "so nothing was changed")
-    if total_gb < MIN_RAM_GB:
-        return (f"this machine has {total_gb:.0f} GB of RAM; local routing needs {MIN_RAM_GB} GB or more "
-                f"(the model holds {RESIDENT_GB} GB resident at a {WINDOW}-token window). Nothing was changed. "
-                "Claude routing keeps working: `llm-router install --proxy-default`")
-    return None
+def apple_hw(hw: dict | None, system: str | None = None) -> dict:
+    """``hw`` with ``gpu`` filled for a caller that only probed RAM: on Darwin an unlabelled probe is
+    Apple silicon (an Intel Mac's real probe says ``gpu: none`` and stays that way)."""
+    out = dict(hw or {})
+    if out.get("gpu") is None and system == "Darwin":
+        out["gpu"] = "apple_unified"
+    return out
+
+
+def choose(hw: dict | None) -> tuple[dict | None, str | None]:
+    """``(profile, refusal)`` for this machine. Apple silicon: the resolver's profile, or "cloud only"
+    below the smallest tier. Elsewhere: today's single configuration (the largest profile at its
+    minimum RAM). Unknown RAM is a refusal: the favourable answer must not be the default for a probe
+    that failed."""
+    hw = hw or {}
+    total = hw.get("total_gb")
+    first, last = local_profile.PROFILES[0], local_profile.smallest()
+    if not isinstance(total, (int, float)):
+        return None, ("could not read this machine's RAM; local routing needs it to pick a model, "
+                      "so nothing was changed")
+    if local_profile.gpu_budget_gib(hw) is not None:
+        p = local_profile.resolve(hw)
+        if p is None:
+            return None, (f"cloud only on this machine: {total:.0f} GiB RAM (needs "
+                          f"{local_profile.min_ram_gib(last):.1f} GiB for {last['model']} @ {last['window']}). "
+                          "Nothing was changed. Claude routing keeps working: `llm-router install --proxy-default`")
+        return p, None
+    need = float(MIN_RAM_GB)
+    if total < need:
+        return None, (f"this machine has {total:.0f} GiB of RAM; local routing needs {need:.0f} GiB or more "
+                      f"({first['model']} holds {first['peak_gib']} GiB at a {first['window']}-token window). "
+                      "Nothing was changed. Claude routing keeps working: `llm-router install --proxy-default`")
+    return first, None
+
+
+def ram_gate(total_gb: float | None, hw: dict | None = None) -> str | None:
+    """None when this machine may run a local model, else the refusal (see :func:`choose`).
+    Without ``hw`` only the RAM is known, which is the non-Apple rule."""
+    return choose({**(hw or {}), "total_gb": total_gb})[1]
 
 
 def peer_conflict(peer_urls: list[str], fetch: Fetch, total_gb: float | None,
-                  *, own_resident: bool = False) -> str | None:
+                  *, own_resident: bool = False, model: str = MODEL, peak_gib: float | None = None) -> str | None:
     """Would our runner next to another Ollama's resident models overrun GPU memory? Reads
     ``/api/ps`` of each peer only. Same rule as ``scripts/release/quality_gate.py``
     ``_peer_memory_conflict`` (#992): resident bytes plus ours over 75% of RAM -> refuse.
-    ``own_resident``: our model already sits on our server, so loading adds nothing."""
+    ``own_resident``: our model already sits on our server, so loading adds nothing. GiB throughout."""
     if own_resident or not total_gb:
         return None
+    if peak_gib is None:
+        peak_gib = (local_profile.lookup(model) or local_profile.PROFILES[0])["peak_gib"]
     held: list[str] = []
     peer_gb = 0.0
     for url in peer_urls:
         ps = fetch(f"{url.rstrip('/')}/api/ps") or {}
         for m in ps.get("models", []) or []:
-            size = float(m.get("size") or 0) / 1e9
+            size = float(m.get("size") or 0) / local_profile._GIB  # noqa: SLF001 - GiB, like every other number here
             peer_gb += size
-            held.append(f"{m.get('model') or m.get('name')} on {url} ({size:.1f} GB)")
+            held.append(f"{m.get('model') or m.get('name')} on {url} ({size:.1f} GiB)")
     if not peer_gb:
         return None
-    need = peer_gb + RESIDENT_GB
+    need = peer_gb + peak_gib
     if need <= GPU_MEMORY_FRACTION * total_gb:
         return None
-    return (f"loading {MODEL} ({RESIDENT_GB} GB resident) next to {', '.join(held)} needs {need:.1f} GB, "
-            f"over {GPU_MEMORY_FRACTION:.0%} of {total_gb:.1f} GB RAM; that overruns GPU memory "
+    return (f"loading {model} ({peak_gib} GiB at its peak) next to {', '.join(held)} needs {need:.1f} GiB, "
+            f"over {GPU_MEMORY_FRACTION:.0%} of {total_gb:.1f} GiB RAM; that overruns GPU memory "
             "(Metal OutOfMemory) and can wedge the other server. Free it first: "
             "`OLLAMA_HOST=<peer> ollama stop <model>`. Nothing was changed.")
 
@@ -169,15 +200,41 @@ def is_ready(fetch: Fetch, url: str = URL) -> bool:
     return fetch(f"{url}/api/version") is not None
 
 
-def is_resident(fetch: Fetch, url: str = URL, model: str = MODEL) -> bool:
+def is_resident(fetch: Fetch, url: str = URL, model: str | None = None) -> bool:
+    model = model or active_model()
     ps = fetch(f"{url}/api/ps") or {}
     return any((m.get("model") or m.get("name")) == model for m in ps.get("models", []) or [])
 
 
-def preload(post: Post, url: str = URL) -> bool:
-    """Load the model at ``WINDOW`` and pin it (``keep_alive`` -1). True when Ollama answered."""
-    body = {"model": MODEL, "prompt": "", "stream": False, "keep_alive": -1,
-            "options": {"num_ctx": WINDOW}}
+def active_model() -> str:
+    """The model this machine runs: the profile's, else the sentinel's, else the largest profile's.
+    ``""`` on a cloud-only machine: there is no model, and no default is substituted."""
+    eff = local_profile.effective()
+    if eff is local_profile.CLOUD_ONLY:
+        return ""
+    if eff:
+        return eff[0]
+    return (read_sentinel() or {}).get("model") or MODEL
+
+
+def active_window() -> int:
+    """``0`` on a cloud-only machine."""
+    eff = local_profile.effective()
+    if eff is local_profile.CLOUD_ONLY:
+        return 0
+    if eff:
+        return eff[1]
+    w = (read_sentinel() or {}).get("window")
+    return w if isinstance(w, int) else WINDOW
+
+
+def preload(post: Post, url: str = URL, model: str | None = None, window: int | None = None) -> bool:
+    """Load the model at the profile's window and pin it (``keep_alive`` -1). True when Ollama answered."""
+    model, window = model or active_model(), window or active_window()
+    if not model or not window:       # cloud only: refuse, never load a default
+        return False
+    body = {"model": model, "prompt": "", "stream": False, "keep_alive": -1,
+            "options": {"num_ctx": window}}
     return post(f"{url}/api/generate", body) is not None
 
 
@@ -253,7 +310,7 @@ def owner_problem(runner, system: str) -> str | None:
 
 # ── service files ────────────────────────────────────────────────────────────
 
-def render_ollama_plist(ollama_bin: str, home: Path) -> str:
+def render_ollama_plist(ollama_bin: str, home: Path, window: int = WINDOW) -> str:
     return f"""<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -270,7 +327,7 @@ def render_ollama_plist(ollama_bin: str, home: Path) -> str:
         <key>OLLAMA_KEEP_ALIVE</key><string>-1</string>
         <key>OLLAMA_MAX_LOADED_MODELS</key><string>1</string>
         <key>OLLAMA_NUM_PARALLEL</key><string>1</string>
-        <key>OLLAMA_CONTEXT_LENGTH</key><string>{WINDOW}</string>
+        <key>OLLAMA_CONTEXT_LENGTH</key><string>{window}</string>
     </dict>
     <key>RunAtLoad</key><true/>
     <key>KeepAlive</key><true/>
@@ -281,7 +338,7 @@ def render_ollama_plist(ollama_bin: str, home: Path) -> str:
 """
 
 
-def render_systemd_unit(ollama_bin: str) -> str:
+def render_systemd_unit(ollama_bin: str, window: int = WINDOW) -> str:
     return f"""[Unit]
 Description=LLM Router dedicated Ollama for the local model
 After=network-online.target
@@ -293,7 +350,7 @@ Environment=OLLAMA_HOST=127.0.0.1:{PORT}
 Environment=OLLAMA_KEEP_ALIVE=-1
 Environment=OLLAMA_MAX_LOADED_MODELS=1
 Environment=OLLAMA_NUM_PARALLEL=1
-Environment=OLLAMA_CONTEXT_LENGTH={WINDOW}
+Environment=OLLAMA_CONTEXT_LENGTH={window}
 ExecStart={ollama_bin} serve
 Restart=on-failure
 RestartSec=5
@@ -303,10 +360,11 @@ WantedBy=default.target
 """
 
 
-def install_service(ollama_bin: str, *, system: str, home: Path) -> tuple[Path, str]:
+def install_service(ollama_bin: str, *, system: str, home: Path, window: int = WINDOW) -> tuple[Path, str]:
     """Write the service file; never starts it (the caller activates through an injected runner)."""
     dest, activate = pd.service_target(system, home, label=LABEL)
-    content = render_ollama_plist(ollama_bin, home) if system == "Darwin" else render_systemd_unit(ollama_bin)
+    content = (render_ollama_plist(ollama_bin, home, window) if system == "Darwin"
+               else render_systemd_unit(ollama_bin, window))
     with state_files.open_private(dest, "w") as fh:
         fh.write(content)
     return dest, activate
@@ -366,15 +424,17 @@ def proxy_args(home: Path) -> list[str]:
     """The local-agent arguments of ``com.llm_router.proxy`` (owner's proven shape), or ``[]`` when
     ``setup-local`` has not run (the sentinel is the only switch). ``--tiers conversation`` stays the
     proxy's own ``--tiers``; ``--local-with-tiers`` needs it."""
-    if read_sentinel() is None:
+    sentinel = read_sentinel()
+    if sentinel is None or local_profile.effective() is local_profile.CLOUD_ONLY:
         return []
+    model = active_model()
     policy = home / ".llm-router" / "claude_tiers.yaml"
     # The owner's live file is a hand-edited override; a fresh machine has none and the proxy then
     # uses its bundled policy, so name the file only when it exists (a missing named file is a start failure).
     pol = ["--tier-policy", str(policy)] if policy.is_file() else []
     return [
         "--serve", "local-agent", "--local-with-tiers", *pol,
-        "--model", f"ollama/{MODEL}", "--ollama-url", URL,
+        "--model", f"ollama/{model}", "--ollama-url", URL,
         "--trim", "none", "--keep-alive", "-1",
     ]
 
@@ -396,14 +456,15 @@ def _env_keys_present(env_path: Path) -> set[str]:
     return present
 
 
-def write_env(environ: dict[str, str], home: Path | None = None) -> tuple[dict[str, str], list[str]]:
+def write_env(environ: dict[str, str], home: Path | None = None, *, model: str = MODEL,
+              window: int = WINDOW) -> tuple[dict[str, str], list[str]]:
     """Append each of ``env_wanted(home)`` to the state ``.env`` unless it is already set in ``environ`` or the
     file (an explicit value, whatever it is, is never overridden). Returns ``(written, kept)``."""
     env_path = paths.state_path(".env")
     present = _env_keys_present(env_path)
     written: dict[str, str] = {}
     kept: list[str] = []
-    for key, value in env_wanted(home or Path.home()).items():
+    for key, value in env_wanted(home or Path.home(), model, window).items():
         if key in environ or key in present:
             kept.append(key)
         else:
@@ -436,8 +497,8 @@ def remove_env(written: dict[str, str]) -> list[str]:
 
 def routing_rows(*, total_gb: float | None, fetch: Fetch, port_up: Callable[[int], bool],
                  settings_base_url: str | None, environ: dict[str, str],
-                 ledger_rows: list[dict], now: float, shim_port: int = pd.DEFAULT_PORT
-                 ) -> list[tuple[str, bool, str]]:
+                 ledger_rows: list[dict], now: float, shim_port: int = pd.DEFAULT_PORT,
+                 hw: dict | None = None, system: str | None = None) -> list[tuple[str, bool, str]]:
     """``(name, ok, detail)`` rows for ``llm-router doctor``. Pure: every input is passed in."""
     from llm_router.commands.proxy_default import routes_to_local_port
     from llm_router.proxy import cost_accounting
@@ -445,7 +506,25 @@ def routing_rows(*, total_gb: float | None, fetch: Fetch, port_up: Callable[[int
     recent = [r for r in ledger_rows
               if isinstance(r.get("ts"), (int, float)) and now - r["ts"] <= 86400
               and cost_accounting.served_by(r) == cost_accounting.SERVED_BY_LOCAL]
-    resident = is_resident(fetch)
+    model = active_model()
+    resident = is_resident(fetch, model=model)
+    hw = apple_hw({**(hw or {}), "total_gb": total_gb}, system or "Darwin")
+    profile, _refusal = choose(hw) if total_gb is not None else (None, None)
+    if local_profile.gpu_budget_gib(hw) is None:
+        profile_name = ("automatic profile: Apple silicon only" if total_gb is not None
+                        else "profile for this machine: RAM unknown")
+    elif local_profile.is_cloud_only(hw):
+        profile = None
+        profile_name = "profile for this machine: cloud only on this machine"
+    elif (kept := local_profile._stored()) is not None and local_profile.gpu_budget_gib(hw) is not None:  # noqa: SLF001
+        # The RETAINED profile (what is in force), not what the policy table would pick today.
+        profile = kept
+        profile_name = f"profile for this machine: {kept['model']} @ {kept['window']} ({kept['status']})"
+    elif profile is None:
+        profile_name = "profile for this machine: cloud only"
+    else:
+        profile_name = f"profile for this machine: {profile['model']} @ {profile['window']} ({profile['status']})"
+    mismatch = local_profile.doctor_problem(hw, environ) if local_profile.gpu_budget_gib(hw) is not None else None
     # A wrapper-script setup leaves settings.json without a base URL while Claude Code still reaches the
     # shim; any proxy ledger row in the last 24 h proves traffic arrives, whichever way it was pointed.
     traffic = [r for r in ledger_rows if isinstance(r.get("ts"), (int, float)) and 0 <= now - r["ts"] <= 86400]
@@ -457,11 +536,13 @@ def routing_rows(*, total_gb: float | None, fetch: Fetch, port_up: Callable[[int
                         f"not proof it is Claude Code); settings.json: {settings_base_url or 'not set'}")
     else:
         reach_detail = f"settings.json: {settings_base_url or 'not set'}; no proxy ledger row in the last 24 h"
+    mismatch_row = [("profile and env match this machine", False, mismatch)] if mismatch else []
     return [
-        (f"RAM >= {MIN_RAM_GB} GB", ram_gate(total_gb) is None,
-         f"{total_gb:.0f} GB" if total_gb is not None else "unknown"),
+        (profile_name, profile is not None, f"{total_gb:.0f} GiB" if total_gb is not None else "unknown"),
+        *mismatch_row,
+
         (f"local Ollama answers on :{PORT}", is_ready(fetch), URL),
-        (f"{MODEL} resident", resident, "loaded" if resident else "not loaded"),
+        (f"{model} resident", resident, "loaded" if resident else "not loaded"),
         (f"fail-open shim answers on :{shim_port}", bool(port_up(shim_port)), f"127.0.0.1:{shim_port}"),
         ("settings.json ANTHROPIC_BASE_URL is loopback, or the proxy saw traffic in 24 h",
          bool(settings_loopback or traffic), reach_detail),

@@ -1,8 +1,9 @@
-"""``llm-router setup-local [--yes]`` — opt-in local routing on a 48 GB+ Mac.
+"""``llm-router setup-local [--yes]`` — opt-in local routing, sized to this machine's RAM.
 
-Installs a supervised, dedicated Ollama on 127.0.0.1:11435, pulls
-``qwen3.6:35b-a3b-coding``, pins it resident at the window the proxy asks for, and writes the
-three ``.env`` keys the proxy reads. It then tells you to run ``llm-router install --proxy-default``,
+Installs a supervised, dedicated Ollama on 127.0.0.1:11435, pulls the model that
+``local_profile.resolve`` picks for this machine (``qwen3.6:35b-a3b-coding`` from 45 GiB,
+``qwen3.5:latest`` from 9.1 GiB, otherwise "cloud only"), pins it resident at the profile's window, writes the
+profile file and the ``.env`` keys the proxy reads. It then tells you to run ``llm-router install --proxy-default``,
 which (because this command left a sentinel) gives the main proxy the local-agent arguments.
 
 Order is chosen so a refusal changes nothing: RAM gate, ollama binary, peer GPU-memory check and
@@ -21,11 +22,11 @@ import shlex
 import sys
 from pathlib import Path
 
-from llm_router import failopen, local_ollama as lo, paths, proxy_default as pd, state_files
+from llm_router import failopen, local_ollama as lo, local_profile as lp, paths, proxy_default as pd, state_files
 from llm_router.commands.proxy_default import _bold, _green, _red, _stale_plist_note, _read_or_none
 
 _HELP = f"""\
-llm-router setup-local — opt-in local routing (needs {lo.MIN_RAM_GB} GB+ RAM)
+llm-router setup-local — opt-in local routing, sized to this machine's RAM
 
 Usage:
   llm-router setup-local          Ask, then install (a terminal is required to be asked)
@@ -33,11 +34,14 @@ Usage:
   llm-router setup-local --preload  Reload the model after a reboot (run by the login job; exits non-zero on failure)
   llm-router setup-local --help   Show this help (no changes made)
 
-Installs a supervised Ollama on 127.0.0.1:{lo.PORT} for {lo.MODEL} (about {lo.DOWNLOAD_GB:.0f} GB
-download, {lo.RESIDENT_GB} GB resident). Refuses below {lo.MIN_RAM_GB} GB RAM, or when another
-Ollama's resident models plus this one would pass {lo.GPU_MEMORY_FRACTION:.0%} of RAM.
-Then run `llm-router install --proxy-default` to point Claude Code at it.
-Undo with `llm-router uninstall` (models are kept; `--purge-models` removes {lo.MODEL}).
+Installs a supervised Ollama on 127.0.0.1:{lo.PORT} with the model that fits this machine (Apple silicon: 75% of
+RAM must hold the measured peak plus 15%):
+{chr(10).join(f"  {p['model']} @ {p['window']}: from {lp.min_ram_gib(p):.1f} GiB RAM, about {p['download_gib']:.0f} GiB download, "
+              f"{p['peak_gib']} GiB peak ({p['status']})" for p in lp.PROFILES)}
+Below the smallest tier it refuses: "cloud only on this machine". It also refuses when another Ollama's resident
+models plus this one would pass {lo.GPU_MEMORY_FRACTION:.0%} of RAM. Measurements and their limits:
+docs/measurements/local_profiles_20261202.md. Then run `llm-router install --proxy-default` to point Claude Code at it.
+Undo with `llm-router uninstall` (models are kept; `--purge-models` removes the model).
 """
 
 
@@ -52,10 +56,12 @@ def run_setup_local(
     def fail(msg: str) -> dict:
         return {"ok": False, "actions": actions, "error": msg}
 
-    total_gb = (probe_fn() or {}).get("total_gb")
-    refusal = lo.ram_gate(total_gb)
-    if refusal:
-        return fail(refusal)
+    hw = lo.apple_hw(probe_fn() or {}, system)
+    total_gb = hw.get("total_gb")
+    profile, refusal = lo.choose(hw)
+    if refusal or profile is None:
+        return fail(refusal or "no local profile fits this machine")
+    model, window = profile["model"], profile["window"]
     try:
         pd.service_target(system, home, label=lo.LABEL)
     except RuntimeError as exc:
@@ -66,9 +72,9 @@ def run_setup_local(
 
         return fail("the `ollama` program was not found on PATH. " + runtime_offer(system, api_keys=False)
                     + "\nThen run `llm-router setup-local` again. Nothing was changed.")
-    own_resident = lo.is_resident(fetch)
+    own_resident = lo.is_resident(fetch, model=model)
     conflict = lo.peer_conflict([u for u in peer_urls if u.rstrip("/") != lo.URL], fetch, total_gb,
-                                own_resident=own_resident)
+                                own_resident=own_resident, model=model, peak_gib=profile["peak_gib"])
     if conflict:
         return fail(conflict)
 
@@ -84,11 +90,14 @@ def run_setup_local(
                     f"the port. `ollama stop` only unloads a model; the server itself must be quit (the process "
                     f"listening on :{lo.PORT}). Then re-run `llm-router setup-local`. Nothing was changed.")
 
-    have_model = any((m.get("model") or m.get("name")) == lo.MODEL
+    have_model = any((m.get("model") or m.get("name")) == model
                      for m in ((fetch(f"{lo.URL}/api/tags") or {}).get("models") or []))
-    download = "already downloaded" if have_model else f"download about {lo.DOWNLOAD_GB:.0f} GB"
-    plan = (f"{lo.MODEL} on 127.0.0.1:{lo.PORT}: {download}, {lo.RESIDENT_GB} GB of memory kept resident, "
-            f"a background service ({lo.LABEL}) that starts at login")
+    download = "already downloaded" if have_model else f"download about {profile['download_gib']:.0f} GiB"
+    plan = (f"{model} @ {window} on 127.0.0.1:{lo.PORT}: {download}, up to {profile['peak_gib']} GiB of memory "
+            f"kept resident ({profile['status']}), a background service ({lo.LABEL}) that starts at login")
+    if profile["status"] != "measured":
+        plan += (f". ESTIMATED: simulated on a 48 GiB Mac, quality on real agent turns not measured, and a "
+                 f"90k-token turn takes about 3 minutes to read on the measuring Mac ({profile['source']})")
     if not yes:
         if not stdin_tty:
             return fail(f"not interactive: nothing was changed. This would set up {plan}. "
@@ -103,7 +112,7 @@ def run_setup_local(
 
     dest = pd.service_target(system, home, label=lo.LABEL)[0]
     before = _read_or_none(dest)
-    dest, activate = lo.install_service(ollama_bin, system=system, home=home)
+    dest, activate = lo.install_service(ollama_bin, system=system, home=home, window=window)
     actions.append(f"Wrote {dest}")
     note = _stale_plist_note(dest, before, lo.LABEL)
     if note:
@@ -111,7 +120,10 @@ def run_setup_local(
     pre = lo.install_preload_service(python, system=system, home=home)
     actions.append(f"Wrote {pre} (reloads the model at login; not started now)")
     # Recorded before the service starts: if anything below fails, `llm-router uninstall` can still stop it.
-    lo.write_sentinel(system=system, ollama_bin=ollama_bin, env_written={}, preload_label=lo.PRELOAD_LABEL)
+    lo.write_sentinel(system=system, ollama_bin=ollama_bin, env_written={}, preload_label=lo.PRELOAD_LABEL,
+                      model=model, window=window)
+    lp.write_resolved({**hw, "os": hw.get("os") or system}, profile)
+    actions.append(f"Wrote {lp.profile_path()} ({model} @ {window}, {profile['status']})")
     ok, detail = pd.activate_service(dest, activate, runner=runner)
     if not ok:
         return fail(f"could not start the local Ollama service (`{activate}`): {detail or 'unknown error'}")
@@ -131,21 +143,21 @@ def run_setup_local(
     actions.append(f"Local Ollama answers on {lo.URL} (service pid {lo.job_pid(runner, system)})")
 
     if have_model:
-        actions.append(f"{lo.MODEL} already downloaded")
+        actions.append(f"{model} already downloaded")
     else:
         from llm_router import model_pull
 
-        res = model_pull.pull_model(lo.MODEL, approved=True, stream=stream, base_url=lo.URL)
+        res = model_pull.pull_model(model, approved=True, stream=stream, base_url=lo.URL)
         if res.status != "success":
-            return fail(f"pulling {lo.MODEL} failed ({res.detail or res.status}). Re-run `llm-router "
+            return fail(f"pulling {model} failed ({res.detail or res.status}). Re-run `llm-router "
                         "setup-local`; a partial download resumes.")
-        actions.append(f"Pulled {lo.MODEL}")
+        actions.append(f"Pulled {model}")
 
-    if not lo.preload(post):
-        return fail(f"{lo.MODEL} did not load at a {lo.WINDOW}-token window; check "
+    if not lo.preload(post, model=model, window=window):
+        return fail(f"{model} did not load at a {window}-token window; check "
                     f"{home}/.llm-router/logs/local-ollama.err.log")
-    if not lo.is_resident(fetch):
-        return fail(f"{lo.MODEL} is not resident after the preload; check "
+    if not lo.is_resident(fetch, model=model):
+        return fail(f"{model} is not resident after the preload; check "
                     f"{home}/.llm-router/logs/local-ollama.err.log")
     # The pull and the preload can take minutes: confirm the port is still ours before reporting success.
     problem = lo.owner_problem(runner, system)
@@ -155,10 +167,11 @@ def run_setup_local(
     if problem:
         return fail(f"the model was loaded but {problem}: the port changed hands during setup. Quit the other "
                     "server, then re-run `llm-router setup-local`.")
-    actions.append(f"{lo.MODEL} resident at window {lo.WINDOW}, kept loaded (keep_alive -1)")
+    actions.append(f"{model} resident at window {window}, kept loaded (keep_alive -1)")
 
-    written, kept = lo.write_env(environ, home)
-    lo.write_sentinel(system=system, ollama_bin=ollama_bin, env_written=written, preload_label=lo.PRELOAD_LABEL)
+    written, kept = lo.write_env(environ, home, model=model, window=window)
+    lo.write_sentinel(system=system, ollama_bin=ollama_bin, env_written=written, preload_label=lo.PRELOAD_LABEL,
+                      model=model, window=window)
     for key, value in written.items():
         actions.append(f"Set {key}={value} in {paths.state_path('.env')}")
     for key in kept:
@@ -260,13 +273,17 @@ def run_preload(*, system: str, home: Path, probe_fn, fetch, post, runner, sleep
         return done(1, "local routing is not set up (no sentinel); run `llm-router setup-local`")
     if not lo.wait_ready(fetch, sleep, retries=retries, interval_s=interval_s):
         return done(1, f"{lo.URL} did not answer within {retries * interval_s:.0f}s; model not loaded")
+    model, window = lo.active_model(), lo.active_window()
+    if not model or not window:
+        return done(1, "cloud only on this machine: no local model to load (`llm-router doctor`)")
     conflict = lo.peer_conflict([u for u in peer_urls if u.rstrip("/") != lo.URL], fetch,
-                                (probe_fn() or {}).get("total_gb"), own_resident=lo.is_resident(fetch))
+                                (probe_fn() or {}).get("total_gb"), own_resident=lo.is_resident(fetch, model=model),
+                                model=model)
     if conflict:
         return done(1, f"not loading: {conflict}")
-    if not lo.preload(post) or not lo.is_resident(fetch):
-        return done(1, f"{lo.MODEL} did not load at window {lo.WINDOW}")
-    msg = f"{lo.MODEL} resident at window {lo.WINDOW}"
+    if not lo.preload(post, model=model, window=window) or not lo.is_resident(fetch, model=model):
+        return done(1, f"{model} did not load at window {window}")
+    msg = f"{model} resident at window {window}"
     # The proxy decides local serving ONCE, at start (proxy/server.py:2663 sets local_disabled for the
     # process lifetime; :565 hands it to LocalModeState), so a proxy that started before the model was
     # loaded stays tier-only until restarted. Restart it when proxy-default is installed, or when the
@@ -343,7 +360,7 @@ def cmd_setup_local(args: list[str]) -> int:
             if isinstance(done, int) and isinstance(total, int) and total:
                 pct = done * 100 // total
                 if pct != last and pct % 5 == 0:
-                    print(f"  downloading {lo.MODEL}: {pct}%", flush=True)
+                    print(f"  downloading {lo.active_model()}: {pct}%", flush=True)
                     last = pct
             yield obj
 
@@ -376,15 +393,16 @@ def uninstall_local_ollama(*, home: Path, system: str, runner, purge_models: boo
     if sentinel is None:
         return []
     actions: list[str] = []
+    model = sentinel.get("model") or lp.effective_model() or lo.MODEL
     if purge_models:
         # `ollama rm` is a client call: it needs the server, so it runs before the service is stopped.
         try:
-            res = runner([sentinel.get("ollama_bin") or "ollama", "rm", lo.MODEL], capture_output=True, text=True,
+            res = runner([sentinel.get("ollama_bin") or "ollama", "rm", model], capture_output=True, text=True,
                          timeout=60, env={**os.environ, "OLLAMA_HOST": f"127.0.0.1:{lo.PORT}"})
-            actions.append(f"Removed model {lo.MODEL}" if res.returncode == 0
-                           else f"WARN could not remove model {lo.MODEL}: {(res.stderr or res.stdout or '').strip()}")
+            actions.append(f"Removed model {model}" if res.returncode == 0
+                           else f"WARN could not remove model {model}: {(res.stderr or res.stdout or '').strip()}")
         except Exception as exc:  # noqa: BLE001
-            actions.append(f"WARN could not remove model {lo.MODEL}: {exc}")
+            actions.append(f"WARN could not remove model {model}: {exc}")
     # The preload job first: nothing should reload the model while the server goes away.
     for label, what in ((lo.PRELOAD_LABEL, "model preload job"), (lo.LABEL, "local Ollama service")):
         try:
@@ -402,7 +420,8 @@ def uninstall_local_ollama(*, home: Path, system: str, runner, purge_models: boo
     for line in lo.remove_env(sentinel.get("env_written") or {}):
         actions.append(f"Removed {line} from {paths.state_path('.env')}")
     lo.remove_sentinel()
-    actions.append("Removed local-routing state sentinel")
+    lp.remove_profile()
+    actions.append("Removed local-routing state sentinel and profile")
     if not purge_models:
-        actions.append(f"Kept the downloaded model {lo.MODEL} (`llm-router uninstall --purge-models` removes it)")
+        actions.append(f"Kept the downloaded model {model} (`llm-router uninstall --purge-models` removes it)")
     return actions

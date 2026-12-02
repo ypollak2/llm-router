@@ -258,6 +258,7 @@ def cmd_install(args: list[str]) -> int:
     rc = _after_plain_install(args)
     if "--check" not in args and "--project" not in args:
         _local_check_nudge()
+        _machine_profile_line()
     receipt = getattr(result, "receipt", None)
     if rc == 0 and receipt is not None and receipt_failures(receipt):
         return 1  # P2.12: a host that failed to install is an error row, not a silent 0
@@ -293,6 +294,30 @@ def _local_check_nudge() -> None:
         if line:
             print(_dim(f"  {line}"))
     except Exception:  # noqa: BLE001 -- a nudge must never fail an install
+        pass
+
+
+def machine_profile_line(hw: dict | None = None) -> str:
+    """``this machine: N GiB -> <model> @ <window> (<status>)``, ``... -> cloud only``, or the non-Apple note.
+    Informational only: nothing is installed or downloaded (the owner consents in `setup-local`)."""
+    from llm_router import local_profile
+
+    hw = local_profile.probe_hw() if hw is None else hw
+    total = hw.get("total_gb")
+    ram = f"{total:.0f} GiB" if isinstance(total, (int, float)) else "RAM unknown"
+    if local_profile.gpu_budget_gib(hw) is None:
+        return f"this machine: {ram}; automatic local profile: Apple silicon only"
+    p = local_profile.resolve(hw)
+    if p is None:
+        return f"this machine: {ram} -> cloud only (local needs {local_profile.min_ram_gib(local_profile.smallest()):.1f} GiB)"
+    return (f"this machine: {ram} -> {p['model']} @ {p['window']} ({p['status']}); "
+            "to enable it: `llm-router setup-local --yes`")
+
+
+def _machine_profile_line() -> None:
+    try:
+        print(_dim(f"  {machine_profile_line()}"))
+    except Exception:  # noqa: BLE001 -- informational; must never fail an install
         pass
 
 

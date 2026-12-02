@@ -264,6 +264,16 @@ class ProxyConfig:
     local_gate: bool = False
 
     def __post_init__(self) -> None:
+        if self.model and self.model.startswith("ollama/"):
+            # A copied plist can name another machine's model: the profile wins (unless decided_by=user).
+            from llm_router import local_profile
+            _bare = self.model.split("/", 1)[1]
+            _fixed = local_profile.reconcile_model(_bare)
+            if _fixed != _bare:
+                import logging
+                logging.getLogger(__name__).warning(
+                    "WARN proxy model %s replaced by %s: this machine's local profile names it", _bare, _fixed)
+                self.model = f"ollama/{_fixed}"
         if self.num_ctx is not None and self.model and local_models.raised_window() is not None:
             from llm_router.toolkit.adapters.ollama import shared_runner_opts
             if shared_runner_opts(self.model) and self.num_ctx != local_models.raised_window():
@@ -490,13 +500,19 @@ def undercap_unpin_on() -> bool:
     return os.environ.get("LLM_ROUTER_UNDERCAP_UNPIN", "").strip().lower() not in ("0", "off", "false", "no")
 
 
+#: Seconds between start-up preflight re-checks while local serving is off in combined mode (R3).
+LOCAL_RECOVER_INTERVAL_S = 30.0
+
+
 def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clock=None, breaker_fn=None,
-              haiku_guard_run=None, local_gate_deps=None):
+              haiku_guard_run=None, local_gate_deps=None, local_preflight=None,
+              local_recover_interval_s: float = LOCAL_RECOVER_INTERVAL_S, local_recover_clock=time.monotonic):
     """The Starlette app. ``client`` (an ``httpx.AsyncClient``),
     ``backend_factory(model) -> Backend``, the backend-health breaker's
     ``health_clock``, the quality breaker (``breaker_fn``, local-agent mode)
     and the Haiku guard's run function (``haiku_guard_run(policy)``) are
-    injectable for tests; so are the local gate's dependencies (``local_gate_deps``,
+    injectable for tests, as are the start-up preflight the recovery task re-runs (``local_preflight(cfg)``,
+    its interval and its clock); so are the local gate's dependencies (``local_gate_deps``,
     a ``local_gate.GateDeps``). With ``--local-gate`` on, ``breaker_fn(lever, task_type)``
     is the gate's breaker."""
     import httpx
@@ -2380,8 +2396,37 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
                 return serve_message(message)
         return await finish_forward()
 
+    async def local_recovery_loop() -> None:
+        """R3: while the start-up preflight refused (combined mode), re-run it every ``local_recover_interval_s``
+        on a worker thread (monotonic clock; one probe at a time, because this loop is the only caller). A pass
+        clears the refusal under the state lock and logs one stderr line. Requests never wait on this: while
+        ``lm.disabled`` is set they take the tier path."""
+        probe = local_preflight or _local_agent_preflight
+        started = local_recover_clock()
+        while lm is not None and lm.disabled:
+            await asyncio.sleep(local_recover_interval_s)
+            try:
+                refusals = await asyncio.to_thread(probe, cfg)
+            except Exception as exc:  # noqa: BLE001 - a failed probe is a "no"; the next tick retries
+                refusals = [f"preflight error: {type(exc).__name__}: {exc}"]
+            with lm.lock:
+                if not refusals and lm.kill_path.exists():
+                    continue          # the kill switch is on: stay disabled, keep polling
+                if refusals:
+                    lm.disabled = cfg.local_disabled = "; ".join(refusals)
+                    continue
+                lm.disabled = None
+                cfg.local_disabled = None
+            sys.stderr.write(f"llm-router proxy: local-agent ENABLED after {int(local_recover_clock() - started)} s "
+                             "(preflight passed)\n")
+            sys.stderr.flush()
+            return
+
     @contextlib.asynccontextmanager
     async def lifespan(app):
+        recover_task = None
+        if lm is not None and cfg.local_with_tiers and lm.disabled:
+            recover_task = asyncio.create_task(local_recovery_loop())
         task = None
         if cfg.warm_up and cfg.steps:
             async def _run() -> None:
@@ -2423,6 +2468,10 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
         try:
             yield
         finally:
+            if recover_task is not None:
+                recover_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await recover_task
             if recycler is not None:
                 await recycler.aclose()
             try:  # review S-A: pending permission-check captures write their ledger rows before a graceful exit
@@ -2507,6 +2556,10 @@ def _local_agent_preflight(cfg: ProxyConfig) -> list[str]:
         r.raise_for_status()
         return r.json()
 
+    from llm_router import local_profile
+
+    if local_profile.effective() is local_profile.CLOUD_ONLY:
+        return ["cloud only on this machine: the local profile fits no model here (`llm-router doctor`)"]
     if cfg.model and cfg.model.startswith("ollama/"):
         ctx, _note = local_mode.resident_context(url, cfg.model, get)
         if ctx is None and not cfg.local_with_tiers:
@@ -2525,7 +2578,16 @@ def _local_agent_preflight(cfg: ProxyConfig) -> list[str]:
         ledger_path=cfg.ledger_path or ledger.ledger_path(),
         kill_path=cfg.kill_switch or local_mode.kill_switch_path(),
         tiers_off=cfg.tiers == TIERS_OFF, compaction_off=cfg.local_agent is None, get=get,
-        with_tiers=cfg.local_with_tiers)
+        with_tiers=cfg.local_with_tiers,
+        profile_window=_profile_window() if cfg.local_with_tiers else None)  # standalone mode is unchanged
+
+
+def _profile_window() -> int | None:
+    """The window of this machine's local profile (None off Apple silicon): the resident runner must match it."""
+    from llm_router import local_profile
+
+    eff = local_profile.effective()
+    return eff[1] if eff else None
 
 
 def cmd_proxy(argv: list[str]) -> int:

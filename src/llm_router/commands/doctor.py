@@ -1072,15 +1072,16 @@ def _local_ollama_section(issues: list[str], *, fetch=None, probe_fn=None, port_
     try:
         import json as _json
         import os as _os
+        import platform as _platform
         import time as _time
 
-        from llm_router import hardware as _hw, local_ollama as _lo, proxy_default as _pd
+        from llm_router import hardware as _hw, local_ollama as _lo, local_profile as _lp, proxy_default as _pd
         from llm_router.commands.setup_local import _real_fetch
         from llm_router.install_hooks import settings_path
         from llm_router.proxy import ledger as _ledger
 
         if _lo.read_sentinel() is None:
-            print(f"    {_dim('not set up — llm-router setup-local (48 GB+ Mac) to enable local routing')}")
+            print(f"    {_dim('not set up — llm-router setup-local to enable local routing (' + _lp.describe(_lp.probe_hw()) + ')')}")
             return
         if settings_base_url is None:
             try:
@@ -1088,7 +1089,8 @@ def _local_ollama_section(issues: list[str], *, fetch=None, probe_fn=None, port_
             except (OSError, ValueError, AttributeError):
                 settings_base_url = None
         rows = _lo.routing_rows(
-            total_gb=(probe_fn or _hw.probe)().get("total_gb"), fetch=fetch or _real_fetch,
+            total_gb=(probe_fn or _hw.probe)().get("total_gb"), hw=_lp.probe_hw() if probe_fn is None else None,
+            system=_platform.system() if probe_fn is None else "Darwin", fetch=fetch or _real_fetch,
             port_up=port_up or (lambda p: _pd.proxy_health("127.0.0.1", p, timeout=1.0)),
             settings_base_url=settings_base_url, environ=environ if environ is not None else dict(_os.environ),
             ledger_rows=ledger_rows if ledger_rows is not None else _ledger.read_rows(days=1),

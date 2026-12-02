@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from llm_router import local_models, local_ollama as lo, proxy_default as pd
+from llm_router import local_models, local_ollama as lo, local_profile as lp, proxy_default as pd
 from llm_router.commands import proxy_default as cmd
 from llm_router.commands import setup_local as sl
 from llm_router.proxy import ledger
@@ -64,6 +64,8 @@ class Box:
                  activate_rc=0, comes_up=True, pull_ok=True, foreign_server=False, job_pid=None, listener="auto",
                  proxy_args=None, proxy_rc=0, proxy_out=None):
         self.total_gb, self.ollama = total_gb, ollama
+        _p = lp.resolve({"gpu": "apple_unified", "total_gb": total_gb}) if total_gb else None
+        self.model = _p["model"] if _p else lo.MODEL    # what setup-local resolves for this RAM
         self.tags, self.peer_models = list(tags), list(peer_models)
         self.activate_rc, self.comes_up, self.pull_ok = activate_rc, comes_up, pull_ok
         # foreign_server: a server NOT supervised by our launchd job already holds :11435.
@@ -95,7 +97,7 @@ class Box:
             if url.endswith("/api/version"):
                 return {"version": "0.0"}
             if url.endswith("/api/ps"):
-                return {"models": [{"model": lo.MODEL, "size": 22.4e9}] if self.resident else []}
+                return {"models": [{"model": self.model, "size": 22.4 * 1024**3}] if self.resident else []}
             if url.endswith("/api/tags"):
                 return {"models": [{"model": m} for m in self.tags]}
         if url.endswith("/api/ps"):  # a peer server
@@ -138,7 +140,7 @@ class Box:
         if not self.pull_ok:
             yield {"error": "nope"}
             return
-        self.tags.append(lo.MODEL)
+        self.tags.append(self.model)
         yield {"status": "success"}
 
     def ask(self, prompt):
@@ -166,13 +168,49 @@ def _nothing_written(tmp_path, box):
 
 # ── RAM gate ────────────────────────────────────────────────────────────────
 
-@pytest.mark.parametrize("gb", [8.0, 16.0, 32.0, 47.9])
-def test_ram_gate_refuses_below_48_and_changes_nothing(tmp_path, gb):
+@pytest.mark.parametrize("gb", [4.0, 8.0, 9.0])
+def test_ram_gate_refuses_below_the_smallest_tier_and_changes_nothing(tmp_path, gb):
     box = Box(total_gb=gb)
     r = box.run(tmp_path / "home")
     assert r["ok"] is False
-    assert "48 GB" in r["error"] and f"{gb:.0f} GB" in r["error"]
+    assert "cloud only on this machine" in r["error"] and f"{gb:.0f} GiB" in r["error"]
+    assert "9.1 GiB" in r["error"] and "qwen3.5:latest" in r["error"]
     _nothing_written(tmp_path, box)
+
+
+@pytest.mark.parametrize("gb,model", [(9.2, "qwen3.5:latest"), (16.0, "qwen3.5:latest"), (32.0, "qwen3.5:latest"),
+                                       (44.9, "qwen3.5:latest"), (45.0, "qwen3.6:35b-a3b-coding"),
+                                       (48.0, "qwen3.6:35b-a3b-coding"), (64.0, "qwen3.6:35b-a3b-coding")])
+def test_setup_local_installs_the_profile_for_the_ram(tmp_path, gb, model):
+    box = Box(total_gb=gb)
+    r = box.run(tmp_path / "home")
+    assert r["ok"] is True, r
+    s = lo.read_sentinel()
+    assert s["model"] == model and s["window"] == 131072
+    prof = lp.read_profile()
+    assert prof["model"] == model and prof["decided_by"] == "resolver" and prof["fingerprint"]["ram_gib"] == round(gb)
+    assert box.posts[-1][1]["model"] == model and box.posts[-1][1]["options"]["num_ctx"] == 131072
+    env = (_state(tmp_path) / ".env").read_text()
+    assert f"LLM_ROUTER_LOCAL_MODEL={model}" in env and "LLM_ROUTER_WINDOW_STEP=131072" in env
+    plist = (tmp_path / "home" / "Library" / "LaunchAgents" / f"{lo.LABEL}.plist").read_text()
+    assert "<key>OLLAMA_CONTEXT_LENGTH</key><string>131072</string>" in plist
+
+
+def test_setup_local_says_estimated_for_the_small_profile(tmp_path, capsys):
+    box = Box(total_gb=32.0)
+    box.answers = ["n"]
+    box.run(tmp_path / "home", yes=False, tty=True)
+    out = capsys.readouterr().out
+    assert "estimated" in out and "simulated on a 48 GiB Mac" in out and "not measured" in out and "3 minutes" in out
+
+
+def test_setup_local_non_apple_keeps_todays_48_gate(tmp_path):
+    # Linux: no automatic profile; the largest profile at its minimum RAM (45 GiB), as before 16.2.0.
+    assert Box(total_gb=32.0).run(tmp_path / "h1", system="Linux")["ok"] is False
+    assert Box(total_gb=48.0).run(tmp_path / "h2", system="Linux")["ok"] is True
+    r = Box(total_gb=46.0).run(tmp_path / "h3", system="Linux")        # was refused before 16.2.0 and still is
+    assert r["ok"] is False and "48 GiB" in r["error"]
+    assert Box(total_gb=46.0).run(tmp_path / "h4", system="Darwin")["ok"] is True   # the Mac path resolves from 45.0
 
 
 def test_ram_gate_unknown_ram_is_a_refusal(tmp_path):
@@ -187,8 +225,8 @@ def test_ram_gate_passes_at_48_and_above(tmp_path, gb):
     assert Box(total_gb=gb).run(tmp_path / "home")["ok"] is True
 
 
-def test_ram_gate_constant_is_48():
-    assert lo.MIN_RAM_GB == 48 and lo.ram_gate(48.0) is None and lo.ram_gate(47.99) is not None
+def test_ram_gate_non_apple_floor_stays_48():
+    assert lo.MIN_RAM_GB == 48 and lo.ram_gate(48.0) is None and lo.ram_gate(46.0) is not None
 
 
 # ── peer GPU memory ─────────────────────────────────────────────────────────
@@ -203,8 +241,8 @@ def test_peer_gpu_conflict_refuses_and_changes_nothing(tmp_path):
 
 
 def test_peer_that_fits_is_allowed(tmp_path):
-    # 8 GB + 22.4 GB = 30.4 GB <= 36 GB
-    box = Box(total_gb=48.0, peer_models=[{"model": "small", "size": 8e9}])
+    # 6 GiB + 29.32 GiB = 35.3 GiB <= 36 GiB
+    box = Box(total_gb=48.0, peer_models=[{"model": "small", "size": 6 * 1024**3}])
     assert box.run(tmp_path / "home")["ok"] is True
 
 
@@ -215,10 +253,10 @@ def test_peer_check_skipped_when_our_model_is_already_resident(tmp_path):
 
 
 def test_peer_boundary_exactly_75_percent_passes():
-    # need = 13.6 + 22.4 = 36.0 == 0.75 * 48
-    fetch = lambda u: {"models": [{"model": "x", "size": 13.6e9}]}  # noqa: E731
+    # need = 6.68 + 29.32 = 36.0 == 0.75 * 48
+    fetch = lambda u: {"models": [{"model": "x", "size": 6.68 * 1024**3}]}  # noqa: E731
     assert lo.peer_conflict(["http://p"], fetch, 48.0) is None
-    assert lo.peer_conflict(["http://p"], lambda u: {"models": [{"model": "x", "size": 13.7e9}]}, 48.0)
+    assert lo.peer_conflict(["http://p"], lambda u: {"models": [{"model": "x", "size": 6.8 * 1024**3}]}, 48.0)
 
 
 # ── binary and consent ──────────────────────────────────────────────────────
@@ -233,7 +271,7 @@ def test_missing_ollama_binary_refuses_before_writing(tmp_path):
 def test_headless_without_yes_refuses_and_names_the_download(tmp_path):
     box = Box()
     r = box.run(tmp_path / "home", yes=False, tty=False)
-    assert r["ok"] is False and "--yes" in r["error"] and "22 GB" in r["error"]
+    assert r["ok"] is False and "--yes" in r["error"] and "22 GiB" in r["error"]
     _nothing_written(tmp_path, box)
 
 
@@ -242,7 +280,7 @@ def test_interactive_no_declines(tmp_path, capsys):
     box.answers = ["n"]
     r = box.run(tmp_path / "home", yes=False, tty=True)
     assert r["ok"] is False and "declined" in r["error"]
-    assert "22 GB" in capsys.readouterr().out  # the consent screen shows the size
+    assert "22 GiB" in capsys.readouterr().out  # the consent screen shows the size
     _nothing_written(tmp_path, box)
 
 
@@ -549,7 +587,7 @@ def test_doctor_rows_all_ok():
 
 
 @pytest.mark.parametrize("over,failing", [
-    ({"total_gb": 32.0}, "RAM"),
+    ({"total_gb": 8.0}, "profile for this machine"),
     ({"fetch": lambda u: None}, "answers on :11435"),  # server down: not resident either (2 rows)
     ({"fetch": lambda u: {"models": []} if u.endswith("/api/ps") else {"v": 1}}, "resident"),
     ({"port_up": lambda p: False}, "shim"),
@@ -600,7 +638,8 @@ def test_doctor_section_all_green_has_no_none(capsys):
 
 def test_cli_help_is_inert_and_unknown_args_are_refused(capsys):
     assert sl.cmd_setup_local(["--help"]) == 0
-    assert "48 GB" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "45.0 GiB" in out and "9.1 GiB" in out and "cloud only" in out and "estimated" in out
     assert sl.cmd_setup_local(["--bogus"]) == 2
     assert lo.read_sentinel() is None
 

@@ -203,7 +203,10 @@ def test_the_broader_inheritance_count_is_recorded():
     # `/bin/sh make-ca.sh` with the operator's own CLI args; not model- or
     # caller-supplied argv. It must inherit: make-ca.sh reads HOME,
     # FWDPROXY_CA_DIR and OPENSSL from the environment.
-    assert len(inheriting) <= 62, (
+    # 62 -> 63 (RAM-PROFILE-1): `local_profile._sysctl` runs the fixed argv
+    # `sysctl -n <name>` (names are constants: the chip string, and hw.optional.arm64 under Rosetta) when a
+    # profile is written; not model- or caller-supplied.
+    assert len(inheriting) <= 63, (
         f"{len(inheriting)} subprocess sites inherit the environment, up from "
         "51. If a new one runs caller-supplied argv, add it to "
         "MODEL_ARGV_SITES; if not, raise this number deliberately."
