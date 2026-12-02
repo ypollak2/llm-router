@@ -79,6 +79,7 @@ def _run(coro):
     return asyncio.run(coro)
 
 
+@pytest.mark.timing   # asserts probe counts after fixed sleeps (sleep ordering)
 def test_a_model_that_appears_later_is_served_local_and_one_line_is_logged(tmp_path, eligible, capsys):
     server = FakeServer()
     a = App(tmp_path, server)
@@ -134,19 +135,37 @@ def test_concurrent_requests_make_one_probe_not_one_each(tmp_path, eligible):
     assert all(r["reason"] == "preflight_refused" for r in a.rows()) and len(a.rows()) == 8
 
 
+@pytest.mark.timing
 def test_requests_during_the_interval_window_cause_exactly_one_probe(tmp_path, eligible):
+    """Probes follow the clock, not the requests: at most one per elapsed interval, however many calls arrive.
+
+    CI 2026-12-02 (main 327149d6, Linux 3.13, xdist): the 6 posts took over 0.15 s, so the fixed 0.45 s wait reached
+    the second tick and the old ``probes == 1`` saw 2. The bound below is measured from the run's own clock.
+    """
+    import time
+
     server = FakeServer()
-    a = App(tmp_path, server, interval=0.3)
+    interval = 0.3
+    a = App(tmp_path, server, interval=interval)
+    took = {}
 
     async def go():
         async with a.app.router.lifespan_context(a.app):
+            t0 = time.monotonic()
             await asyncio.gather(*[a.post(opus(turn_body([f"task {i}"]))) for i in range(6)])
-            await asyncio.sleep(0.45)               # one tick (at 0.3 s), the next is at about 0.6 s
+            for _ in range(100):                    # wait for the first tick
+                if server.probes:
+                    break
+                await asyncio.sleep(0.05)
+            took["s"] = time.monotonic() - t0
+        took["probes"] = server.probes
 
     _run(go())
-    assert server.probes == 1
+    # every tick sleeps a full interval first, so ticks <= elapsed / interval (+1 for the start-up gap before t0)
+    assert 1 <= took["probes"] <= int(took["s"] / interval) + 1   # (no probe per request: see the 60 s test above)
 
 
+@pytest.mark.timing   # asserts probe counts after fixed sleeps (sleep ordering)
 def test_a_slow_probe_does_not_block_a_request(tmp_path, eligible):
     server = FakeServer()
     server.gate = threading.Event()                 # the probe hangs until released (a stalled /api/ps)
@@ -217,6 +236,7 @@ def test_a_failed_start_up_preflight_still_reaches_build_app_unchanged():
     assert dataclasses.replace(cfg, local_disabled="x").local_disabled == "x"
 
 
+@pytest.mark.timing   # asserts probe counts after fixed sleeps (sleep ordering)
 def test_must5_the_kill_switch_keeps_the_refusal_and_the_polling(tmp_path, eligible, capsys):
     server = FakeServer()
     server.resident = True                           # the preflight passes ...
