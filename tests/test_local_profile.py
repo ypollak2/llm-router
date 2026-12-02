@@ -482,6 +482,7 @@ def test_b_the_sentinels_model_counts_as_managed(monkeypatch):
     assert lp.reconcile_model(BIG) == SMALL and lp.reconcile_model("other:7b") == "other:7b"
 
 
+@pytest.mark.timing
 def test_should_a_busy_lock_is_bounded_and_nothing_is_written(monkeypatch):
     import fcntl
 

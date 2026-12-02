@@ -254,6 +254,7 @@ def test_should_shutdown_cancels_and_awaits_the_recovery_task(tmp_path, eligible
     assert _run(go()) == []
 
 
+@pytest.mark.timing
 def test_should_shutdown_with_a_probe_still_running_is_prompt(tmp_path, eligible):
     import time
 
