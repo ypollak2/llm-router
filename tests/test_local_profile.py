@@ -1,0 +1,299 @@
+"""RAM-aware local profile (16.2.0): the table, the resolver, ``effective()`` and the owner-safety rules (R1-R6).
+
+Every machine here is a dict (the shape of ``local_profile.probe_hw``); nothing probes the host or contacts Ollama.
+The autouse ``_no_host_hardware_profile`` fixture in conftest makes the host probe unreadable, so a test that wants a
+machine passes ``hw=`` explicitly.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from llm_router import local_models, local_ollama as lo, local_profile as lp
+from llm_router.commands import install as install_cmd
+from llm_router.local_check import recommend
+from llm_router.proxy import local_mode
+from llm_router.toolkit.adapters import ollama as adapter
+
+BIG = "qwen3.6:35b-a3b-coding"
+SMALL = "qwen3.5:latest"
+
+
+def mac(gib: float, chip: str = "Apple M4 Max") -> dict:
+    return {"total_gb": float(gib), "gpu": "apple_unified", "arch": "arm64", "os": "Darwin", "chip": chip, "errors": []}
+
+
+def owner_env() -> dict:
+    return {"LLM_ROUTER_LOCAL_MODEL": BIG, "LLM_ROUTER_WINDOW_STEP": "131072"}
+
+
+# ── the table and the resolver ──────────────────────────────────────────────
+
+def test_the_table_is_the_measured_one():
+    big, small = lp.PROFILES
+    assert (big["model"], big["window"], big["peak_gib"], big["download_gib"], big["backend"], big["status"]) == \
+        (BIG, 131072, 29.32, 21.98, "mlx", "measured")
+    assert (small["model"], small["window"], small["peak_gib"], small["download_gib"], small["backend"], small["status"]) == \
+        (SMALL, 131072, 5.94, 6.15, "llamacpp", "estimated")
+    assert all(p["source"] == "docs/measurements/local_profiles_20261202.md" for p in lp.PROFILES)
+
+
+def test_minimum_ram_per_profile():
+    assert round(lp.min_ram_gib(lp.PROFILES[0]), 1) == 45.0 and round(lp.min_ram_gib(lp.PROFILES[1]), 1) == 9.1
+
+
+@pytest.mark.parametrize("gib,model", [(48, BIG), (64, BIG), (45, BIG), (44.9, SMALL), (32, SMALL), (24, SMALL),
+                                       (16, SMALL), (9.2, SMALL), (8, None), (4, None)])
+def test_resolve_picks_the_largest_profile_that_fits(gib, model):
+    p = lp.resolve(mac(gib))
+    assert (p["model"] if p else None) == model
+
+
+def test_budget_is_three_quarters_of_ram_on_apple_silicon_and_none_elsewhere():
+    assert lp.gpu_budget_gib(mac(48)) == 36.0
+    assert lp.gpu_budget_gib({"total_gb": 64.0, "gpu": "nvidia", "os": "Linux"}) is None
+    assert lp.gpu_budget_gib({"total_gb": 64.0, "gpu": "none", "os": "Darwin", "arch": "x86_64"}) is None
+    assert lp.gpu_budget_gib({"total_gb": None, "gpu": "apple_unified"}) is None
+    assert lp.gpu_budget_gib(None) is None
+    assert lp.resolve({"total_gb": 64.0, "gpu": "nvidia", "os": "Linux"}) is None
+
+
+def test_fingerprint_fields():
+    assert lp.fingerprint(mac(47.99)) == {"ram_gib": 48, "chip": "Apple M4 Max", "os": "Darwin", "arch": "arm64"}
+
+
+def test_describe_wording():
+    assert lp.describe(mac(48)) == f"{BIG} @ 131072 (measured)"
+    assert lp.describe(mac(16)) == f"{SMALL} @ 131072 (estimated)"
+    assert lp.describe(mac(8)) == "cloud only"
+    assert lp.describe({"total_gb": 64.0, "gpu": "nvidia", "os": "Linux"}) == "automatic profile: Apple silicon only"
+
+
+# ── owner safety (R2) ───────────────────────────────────────────────────────
+
+def test_owner_fixture_adopts_todays_env_with_no_notice(capsys):
+    got = lp.effective(hw=mac(48), environ=owner_env())
+    assert got[:2] == (BIG, 131072)
+    assert got[2]["decided_by"] == "adopted" and got[2]["fingerprint"]["ram_gib"] == 48
+    assert lp.read_profile()["decided_by"] == "adopted"
+    assert capsys.readouterr().err == ""
+
+
+def test_owner_fixture_is_unchanged_after_the_table_changes(monkeypatch, capsys):
+    lp.effective(hw=mac(48), environ=owner_env())                    # first start: adopted
+    monkeypatch.setattr(lp, "PROFILES", [
+        {"model": "future:70b", "window": 262144, "peak_gib": 10.0, "download_gib": 9.0, "backend": "mlx",
+         "status": "measured", "source": "x"}])
+    got = lp.effective(hw=mac(48), environ=owner_env())
+    assert got[:2] == (BIG, 131072) and got[2]["decided_by"] == "adopted"
+    assert capsys.readouterr().err == ""
+
+
+def test_owner_fixture_with_no_env_and_no_file_is_none():
+    assert lp.effective(hw=mac(48), environ={}) is None
+    assert lp.read_profile() is None
+
+
+def test_copied_env_on_a_smaller_machine_is_re_resolved_with_one_notice(capsys):
+    lp.effective(hw=mac(48), environ=owner_env())                    # stored for the 48 GiB machine
+    got = lp.effective(hw=mac(32, chip="Apple M2 Pro"), environ=owner_env())     # the home was copied to a 32 GiB Mac
+    assert got[:2] == (SMALL, 131072) and got[2]["decided_by"] == "resolver" and got[2]["status"] == "estimated"
+    again = lp.effective(hw=mac(32, chip="Apple M2 Pro"), environ=owner_env())
+    assert again[:2] == (SMALL, 131072)
+    err = capsys.readouterr().err.strip().splitlines()
+    notices = [ln for ln in err if "re-resolved" in ln]
+    assert len(notices) == 1 and BIG in notices[0] and SMALL in notices[0] and "131072" in notices[0]
+    assert lp.read_profile()["model"] == SMALL and lp.read_profile()["fingerprint"]["ram_gib"] == 32
+
+
+def test_a_machine_that_fits_nothing_is_cloud_only_with_one_notice(capsys):
+    lp.effective(hw=mac(48), environ=owner_env())
+    assert lp.effective(hw=mac(8), environ=owner_env()) is None
+    assert lp.effective(hw=mac(8), environ=owner_env()) is None
+    assert capsys.readouterr().err.count("cloud only") == 1
+
+
+def test_hardware_probe_failure_keeps_the_stored_profile(capsys):
+    lp.effective(hw=mac(48), environ=owner_env())
+    failed = {"total_gb": None, "gpu": None, "arch": None, "os": None, "chip": None, "errors": ["boom"]}
+    assert lp.effective(hw=failed, environ=owner_env())[:2] == (BIG, 131072)
+    assert lp.effective(hw=failed, environ={})[:2] == (BIG, 131072)
+    assert capsys.readouterr().err == ""
+    assert lp.read_profile()["fingerprint"]["ram_gib"] == 48
+
+
+def test_hardware_probe_failure_with_no_profile_is_env_only():
+    failed = {"total_gb": None, "gpu": None, "arch": None, "os": None, "chip": None, "errors": ["boom"]}
+    assert lp.effective(hw=failed, environ=owner_env()) is None
+    assert lp.read_profile() is None
+
+
+def test_linux_has_no_budget_and_keeps_todays_behaviour(monkeypatch):
+    linux = {"total_gb": 64.0, "gpu": "nvidia", "arch": "x86_64", "os": "Linux", "chip": None, "errors": []}
+    assert lp.gpu_budget_gib(linux) is None
+    assert lp.effective(hw=linux, environ=owner_env()) is None
+    assert lp.read_profile() is None
+    # the callers then read the env exactly as before 16.2.0
+    monkeypatch.setenv("LLM_ROUTER_LOCAL_MODEL", BIG)
+    monkeypatch.setenv("LLM_ROUTER_WINDOW_STEP", "131072")
+    assert local_models.num_ctx(BIG) == 131072 and adapter.get_local_model() == BIG
+
+
+# ── env versus profile (R1) ─────────────────────────────────────────────────
+
+def test_env_that_disagrees_with_the_profile_is_ignored_with_one_notice(capsys):
+    lp.effective(hw=mac(32), environ={})                              # nothing yet
+    lp.write_resolved(mac(32), lp.PROFILES[1])
+    stale = {"LLM_ROUTER_LOCAL_MODEL": BIG, "LLM_ROUTER_WINDOW_STEP": "131072"}
+    for _ in range(3):
+        assert lp.effective(hw=mac(32), environ=stale)[:2] == (SMALL, 131072)
+    assert capsys.readouterr().err.count("disagree") == 1
+
+
+def test_user_profile_makes_the_env_the_users_choice(capsys):
+    env = {"LLM_ROUTER_LOCAL_MODEL": "my-model:7b", "LLM_ROUTER_WINDOW_STEP": "65536", "LLM_ROUTER_LOCAL_PROFILE": "user"}
+    got = lp.effective(hw=mac(48), environ=env)
+    assert got[:2] == ("my-model:7b", 65536) and got[2]["decided_by"] == "user"
+    assert lp.read_profile()["decided_by"] == "user"
+    # later, with the user env still set, a different machine does not re-resolve the user's choice
+    assert lp.effective(hw=mac(16), environ=env)[:2] == ("my-model:7b", 65536)
+    assert capsys.readouterr().err == ""
+
+
+def test_a_window_below_the_floor_in_env_is_not_adopted():
+    assert lp.effective(hw=mac(48), environ={"LLM_ROUTER_LOCAL_MODEL": BIG, "LLM_ROUTER_WINDOW_STEP": "1024"}) is None
+
+
+# ── every choke point sees the same window (R1) ─────────────────────────────
+
+@pytest.fixture()
+def small_mac(monkeypatch):
+    monkeypatch.setattr(lp, "probe_hw", lambda: mac(32))
+    lp.write_resolved(mac(32), lp.PROFILES[1])
+    monkeypatch.setenv("LLM_ROUTER_LOCAL_MODEL", BIG)          # a stale copied env
+    monkeypatch.setenv("LLM_ROUTER_WINDOW_STEP", "65536")
+
+
+def test_every_caller_gets_the_profiles_model_and_window(small_mac):
+    assert local_models.raised_window() == 131072
+    assert local_models.num_ctx(SMALL) == 131072
+    assert local_models.num_ctx(f"ollama/{SMALL}") == 131072
+    assert adapter.get_local_model() == SMALL
+    assert adapter.shared_runner_opts(SMALL)[0] == 131072
+    assert adapter.shared_runner_opts(BIG) is None                 # the stale env model is not the shared one
+    assert adapter.num_ctx(SMALL) == 131072
+    from llm_router.proxy import server as ps
+
+    assert ps.ProxyConfig(model=f"ollama/{SMALL}").num_ctx == 131072
+    assert lo.active_model() == SMALL and lo.active_window() == 131072
+    from llm_router.proxy.backends import OllamaBackend
+
+    assert OllamaBackend(f"ollama/{SMALL}", None, base_url="http://x").num_ctx == 131072
+
+
+def test_proxy_args_and_sentinel_follow_the_profile(small_mac, tmp_path):
+    lo.write_sentinel(system="Darwin", ollama_bin="/x", env_written={}, model=SMALL, window=131072)
+    assert lo.read_sentinel()["model"] == SMALL
+    args = lo.proxy_args(tmp_path)
+    assert args[args.index("--model") + 1] == f"ollama/{SMALL}"
+
+
+def test_uninstall_removes_the_model_the_machine_ran(small_mac, tmp_path):
+    from llm_router.commands import setup_local as sl
+
+    lo.write_sentinel(system="Darwin", ollama_bin="/x", env_written={}, model=SMALL, window=131072)
+    seen: list = []
+
+    def runner(cmd, **kw):
+        seen.append(cmd)
+        import subprocess
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    acts = sl.uninstall_local_ollama(home=tmp_path / "h", system="Darwin", runner=runner, purge_models=True)
+    assert any(c[:3] == ["/x", "rm", SMALL] for c in seen if isinstance(c, list))
+    assert any(f"Removed model {SMALL}" in a for a in acts)
+    assert lp.read_profile() is None and lo.read_sentinel() is None
+
+
+# ── preflight R6, doctor, install, recommend, units ─────────────────────────
+
+def _ps(ctx):
+    return lambda url: {"models": [{"name": SMALL, "context_length": ctx}]}
+
+
+def test_preflight_refuses_a_resident_window_that_is_not_the_profiles(tmp_path):
+    def run(profile_window, ctx):
+        return local_mode.preflight(
+            model=f"ollama/{SMALL}", trim="none", ollama_url="http://127.0.0.1:11435", num_ctx=131072,
+            ledger_path=tmp_path / "l.jsonl", kill_path=tmp_path / "k", tiers_off=False, compaction_off=True,
+            get=_ps(ctx), runner=lambda *a, **k: "", with_tiers=True, profile_window=profile_window)
+
+    bad = [p for p in run(131072, 65536) if "resident window" in p]
+    assert bad == ["resident window 65536 != profile window 131072; run `llm-router setup-local --yes`"]
+    assert not [p for p in run(131072, 131072) if "resident window" in p]
+    assert not [p for p in run(None, 65536) if "resident window" in p]
+
+
+def test_doctor_rows_show_the_profile_and_a_red_row_on_mismatch(tmp_path):
+    kw = dict(fetch=lambda u: {"v": 1, "models": []}, port_up=lambda p: True, settings_base_url=None, environ={},
+              ledger_rows=[], now=1.0)
+    rows = lo.routing_rows(total_gb=48.0, hw=mac(48), **kw)
+    assert rows[0] == (f"profile for this machine: {BIG} @ 131072 (measured)", True, "48 GiB")
+    assert not any("match" in r[0] for r in rows)
+    assert lo.routing_rows(total_gb=16.0, hw=mac(16), **kw)[0][0] == f"profile for this machine: {SMALL} @ 131072 (estimated)"
+    cloud = lo.routing_rows(total_gb=8.0, hw=mac(8), **kw)[0]
+    assert cloud[0] == "profile for this machine: cloud only" and cloud[1] is False
+    assert lo.routing_rows(total_gb=64.0, hw={"gpu": "nvidia", "os": "Linux"}, **kw)[0][0] == \
+        "automatic profile: Apple silicon only"
+    # a profile made on a 48 GiB machine, now on a 32 GiB one: red row
+    lp.write_resolved(mac(48), lp.PROFILES[0])
+    row = [r for r in lo.routing_rows(total_gb=32.0, hw=mac(32), **kw) if "match" in r[0]]
+    assert len(row) == 1 and row[0][1] is False and "setup-local --yes" in row[0][2]
+    # an env that disagrees with the profile on this machine: red row
+    lp.write_resolved(mac(32), lp.PROFILES[1])
+    row = [r for r in lo.routing_rows(total_gb=32.0, hw=mac(32), **{**kw, "environ": owner_env()}) if "match" in r[0]]
+    assert len(row) == 1 and row[0][1] is False and "ignored" in row[0][2]
+
+
+def test_install_line():
+    assert install_cmd.machine_profile_line(mac(48)) == \
+        f"this machine: 48 GiB -> {BIG} @ 131072 (measured); to enable it: `llm-router setup-local --yes`"
+    assert "-> qwen3.5:latest @ 131072 (estimated)" in install_cmd.machine_profile_line(mac(16))
+    assert "-> cloud only" in install_cmd.machine_profile_line(mac(8))
+    assert "Apple silicon only" in install_cmd.machine_profile_line({"total_gb": 64.0, "gpu": "nvidia", "os": "Linux"})
+
+
+def test_local_check_capacity_agrees_with_the_setup_gate():
+    # the 36 GB contradiction: setup-local's budget at 48 GiB is 36.0, and so is local-check's capacity
+    assert recommend.capacity_gb(mac(48)) == lp.gpu_budget_gib(mac(48)) == 36.0
+    assert recommend.capacity_gb({"total_gb": 64.0, "gpu": "nvidia"}) == round(64 - 0.2 * 64, 2)   # other platforms keep the probe rule
+
+
+def test_units_are_gib():
+    gib = 1024**3
+    fetch = lambda u: {"models": [{"model": "x", "size": 10 * gib}]}  # noqa: E731
+    msg = lo.peer_conflict(["http://p"], fetch, 48.0)
+    assert msg is not None and "10.0 GiB" in msg           # 10 GiB, not 10.7 (the old /1e9)
+
+
+def test_constants_are_derived_from_the_largest_profile():
+    assert lo.MODEL == BIG and lo.WINDOW == 131072 and lo.MIN_RAM_GB == 45
+    assert lo.ENV_KEYS["LLM_ROUTER_LOCAL_MODEL"] == BIG and lo.ENV_KEYS["LLM_ROUTER_WINDOW_STEP"] == "131072"
+
+
+def test_the_service_files_carry_the_profiles_window():
+    from pathlib import Path
+
+    assert "<key>OLLAMA_CONTEXT_LENGTH</key><string>65536</string>" in lo.render_ollama_plist("/o", Path("/h"), 65536)
+    assert "Environment=OLLAMA_CONTEXT_LENGTH=65536" in lo.render_systemd_unit("/o", 65536)
+    assert lo.env_wanted(Path("/h"), SMALL, 131072)["LLM_ROUTER_LOCAL_MODEL"] == SMALL
+
+
+def test_profile_file_is_private_json(tmp_path):
+    lp.write_resolved(mac(48), lp.PROFILES[0])
+    p = lp.profile_path()
+    rec = json.loads(p.read_text())
+    assert set(rec) == {"model", "window", "status", "source", "fingerprint", "decided_by", "decided_at"}
+    assert oct(p.stat().st_mode & 0o777) == "0o600"

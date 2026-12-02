@@ -7,7 +7,8 @@ anything; ``pull_command`` is text for the user to run.
 Fit rule (documented, tunable only here): an entry fits when
 ``need_gb = max(min_ram_gb, download_size_gb) * HEADROOM + KV_ALLOWANCE_GB`` is at most the memory offered to the model:
 the machine's CAPACITY ``total_gb - max(4 GiB, 20% of total)`` (the probe's own reserve, applied to total, not to free
-memory, so a busy machine is not told its model is too big; on Apple unified memory vram == total, same rule), or
+memory, so a busy machine is not told its model is too big; on Apple unified memory the capacity is 0.75 x total, the
+same budget the setup-local gate uses), or
 ``vram_gb`` (total VRAM) when a discrete GPU is present with a known VRAM and the entry gives ``min_vram_gb``. No shipped
 entry has ``min_vram_gb`` yet: the cited pages (library pages and model cards) state no VRAM figure, so GPU boxes fall
 back to the RAM rule above rather than to an invented number. HEADROOM is 20%; KV_ALLOWANCE_GB is a flat allowance for
@@ -74,10 +75,17 @@ def need_gb(entry: Mapping[str, Any]) -> float:
 
 
 def capacity_gb(hardware: Mapping[str, Any]) -> float | None:
-    """Memory the machine can give a model: total minus max(4 GiB, 20% of total); None when total is unknown."""
+    """Memory the machine can give a model: 0.75 x RAM on Apple unified memory (``local_profile.gpu_budget_gib``,
+    the setup-local gate), else total minus max(4 GiB, 20% of total); None when total is unknown."""
     total = hardware.get("total_gb")
     if isinstance(total, bool) or not isinstance(total, (int, float)) or total <= 0:
         return None
+    if hardware.get("gpu") == "apple_unified":
+        # Apple unified memory: the same budget setup-local's gate uses (0.75 x RAM), so the two agree.
+        from llm_router import local_profile
+
+        budget = local_profile.gpu_budget_gib(hardware)
+        return round(budget, 2) if budget is not None else None
     return round(max(0.0, total - max(4.0, 0.20 * total)), 2)
 
 

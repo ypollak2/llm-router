@@ -184,7 +184,13 @@ def url_for_model(model: str | None = None) -> str:
 
 
 def get_local_model() -> str | None:
-    """``LLM_ROUTER_LOCAL_MODEL``: the single big local model allowed, or None when unset."""
+    """The single big local model allowed, or None. On a machine with a local profile
+    (``llm_router.local_profile.effective``) that is the profile's model; otherwise ``LLM_ROUTER_LOCAL_MODEL``."""
+    from llm_router import local_profile
+
+    eff = local_profile.effective()
+    if eff is not None:
+        return eff[0]
     return os.environ.get("LLM_ROUTER_LOCAL_MODEL", "").strip() or None
 
 

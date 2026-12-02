@@ -160,12 +160,27 @@ is routed; `off` disables that. Full modes and per-host overrides:
 
 ---
 
-### Local routing (48 GB+ Mac)
+### Local routing (sized to your Mac's RAM)
 
-Opt-in; plain `install` never does this. It downloads about 22 GB and keeps about 22 GB of memory loaded.
+Opt-in; plain `install` never does this (it prints one line: what this machine would get). `setup-local` picks the
+model for your RAM and asks first:
+
+| RAM (GiB) | Model @ window | Status | Peak (GiB) | Download (GiB) |
+|---|---|---|---|---|
+| 45.0 and up | `qwen3.6:35b-a3b-coding` @ 131072 (MLX) | measured | 29.32 | 21.98 |
+| 9.1 up to 45.0 | `qwen3.5:latest` @ 131072 (llama.cpp) | estimated | 5.94 | 6.15 |
+| below 9.1 | none: cloud only | n/a | n/a | n/a |
+
+Fit rule: the measured peak plus a safety margin must fit in three quarters of RAM (macOS arm64 only; exact rule in `docs/proxy.md`). Source of every number:
+`docs/measurements/local_profiles_20261202.md` (raw runs: `coord/ram-profile/measure/*.json`, 2026-12-02).
+Limits of that measurement, stated plainly: simulated on one 48 GB Mac (the smaller profile was not run on a smaller machine);
+the prompt did not fill the whole window and each candidate ran only twice (cold, then a warm repeat); no generation to the
+full window; quality on real agent turns was not measured for `qwen3.5:latest` (hence "estimated"), and a long turn
+takes minutes to read on the measuring Mac (details in the measurement file above). Other platforms keep
+the old single configuration; the automatic profile is Apple silicon only.
 
 ```bash
-llm-router setup-local          # refuses below 48 GB RAM; asks first (`--yes` to consent headless)
+llm-router setup-local          # picks the profile above; "cloud only" below 9.1 GiB; asks first (`--yes` to consent headless)
 llm-router install --proxy-default   # point Claude Code at the proxy with the local model
 llm-router doctor               # "Local routing" block: any failing row prints `local routing: NONE`
 ```

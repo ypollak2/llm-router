@@ -9,7 +9,7 @@ It is off by default. `llm-router proxy` itself installs nothing and changes non
 of your settings, hooks or `~/.claude.json`; it only affects a session you start
 with the variable set. Two separate, explicit commands make it permanent:
 `llm-router install --proxy-default` (every Claude Code session, with a fail-open
-shim) and `llm-router setup-local` (a dedicated local model on a 48 GB+ Mac, see
+shim) and `llm-router setup-local` (a dedicated local model sized to the Mac's RAM, see
 "Local routing setup" below).
 
 ## Enable it for one session
@@ -139,7 +139,7 @@ client tools are never routed.
 | `--hedge-s` | `LLM_ROUTER_PROXY_HEDGE_S` | `8` (first-token deadline; `off` disables) |
 | `--model` | `LLM_ROUTER_PROXY_MODEL` | from policy. A pin changes *which* tool-capable model serves, never *whether* a step is routed. |
 | `--trim` | `LLM_ROUTER_PROXY_TRIM` | `fast`. Comma list of named trims or `module:function`. |
-| `--num-ctx` | `LLM_ROUTER_PROXY_NUM_CTX` | per model, from `llm_router.local_models.NUM_CTX` (`llmr-edit` 16384, `llmr-classifier` 4096; 32768 for every other model, including qwen3.5/3.8, so the server OLLAMA_CONTEXT_LENGTH is not overridden). Applies to the pinned `--model`, or to each model the policy picks when none is pinned. A value you set applies to every model. |
+| `--num-ctx` | `LLM_ROUTER_PROXY_NUM_CTX` | per model, from `llm_router.local_models.NUM_CTX` (`llmr-edit` 16384, `llmr-classifier` 4096; 32768 for every other model, including qwen3.5/3.8, so the server OLLAMA_CONTEXT_LENGTH is not overridden). Applies to the pinned `--model`, or to each model the policy picks when none is pinned. A value you set applies to every model. On a Mac with a local profile the shared local model takes the profile window (131072) here too. |
 | `--keep-alive` | (none) | `-1`: the model stays loaded until Ollama restarts |
 | `--no-warm-up` | (none) | a warm-up call runs in the background at start |
 | `--ollama-url` | (none) | the router's configured Ollama (e.g. a dedicated server, below) |
@@ -1239,30 +1239,59 @@ Evidence for the ten-word line (own replication with the loaders of `scripts/rel
 First-token deadline (rv40): old local-agent mode has the hedge off on purpose (`cmd_proxy` sets `--hedge-s off`; a first call pays 14-25 s of prompt evaluation). Combined mode defaults to `local_mode.COMBINED_FIRST_TOKEN_S` (30 s): a local step with no first token by then falls back to the tier path (ledger reason `hedge_timeout`, D-442 pin to Claude unchanged) instead of holding the live path for the whole step budget (69.5 s seen). `--hedge-s` overrides it, `--hedge-s off` removes it.
 
 
-## Local routing setup (`llm-router setup-local`, 48 GB+ Mac)
+## Local routing setup (`llm-router setup-local`, profile by RAM)
 
-Opt-in and separate from `install` (which never runs it). It refuses below 48 GB of RAM and when
-another Ollama's resident models plus this one would pass 75% of RAM (the same rule as
+Opt-in and separate from `install` (which prints one line, `this machine: N GiB -> <model> @ <window>
+(<status>)` or `cloud only`, and installs nothing). The model and window come from
+`local_profile.resolve` (macOS arm64 only; GiB everywhere; budget 0.75 x RAM, measured peak x 1.15 must fit):
+
+| RAM (GiB) | Model @ window | Status | Peak (GiB) | Download (GiB) |
+|---|---|---|---|---|
+| 45.0 and up | `qwen3.6:35b-a3b-coding` @ 131072 (MLX) | measured | 29.32 | 21.98 |
+| 9.1 up to 45.0 | `qwen3.5:latest` @ 131072 (llama.cpp) | estimated | 5.94 | 6.15 |
+| below 9.1 | none: cloud only | n/a | n/a | n/a |
+
+Fit rule: measured peak x 1.15 must be at most 0.75 x RAM (macOS arm64 only). Source of every number:
+`docs/measurements/local_profiles_20261202.md` (raw runs: `coord/ram-profile/measure/*.json`, 2026-12-02).
+Limits of that measurement, stated plainly: simulated on one 48 GB Mac (the smaller profile was not run on a smaller machine);
+the prompt was filled to about 69% of the window; 2 requests per candidate (cold, then a warm repeat of 256 generated tokens);
+no generation to the full window; quality on real agent turns was not measured for `qwen3.5:latest` (hence "estimated"), and a
+90k-token turn takes about 3 minutes to read on the measuring Mac (prefill about 540 tok/s). Other platforms keep
+the old single configuration; the automatic profile is Apple silicon only.
+
+Below 9.1 GiB it refuses with `cloud only on this machine: N GiB RAM (needs 9.1 GiB for qwen3.5:latest @ 131072)`.
+It also refuses when another Ollama's resident models plus this one would pass 75% of RAM (the same rule as
 `scripts/release/quality_gate.py`, PR #992; on 2026-11-27, 22.4 GB on :11435 beside an 18.6 GB model on
-:11434 was 40.9 of 51.5 GB and caused Metal out-of-memory n=3 times).
+:11434 was 40.9 of 51.5 GB and caused Metal out-of-memory n=3 times). The choice is stored in
+`~/.llm-router/local_profile.json` (`model`, `window`, `status`, `source`, `fingerprint`, `decided_by`:
+`resolver`, `adopted` or `user`). `local_profile.effective()` is the one accessor every caller reads
+(`local_models.num_ctx`, the shared-runner options, the proxy window, the backends, `proxy_args`, uninstall), so
+all callers use the same window for the same runner. Rules: the same machine keeps its profile (a table change never
+replaces it); an install with no profile file adopts today's `LLM_ROUTER_LOCAL_MODEL` + `LLM_ROUTER_WINDOW_STEP`
+(`decided_by=adopted`); a different fingerprint (copied home, RAM change) is re-resolved with one stderr notice; an
+unreadable hardware probe keeps what is there. `LLM_ROUTER_LOCAL_MODEL` / `LLM_ROUTER_WINDOW_STEP` that disagree with
+the profile are ignored with one notice unless `LLM_ROUTER_LOCAL_PROFILE=user` makes them the user's choice.
+Start-up preflight also refuses when the resident context length is not the profile's window
+(`resident window W != profile window P; run llm-router setup-local --yes`). `llm-router doctor` shows
+`profile for this machine: <model> @ <window> (<status>)` (or `cloud only`, or `automatic profile: Apple silicon only`) and a red row when the profile file was made for another machine or the env
+disagrees with it.
 
 What it does, in order: RAM gate, `ollama` on PATH, peer-memory check, a port check (if something
 already answers on :11435 and the pid of `com.llm_router.local-ollama` is not the only listener on it, per
-`lsof`, it refuses with exit 1: the other server must be quit, `ollama stop` only unloads a model), consent (shows the roughly
-22 GB download; without a terminal it needs `--yes`), then a supervised `com.llm_router.local-ollama`
+`lsof`, it refuses with exit 1: the other server must be quit, `ollama stop` only unloads a model), consent (shows the download size, 21.98 GiB or 6.15 GiB, and "estimated" for the smaller profile; without a terminal it needs `--yes`), then a supervised `com.llm_router.local-ollama`
 service (`ollama serve` on 127.0.0.1:11435, `OLLAMA_KEEP_ALIVE=-1`, `OLLAMA_MAX_LOADED_MODELS=1`, `OLLAMA_NUM_PARALLEL=1`, `OLLAMA_CONTEXT_LENGTH=131072`),
-the pull of `qwen3.6:35b-a3b-coding`, a preload at the window the proxy asks for (131072, keep-alive
--1), and these `.env` keys, each written only when unset: `LLM_ROUTER_LOCAL_MODEL_URL`,
-`LLM_ROUTER_LOCAL_MODEL`, `LLM_ROUTER_WINDOW_STEP=131072`, `LLM_ROUTER_RUNNER_LAUNCHD_LABEL`
+the pull of the profile's model, a preload at the profile's window (131072 for both profiles, keep-alive
+-1), the profile file, and these `.env` keys, each written only when unset: `LLM_ROUTER_LOCAL_MODEL_URL`,
+`LLM_ROUTER_LOCAL_MODEL`, `LLM_ROUTER_WINDOW_STEP`, `LLM_ROUTER_RUNNER_LAUNCHD_LABEL`
 (`com.llm_router.local-ollama`) and `LLM_ROUTER_RUNNER_LOG` (the service's `local-ollama.err.log`). After
 starting the service, and again after the pull and preload, it fails unless the job's pid is the only
 listener on :11435. The two runner keys let the
 proxy's wedge repair find the server pid from `launchctl print gui/<uid>/<label>` when
 `LLM_ROUTER_RUNNER_PIDFILE` is unset (the other safety checks are unchanged). The window is not in the model table (32768);
-it comes from `LLM_ROUTER_WINDOW_STEP`, so the key is part of the setup.
+it comes from the profile (`LLM_ROUTER_WINDOW_STEP` on other platforms), so both are part of the setup.
 
 Then `llm-router install --proxy-default`: because setup-local left a sentinel, the main proxy job gets
-`--serve local-agent --local-with-tiers --model ollama/qwen3.6:35b-a3b-coding --ollama-url
+`--serve local-agent --local-with-tiers --model ollama/<profile model> --ollama-url
 http://127.0.0.1:11435 --trim none --keep-alive -1` after its usual `--steps/--tiers`. An already
 loaded plist is rewritten but not reloaded: unload then load it (never bootout).
 `llm-router doctor` has a "Local routing" block (its "settings.json ANTHROPIC_BASE_URL is loopback, or the proxy saw traffic in 24 h" row passes on
@@ -1276,7 +1305,10 @@ server, and the one-shot `com.llm_router.local-ollama-preload` login job runs `l
 Ollama's resident models would overrun GPU memory, loads the model pinned at the proxy's window, and,
 when proxy-default is installed, or when the loaded proxy job (`launchctl print`, not the plist file; the
 later of repeated options wins) runs `--serve local-agent` with an `--ollama-url` on :11435 (otherwise the
-log line says why it was not restarted), restarts `com.llm_router.proxy` (the proxy decides local serving
-once at start, so one that started before the model was resident stays tier-only until restarted). One
+log line says why it was not restarted), restarts `com.llm_router.proxy`. Since 16.2.0 a combined-mode proxy
+that started before the model was resident no longer stays tier-only: while its start-up preflight refused, one
+background task re-runs it every 30 s (off the request path, one probe at a time) and, on a pass, enables local
+serving and logs `llm-router proxy: local-agent ENABLED after N s (preflight passed)`. The restart is kept as the
+fast path. One
 line per run goes to `~/.llm-router/logs/local-ollama-preload.log`. Setup writes the preload job's file
 but does not start it; uninstall removes both jobs.
