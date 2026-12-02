@@ -217,7 +217,15 @@ def resolve_main_model(model: str | None, site: str = "", *, quiet: bool = False
     Unset: ``model`` unchanged. ``quiet`` suppresses the override log (pure lookups).
     """
     allowed = get_local_model()
-    if not allowed or _is_small_model(model):
+    if not allowed:
+        from llm_router import local_profile
+
+        if (local_profile.effective() is local_profile.CLOUD_ONLY
+                and (not model or model.startswith(("ollama/", "ollama_chat/")))):
+            # Authoritative cloud only: a local model is not kept, not defaulted, not invented.
+            raise CloudOnly("cloud only on this machine: no local model is allowed here")
+        return model
+    if _is_small_model(model):
         return model
     if model:
         had_prefix = next((p for p in ("ollama_chat/", "ollama/") if model.startswith(p)), "")
@@ -243,6 +251,16 @@ class LocalModelConflict(RuntimeError):
             f"(limit for any model other than {allowed}: {limit_gb:g} GB). Not sending the request. "
             f"With eviction on (the default when LLM_ROUTER_LOCAL_MODEL is set; LLM_ROUTER_MEM_ON_PRESSURE) the "
             f"router unloads it itself and re-checks; otherwise stop it with `ollama stop {resident}`.")
+
+
+class CloudOnly(LocalModelConflict):
+    """The machine profile says there is no local model here (typed, fail closed; callers fall through to the cloud)."""
+
+    kind = "cloud_only"
+
+    def __init__(self, message: str):
+        self.resident, self.size_gb, self.url, self.allowed, self.limit_gb = "", 0.0, "", "", 0.0
+        RuntimeError.__init__(self, message)
 
 
 class MemoryBudgetExceeded(LocalModelConflict):

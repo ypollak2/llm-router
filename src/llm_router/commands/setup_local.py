@@ -274,6 +274,8 @@ def run_preload(*, system: str, home: Path, probe_fn, fetch, post, runner, sleep
     if not lo.wait_ready(fetch, sleep, retries=retries, interval_s=interval_s):
         return done(1, f"{lo.URL} did not answer within {retries * interval_s:.0f}s; model not loaded")
     model, window = lo.active_model(), lo.active_window()
+    if not model or not window:
+        return done(1, "cloud only on this machine: no local model to load (`llm-router doctor`)")
     conflict = lo.peer_conflict([u for u in peer_urls if u.rstrip("/") != lo.URL], fetch,
                                 (probe_fn() or {}).get("total_gb"), own_resident=lo.is_resident(fetch, model=model),
                                 model=model)

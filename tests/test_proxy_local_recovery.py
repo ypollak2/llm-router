@@ -252,3 +252,23 @@ def test_should_shutdown_cancels_and_awaits_the_recovery_task(tmp_path, eligible
         return [t for t in asyncio.all_tasks() if "local_recovery_loop" in repr(t) and not t.done()]
 
     assert _run(go()) == []
+
+
+def test_should_shutdown_with_a_probe_still_running_is_prompt(tmp_path, eligible):
+    import time
+
+    server = FakeServer()
+    server.gate = threading.Event()                  # the probe is blocked in its worker thread at shutdown
+    a = App(tmp_path, server, interval=0.02)
+    took = {}
+
+    async def go():
+        async with a.app.router.lifespan_context(a.app):
+            await asyncio.sleep(0.15)
+            assert server.probes == 1
+            t = time.monotonic()
+        took["exit"] = time.monotonic() - t           # leaving the lifespan must not wait for the probe
+        server.gate.set()                             # let the worker thread end so the loop can close
+
+    _run(go())
+    assert took["exit"] < 1.0

@@ -244,7 +244,7 @@ def test_doctor_rows_show_the_profile_and_a_red_row_on_mismatch(tmp_path):
     assert not any("match" in r[0] for r in rows)
     assert lo.routing_rows(total_gb=16.0, hw=mac(16), **kw)[0][0] == f"profile for this machine: {SMALL} @ 131072 (estimated)"
     cloud = lo.routing_rows(total_gb=8.0, hw=mac(8), **kw)[0]
-    assert cloud[0] == "profile for this machine: cloud only" and cloud[1] is False
+    assert cloud[0] == "profile for this machine: cloud only on this machine" and cloud[1] is False
     assert lo.routing_rows(total_gb=64.0, hw={"gpu": "nvidia", "os": "Linux"}, **kw)[0][0] == \
         "automatic profile: Apple silicon only"
     # a profile made on a 48 GiB machine, now on a 32 GiB one: red row
@@ -393,7 +393,7 @@ def test_must4_cloud_only_is_authoritative_for_every_consumer(monkeypatch):
 
     refusal = ps._local_agent_preflight(ps.ProxyConfig(model=f"ollama/{BIG}", ollama_url="http://127.0.0.1:1"))
     assert refusal and "cloud only" in refusal[0]
-    assert lo.active_model() == lo.MODEL or lo.active_model()          # no crash on the falsy sentinel
+    assert lo.active_model() == "" and lo.active_window() == 0
 
 
 def test_should_doctor_shows_the_retained_profile_not_the_policy(monkeypatch):
@@ -402,3 +402,121 @@ def test_should_doctor_shows_the_retained_profile_not_the_policy(monkeypatch):
               ledger_rows=[], now=1.0)
     rows = lo.routing_rows(total_gb=48.0, hw=mac(48), **kw)
     assert rows[0][0] == f"profile for this machine: {SMALL} @ 131072 (estimated)"
+
+
+# ── re-review fixes (2f6bd74f): cloud-only everywhere, pins, bounded lock, RAM conversion ─────────────────
+
+@pytest.fixture()
+def cloud_mac(monkeypatch):
+    monkeypatch.setattr(lp, "probe_hw", lambda: mac(8))
+    lp.write_resolved(mac(48), lp.PROFILES[0])                  # a profile copied from a 48 GiB machine
+    lo.write_sentinel(system="Darwin", ollama_bin="/x", env_written={}, model=BIG, window=131072)
+    monkeypatch.setenv("LLM_ROUTER_LOCAL_MODEL", BIG)
+    monkeypatch.setenv("LLM_ROUTER_WINDOW_STEP", "131072")
+
+
+def test_a_active_model_window_and_preload_refuse_on_cloud_only(cloud_mac):
+    assert lo.active_model() == "" and lo.active_window() == 0       # no sentinel / default pair substituted
+    posts = []
+    assert lo.preload(lambda u, b: posts.append(b) or {"done": True}) is False and posts == []
+    assert lo.is_resident(lambda u: {"models": [{"model": BIG}]}) is False
+    assert lo.proxy_args(__import__("pathlib").Path("/h")) == []
+
+
+def test_a_setup_local_preload_refuses_on_cloud_only(cloud_mac, tmp_path):
+    from llm_router.commands import setup_local as sl
+
+    posts = []
+    rc = sl.run_preload(system="Darwin", home=tmp_path, probe_fn=lambda: {"total_gb": 8.0}, fetch=lambda u: {"v": 1},
+                        post=lambda u, b: posts.append(b), runner=lambda *a, **k: None, sleep=lambda s: None,
+                        peer_urls=[], retries=1)
+    assert rc == 1 and posts == []
+
+
+def test_a_discovery_returns_no_model_on_cloud_only(cloud_mac, monkeypatch):
+    from llm_router import model_discovery as md
+
+    monkeypatch.setenv("LLM_ROUTER_OLLAMA_MODEL", "cached:latest")
+    assert md.available_ollama_models(allow_probe=False) == []
+    assert md.available_ollama_models_nowait(refresh=False) == []
+    assert md.user_local_model_setting() == ""
+    assert md.local_model(["cached:latest"]) is None
+
+
+def test_a_resolve_main_model_does_not_keep_the_callers_local_model(cloud_mac):
+    with pytest.raises(adapter.CloudOnly, match="cloud only"):
+        adapter.resolve_main_model(f"ollama/{BIG}", "t")
+    with pytest.raises(adapter.LocalModelConflict):
+        adapter.resolve_main_model(None, "t")
+    assert adapter.resolve_main_model("gemini/flash", "t") == "gemini/flash"      # a cloud model is untouched
+
+
+def test_a_doctor_says_cloud_only_not_the_stale_record(cloud_mac):
+    kw = dict(fetch=lambda u: {"v": 1, "models": []}, port_up=lambda p: True, settings_base_url=None, environ={},
+              ledger_rows=[], now=1.0)
+    row = lo.routing_rows(total_gb=8.0, hw=mac(8), **kw)[0]
+    assert row[0] == "profile for this machine: cloud only on this machine" and row[1] is False
+    assert BIG not in row[0]
+
+
+def test_b_an_explicit_pin_that_is_in_the_table_is_kept(monkeypatch):
+    monkeypatch.setattr(lp, "probe_hw", lambda: mac(48))
+    lp.write_resolved(mac(48), lp.PROFILES[0])                  # retained: qwen3.6
+    monkeypatch.delenv("LLM_ROUTER_LOCAL_MODEL", raising=False)
+    from llm_router.proxy import server as ps
+
+    assert ps.ProxyConfig(model=f"ollama/{SMALL}").model == f"ollama/{SMALL}"
+    assert lp.reconcile_model(SMALL) == SMALL
+
+
+def test_b_the_managed_copy_is_still_reconciled(small_mac):
+    assert lp.reconcile_model(BIG) == SMALL                      # the env value (managed) from another machine
+
+
+def test_b_the_sentinels_model_counts_as_managed(monkeypatch):
+    monkeypatch.setattr(lp, "probe_hw", lambda: mac(32))
+    lp.write_resolved(mac(32), lp.PROFILES[1])
+    monkeypatch.delenv("LLM_ROUTER_LOCAL_MODEL", raising=False)
+    lo.write_sentinel(system="Darwin", ollama_bin="/x", env_written={}, model=BIG, window=131072)   # copied plist
+    assert lp.reconcile_model(BIG) == SMALL and lp.reconcile_model("other:7b") == "other:7b"
+
+
+def test_should_a_busy_lock_is_bounded_and_nothing_is_written(monkeypatch):
+    import fcntl
+
+    from llm_router import failopen
+
+    rec = []
+    monkeypatch.setattr(failopen, "record", lambda code, exc, **k: rec.append(code))
+    monkeypatch.setattr(lp._Lock, "TIMEOUT_S", 0.2)
+    monkeypatch.setattr(lp, "_MEM", None)
+    lp.profile_path().parent.mkdir(parents=True, exist_ok=True)
+    holder = open(lp.profile_path().with_name("local_profile.json.lock"), "a")
+    fcntl.flock(holder, fcntl.LOCK_EX)
+    try:
+        import time
+
+        t = time.monotonic()
+        got = lp.effective(hw=mac(48), environ=owner_env())
+        assert time.monotonic() - t < 2.0
+        assert got[:2] == (BIG, 131072) and "LOCAL-PROFILE-LOCK" in rec
+        assert lp.read_profile() is None                          # nothing written over the holder
+    finally:
+        holder.close()
+        monkeypatch.setattr(lp, "_MEM", None)
+
+
+def test_should_ram_conversion_is_gib():
+    assert lp.gib_from_bytes(51539607552) == 48.0
+    assert lp.fingerprint({"total_gb": lp.gib_from_bytes(51539607552)})["ram_gib"] == 48
+
+
+def test_should_the_native_probe_matches_sysctl_on_a_mac():
+    import os
+    import platform
+    import subprocess
+
+    if platform.system() != "Darwin":
+        pytest.skip("macOS only")
+    want = int(subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True, text=True, check=True).stdout)
+    assert os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") == want

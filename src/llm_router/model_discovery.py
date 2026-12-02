@@ -266,6 +266,12 @@ def _from_env_verified(*, allow_probe: bool) -> list[str]:
     return installed_only(_from_env(), allow_probe=allow_probe)
 
 
+def _cloud_only() -> bool:
+    from llm_router import local_profile
+
+    return local_profile.effective() is local_profile.CLOUD_ONLY
+
+
 def _one_local_model() -> str:
     """The single allowed local model: the machine profile's (wins over a stale env, unless the user chose),
     else ``LLM_ROUTER_LOCAL_MODEL``. Empty for cloud only (the profile is authoritative, no env fallback)."""
@@ -280,6 +286,8 @@ def available_ollama_models(*, allow_probe: bool = True) -> list[str]:
     env override (only names Ollama reports installed) → fresh cache → live probe (refreshing
     the cache) → stale cache → empty.
     """
+    if _cloud_only():            # authoritative: no local model, no env / cache / live discovery
+        return []
     one = _one_local_model()
     if one:                      # the single allowed local model: nothing else is a candidate
         return [one]
@@ -356,6 +364,8 @@ def available_ollama_models_nowait(*, refresh: bool = True) -> list[str]:
     -> []. When the cache is stale or missing and ``refresh`` is true, a throttled detached
     child refreshes it for the next caller.
     """
+    if _cloud_only():
+        return []
     one = _one_local_model()
     if one:
         return [one]
@@ -756,6 +766,9 @@ def local_model(installed: "list[str] | tuple[str, ...] | None" = None, *,
     """
     global last_skip_reason
     last_skip_reason = None
+    if _cloud_only():            # authoritative: no local model on this machine
+        last_skip_reason = "cloud only on this machine"
+        return None
     read_here = installed is None
     if installed is None:
         try:

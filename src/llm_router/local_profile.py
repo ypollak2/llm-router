@@ -76,6 +76,11 @@ def _sysctl(name: str) -> str | None:
         return None
 
 
+def gib_from_bytes(n: int) -> float:
+    """Bytes to GiB, two decimals (51539607552 -> 48.0, equal to ``sysctl hw.memsize`` on that Mac)."""
+    return round(n / _GIB, 2)
+
+
 def _chip() -> str | None:
     return _sysctl("machdep.cpu.brand_string")
 
@@ -94,7 +99,7 @@ def probe_hw() -> dict[str, Any]:
         if hw["os"] != "Darwin":
             hw["errors"].append("not macOS")
             return hw
-        hw["total_gb"] = round(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / _GIB, 2)
+        hw["total_gb"] = gib_from_bytes(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES"))
         # An x86_64 Python on Apple silicon (Rosetta) says x86_64: only then ask the kernel.
         arm = hw["arch"] == "arm64" or (hw["arch"] == "x86_64" and _sysctl("hw.optional.arm64") == "1")
         hw["gpu"] = "apple_unified" if arm else "none"
@@ -192,17 +197,30 @@ class _Lock:
     """Interprocess lock: ``flock`` on a sibling ``local_profile.json.lock``. Best effort: where it cannot be taken
     (no fcntl, unwritable dir) the block still runs, and the atomic replace keeps readers safe."""
 
+    #: Seconds to wait for another process's lock before deciding in memory only (never an unbounded wait).
+    TIMEOUT_S = 2.0
+
     def __enter__(self):
         self.fh = None
+        self.held = True       # False only when the lock exists but could not be taken in time: then no write
         try:
             import fcntl
 
             lp = profile_path().with_name(PROFILE_FILE + ".lock")
             self.fh = state_files.open_private(lp, "a")
-            fcntl.flock(self.fh, fcntl.LOCK_EX)
+            deadline = time.monotonic() + self.TIMEOUT_S
+            while True:
+                try:
+                    fcntl.flock(self.fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        self.held = False
+                        failopen.record("LOCAL-PROFILE-LOCK", TimeoutError("profile lock busy"), detail="timeout")
+                        break
+                    time.sleep(0.02)
         except Exception as exc:  # noqa: BLE001 - never raise into a caller
             failopen.record("LOCAL-PROFILE-LOCK", exc)
-            self.fh = None
         return self
 
     def __exit__(self, *exc):
@@ -249,8 +267,12 @@ def write_profile(model: str, window: int, status: str, source: str, fp: dict[st
                   decided_by: str) -> dict[str, Any]:
     rec = {"model": model, "window": window, "status": status, "source": source, "fingerprint": fp,
            "decided_by": decided_by, "decided_at": time.time()}
-    with _Lock():
-        _persist(rec)
+    global _MEM
+    with _Lock() as lk:
+        if lk.held:
+            _persist(rec)
+        else:
+            _MEM = rec          # lock busy: decide in memory, do not write over the holder's record
     return rec
 
 
@@ -263,13 +285,17 @@ def _publish(rec_args: tuple, still_needed) -> dict[str, Any]:
     take its record; otherwise write ours. read, decide and write are serialized."""
     model, window, status, source, fp, decided_by = rec_args
     fp = _with_chip(fp)
-    with _Lock():
+    global _MEM
+    with _Lock() as lk:
         cur = _stored()
         if cur is not None and not still_needed(cur):
             return cur
         rec = {"model": model, "window": window, "status": status, "source": source, "fingerprint": fp,
                "decided_by": decided_by, "decided_at": time.time()}
-        _persist(rec)
+        if lk.held:
+            _persist(rec)
+        else:
+            _MEM = rec
         return rec
 
 
@@ -396,13 +422,27 @@ def local_model_name(environ=None) -> str | None:
 
 
 def reconcile_model(model: str) -> str:
-    """``model`` (bare tag) replaced by the profile's when it is a stale copy: the env's local model or any
-    table model that is not the profile's. Other names (a pinned unrelated model) pass unchanged."""
+    """``model`` (bare tag) replaced by the profile's only when it came from the MANAGED copy: the value of
+    ``LLM_ROUTER_LOCAL_MODEL`` or the model ``setup-local`` recorded in its sentinel (what ``proxy_args()`` writes
+    into the plist). A model the user typed (any other name, even one in the table) is kept; when the source
+    cannot be told, the model is kept and preflight / the memory guard decide."""
     e = effective()
-    if e is None or e is CLOUD_ONLY or model == e[0]:
+    if not e or model == e[0] or e[2].get("decided_by") == "user":
         return model
-    stale = {p["model"] for p in PROFILES} | {(os.environ.get("LLM_ROUTER_LOCAL_MODEL") or "").strip()}
-    return e[0] if model in stale else model
+    managed = {(os.environ.get("LLM_ROUTER_LOCAL_MODEL") or "").strip()}
+    try:
+        managed.add(str((json.loads(paths.state_path("local_ollama.json").read_text()) or {}).get("model") or ""))
+    except (OSError, ValueError, AttributeError):
+        pass
+    managed.discard("")
+    return e[0] if model in managed else model
+
+def is_cloud_only(hw: dict[str, Any] | None = None) -> bool:
+    """Read-only: this machine fits no profile and the user has not chosen one (what doctor shows)."""
+    hw = probe_hw() if hw is None else hw
+    stored = _stored()
+    return (gpu_budget_gib(hw) is not None and resolve(hw) is None
+            and not (stored and stored.get("decided_by") == "user"))
 
 
 def effective_model(**kw) -> str | None:
