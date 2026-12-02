@@ -398,7 +398,8 @@ def effective(hw: dict[str, Any] | None = None, environ=None):
                           lambda c: not _same_machine(c.get("fingerprint"), fp))
         _notice(f"re:{old}->{new['model']}", f"local profile re-resolved for this machine ({fp['ram_gib']} GiB): "
                 f"{old} -> {new['model']} @ {new['window']} ({new['status']}); run `llm-router setup-local --yes` "
-                "if the local Ollama service still runs the old window")
+                "if the local Ollama service still runs the old window; to keep your own model and window set "
+                f"{ENV_PROFILE}=user")
 
     if stored.get("decided_by") == "user" and env_ok:
         return env_model, env_window, stored

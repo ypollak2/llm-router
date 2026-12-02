@@ -353,7 +353,7 @@ def _generate(model: str, prompt: str) -> str:
 
     from llm_router import local_models, local_privacy
     from llm_router.toolkit.adapters import ollama as _oa
-    model = _oa.resolve_main_model(model, "context_summary")
+    model = _oa.resolve_main_model(model, "context_summary")   # CloudOnly is a LocalModelConflict too
     _oa.check_resident(model)       # raises LocalModelConflict: summarise() falls back to the extractive summary
 
     shared = _oa.shared_runner_opts(model)   # one-model policy: proxy window, never expire (CLSCTX-1)

@@ -208,6 +208,9 @@ def test_setup_local_non_apple_keeps_todays_48_gate(tmp_path):
     # Linux: no automatic profile; the largest profile at its minimum RAM (45 GiB), as before 16.2.0.
     assert Box(total_gb=32.0).run(tmp_path / "h1", system="Linux")["ok"] is False
     assert Box(total_gb=48.0).run(tmp_path / "h2", system="Linux")["ok"] is True
+    r = Box(total_gb=46.0).run(tmp_path / "h3", system="Linux")        # was refused before 16.2.0 and still is
+    assert r["ok"] is False and "48 GiB" in r["error"]
+    assert Box(total_gb=46.0).run(tmp_path / "h4", system="Darwin")["ok"] is True   # the Mac path resolves from 45.0
 
 
 def test_ram_gate_unknown_ram_is_a_refusal(tmp_path):
@@ -222,8 +225,8 @@ def test_ram_gate_passes_at_48_and_above(tmp_path, gb):
     assert Box(total_gb=gb).run(tmp_path / "home")["ok"] is True
 
 
-def test_ram_gate_non_apple_floor_is_the_largest_profile():
-    assert lo.MIN_RAM_GB == 45 and lo.ram_gate(48.0) is None and lo.ram_gate(44.0) is not None
+def test_ram_gate_non_apple_floor_stays_48():
+    assert lo.MIN_RAM_GB == 48 and lo.ram_gate(48.0) is None and lo.ram_gate(46.0) is not None
 
 
 # ── peer GPU memory ─────────────────────────────────────────────────────────

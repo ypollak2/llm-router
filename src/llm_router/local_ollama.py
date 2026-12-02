@@ -38,7 +38,9 @@ URL = f"http://127.0.0.1:{PORT}"
 # today's single configuration: the largest profile, needing its minimum RAM.
 MODEL = local_profile.PROFILES[0]["model"]
 WINDOW = local_profile.PROFILES[0]["window"]
-MIN_RAM_GB = round(local_profile.min_ram_gib(local_profile.PROFILES[0]))
+#: Non-Apple platforms keep the single configuration they had before 16.2.0, with its 48 GiB gate (owner decision
+#: 2026-11-28); the 45.0 GiB derived from the measured peak applies only to the macOS arm64 profile path.
+MIN_RAM_GB = 48
 GPU_MEMORY_FRACTION = local_profile.GPU_MEMORY_FRACTION
 LABEL = pd.LOCAL_OLLAMA_LABEL
 SYSTEMD_UNIT = "llm_router-local-ollama"
@@ -134,7 +136,7 @@ def choose(hw: dict | None) -> tuple[dict | None, str | None]:
                           f"{local_profile.min_ram_gib(last):.1f} GiB for {last['model']} @ {last['window']}). "
                           "Nothing was changed. Claude routing keeps working: `llm-router install --proxy-default`")
         return p, None
-    need = local_profile.min_ram_gib(first)
+    need = float(MIN_RAM_GB)
     if total < need:
         return None, (f"this machine has {total:.0f} GiB of RAM; local routing needs {need:.0f} GiB or more "
                       f"({first['model']} holds {first['peak_gib']} GiB at a {first['window']}-token window). "

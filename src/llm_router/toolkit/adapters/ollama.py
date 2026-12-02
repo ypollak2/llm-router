@@ -221,7 +221,8 @@ def resolve_main_model(model: str | None, site: str = "", *, quiet: bool = False
         from llm_router import local_profile
 
         if (local_profile.effective() is local_profile.CLOUD_ONLY
-                and (not model or model.startswith(("ollama/", "ollama_chat/")))):
+                and (not model or model.startswith(("ollama/", "ollama_chat/")) or "/" not in model)):
+            # a bare tag ("qwen3.5:latest") is a local model too; only "provider/model" names are cloud
             # Authoritative cloud only: a local model is not kept, not defaulted, not invented.
             raise CloudOnly("cloud only on this machine: no local model is allowed here")
         return model
@@ -724,6 +725,10 @@ def ensure_fits(model: str | None, base_url: str | None = None, purpose: str = "
     of LLM_ROUTER_LOCAL_MODEL stays).
     """
     allowed = get_local_model()
+    from llm_router import local_profile
+
+    if local_profile.effective() is local_profile.CLOUD_ONLY:   # before and regardless of the memory guard switch
+        raise CloudOnly("cloud only on this machine: no local model may be loaded")
     model = model or allowed
     on = mem_guard_enabled()
     if not model or (not on and not allowed):     # off keeps only the one-model rule (#864) of LLM_ROUTER_LOCAL_MODEL
@@ -943,7 +948,7 @@ class OllamaAdapter:
 __all__ = [
     "AdapterError", "AdapterReply", "OllamaAdapter", "agent_temperature",
     "constrained_decoding_enabled", "default_num_ctx", "estimate_payload_tokens", "get_local_model_url", "get_ollama_url", "url_for_model", "get_local_model",
-    "resolve_main_model", "check_resident", "main_url", "record_refusal", "last_refusal", "LocalModelConflict",
+    "resolve_main_model", "check_resident", "main_url", "record_refusal", "last_refusal", "LocalModelConflict", "CloudOnly",
     "num_ctx", "parse_constrained_call", "repair_toolcalls", "repair_xml_toolcalls",
     "tool_call_schema", "validated_ollama_url",
 ]

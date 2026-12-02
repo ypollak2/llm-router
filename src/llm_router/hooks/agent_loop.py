@@ -556,8 +556,8 @@ def run_agent_loop(
 
     messages.append({"role": "user", "content": prompt})
 
-    model = _resolve_main_model(model, "hooks.agent_loop")  # LLM_ROUTER_LOCAL_MODEL: the one allowed model
     try:
+        model = _resolve_main_model(model, "hooks.agent_loop")  # LLM_ROUTER_LOCAL_MODEL: the one allowed model
         _ollama.check_resident(model)
     except _ollama.LocalModelConflict as _exc:
         _trace.emit("loop.end", reason="local_model_conflict", error=str(_exc), tools_used=0)

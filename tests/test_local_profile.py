@@ -105,6 +105,7 @@ def test_copied_env_on_a_smaller_machine_is_re_resolved_with_one_notice(capsys):
     err = capsys.readouterr().err.strip().splitlines()
     notices = [ln for ln in err if "re-resolved" in ln]
     assert len(notices) == 1 and BIG in notices[0] and SMALL in notices[0] and "131072" in notices[0]
+    assert "LLM_ROUTER_LOCAL_PROFILE=user" in notices[0]            # the escape hatch is named
     assert lp.read_profile()["model"] == SMALL and lp.read_profile()["fingerprint"]["ram_gib"] == 32
 
 
@@ -279,7 +280,7 @@ def test_units_are_gib():
 
 
 def test_constants_are_derived_from_the_largest_profile():
-    assert lo.MODEL == BIG and lo.WINDOW == 131072 and lo.MIN_RAM_GB == 45
+    assert lo.MODEL == BIG and lo.WINDOW == 131072 and lo.MIN_RAM_GB == 48
     assert lo.ENV_KEYS["LLM_ROUTER_LOCAL_MODEL"] == BIG and lo.ENV_KEYS["LLM_ROUTER_WINDOW_STEP"] == "131072"
 
 
@@ -520,3 +521,45 @@ def test_should_the_native_probe_matches_sysctl_on_a_mac():
         pytest.skip("macOS only")
     want = int(subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True, text=True, check=True).stdout)
     assert os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") == want
+
+
+# ── third review: bare tags, ensure_fits, hook callers ────────────────────────
+
+def test_c_bare_local_tags_are_refused_on_cloud_only(cloud_mac):
+    for name in ("qwen3.5:latest", BIG, "llmr-edit"):
+        with pytest.raises(adapter.CloudOnly):
+            adapter.resolve_main_model(name, "t")
+    assert adapter.resolve_main_model("openai/gpt-4o", "t") == "openai/gpt-4o"
+
+
+def test_c_ensure_fits_refuses_on_cloud_only_even_with_the_guard_off(cloud_mac, monkeypatch):
+    monkeypatch.setenv("LLM_ROUTER_MEM_GUARD", "off")
+    with pytest.raises(adapter.CloudOnly):
+        adapter.ensure_fits(SMALL, "http://127.0.0.1:11435", "t")
+    with pytest.raises(adapter.LocalModelConflict):
+        adapter.check_resident(SMALL)
+
+
+def test_c_direct_executor_falls_back_without_a_local_call(cloud_mac, monkeypatch):
+    from llm_router.hooks import direct_executor as de
+
+    failures = []
+    monkeypatch.setattr(de, "_call_failure", lambda *a, **k: failures.append(a))
+    import urllib.request
+
+    def no_net(*a, **k):
+        raise AssertionError("a local call was made")
+
+    monkeypatch.setattr(urllib.request, "urlopen", no_net)
+    assert de.call_ollama("hi", SMALL, timeout=1) == (None, {})
+    assert failures and failures[0][2] == "local_model_conflict"
+
+
+def test_c_agent_loop_returns_none_without_a_local_call(cloud_mac, tmp_path, monkeypatch):
+    from llm_router.hooks import agent_loop as al
+
+    import urllib.request
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: (_ for _ in ()).throw(AssertionError("local call")))
+    assert al.run_agent_loop("do it", SMALL, tmp_path) is None
+    assert al._LAST.reason == al.LOCAL_MODEL_CONFLICT
