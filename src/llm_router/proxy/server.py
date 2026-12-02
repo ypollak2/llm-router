@@ -264,6 +264,16 @@ class ProxyConfig:
     local_gate: bool = False
 
     def __post_init__(self) -> None:
+        if self.model and self.model.startswith("ollama/"):
+            # A copied plist can name another machine's model: the profile wins (unless decided_by=user).
+            from llm_router import local_profile
+            _bare = self.model.split("/", 1)[1]
+            _fixed = local_profile.reconcile_model(_bare)
+            if _fixed != _bare:
+                import logging
+                logging.getLogger(__name__).warning(
+                    "WARN proxy model %s replaced by %s: this machine's local profile names it", _bare, _fixed)
+                self.model = f"ollama/{_fixed}"
         if self.num_ctx is not None and self.model and local_models.raised_window() is not None:
             from llm_router.toolkit.adapters.ollama import shared_runner_opts
             if shared_runner_opts(self.model) and self.num_ctx != local_models.raised_window():
@@ -2400,6 +2410,8 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
             except Exception as exc:  # noqa: BLE001 - a failed probe is a "no"; the next tick retries
                 refusals = [f"preflight error: {type(exc).__name__}: {exc}"]
             with lm.lock:
+                if not refusals and lm.kill_path.exists():
+                    continue          # the kill switch is on: stay disabled, keep polling
                 if refusals:
                     lm.disabled = cfg.local_disabled = "; ".join(refusals)
                     continue
@@ -2456,14 +2468,16 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
         try:
             yield
         finally:
+            if recover_task is not None:
+                recover_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await recover_task
             if recycler is not None:
                 await recycler.aclose()
             try:  # review S-A: pending permission-check captures write their ledger rows before a graceful exit
                 await asyncio.wait_for(permcheck_capture.drain(), 5)
             except Exception as exc:  # noqa: BLE001 -- shutdown goes on; a crash or SIGKILL can still lose rows (docs/proxy.md)
                 failopen.record("LR-FO-PROXY-PERMCHECK-CAPTURE", exc, detail="drain")
-        if recover_task is not None and not recover_task.done():
-            recover_task.cancel()
         if rescan_task is not None:
             rescan_task.cancel()
         if compact_task is not None:
@@ -2542,6 +2556,10 @@ def _local_agent_preflight(cfg: ProxyConfig) -> list[str]:
         r.raise_for_status()
         return r.json()
 
+    from llm_router import local_profile
+
+    if local_profile.effective() is local_profile.CLOUD_ONLY:
+        return ["cloud only on this machine: the local profile fits no model here (`llm-router doctor`)"]
     if cfg.model and cfg.model.startswith("ollama/"):
         ctx, _note = local_mode.resident_context(url, cfg.model, get)
         if ctx is None and not cfg.local_with_tiers:
@@ -2560,7 +2578,8 @@ def _local_agent_preflight(cfg: ProxyConfig) -> list[str]:
         ledger_path=cfg.ledger_path or ledger.ledger_path(),
         kill_path=cfg.kill_switch or local_mode.kill_switch_path(),
         tiers_off=cfg.tiers == TIERS_OFF, compaction_off=cfg.local_agent is None, get=get,
-        with_tiers=cfg.local_with_tiers, profile_window=_profile_window())
+        with_tiers=cfg.local_with_tiers,
+        profile_window=_profile_window() if cfg.local_with_tiers else None)  # standalone mode is unchanged
 
 
 def _profile_window() -> int | None:
@@ -2568,7 +2587,7 @@ def _profile_window() -> int | None:
     from llm_router import local_profile
 
     eff = local_profile.effective()
-    return eff[1] if eff is not None else None
+    return eff[1] if eff else None
 
 
 def cmd_proxy(argv: list[str]) -> int:

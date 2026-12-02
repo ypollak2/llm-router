@@ -207,14 +207,14 @@ def is_resident(fetch: Fetch, url: str = URL, model: str | None = None) -> bool:
 def active_model() -> str:
     """The model this machine runs: the profile's, else the sentinel's, else the largest profile's."""
     eff = local_profile.effective()
-    if eff is not None:
+    if eff:
         return eff[0]
     return (read_sentinel() or {}).get("model") or MODEL
 
 
 def active_window() -> int:
     eff = local_profile.effective()
-    if eff is not None:
+    if eff:
         return eff[1]
     w = (read_sentinel() or {}).get("window")
     return w if isinstance(w, int) else WINDOW
@@ -502,6 +502,10 @@ def routing_rows(*, total_gb: float | None, fetch: Fetch, port_up: Callable[[int
     if local_profile.gpu_budget_gib(hw) is None:
         profile_name = ("automatic profile: Apple silicon only" if total_gb is not None
                         else "profile for this machine: RAM unknown")
+    elif (kept := local_profile._stored()) is not None and local_profile.gpu_budget_gib(hw) is not None:  # noqa: SLF001
+        # The RETAINED profile (what is in force), not what the policy table would pick today.
+        profile = kept
+        profile_name = f"profile for this machine: {kept['model']} @ {kept['window']} ({kept['status']})"
     elif profile is None:
         profile_name = "profile for this machine: cloud only"
     else:

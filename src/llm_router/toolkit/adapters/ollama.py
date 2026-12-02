@@ -189,6 +189,8 @@ def get_local_model() -> str | None:
     from llm_router import local_profile
 
     eff = local_profile.effective()
+    if eff is local_profile.CLOUD_ONLY:   # authoritative: no local model, never the env value
+        return None
     if eff is not None:
         return eff[0]
     return os.environ.get("LLM_ROUTER_LOCAL_MODEL", "").strip() or None

@@ -215,3 +215,40 @@ def test_a_failed_start_up_preflight_still_reaches_build_app_unchanged():
 
     cfg = ps.ProxyConfig(model=MODEL, trim="none", serve="local-agent", local_with_tiers=True)
     assert dataclasses.replace(cfg, local_disabled="x").local_disabled == "x"
+
+
+def test_must5_the_kill_switch_keeps_the_refusal_and_the_polling(tmp_path, eligible, capsys):
+    server = FakeServer()
+    server.resident = True                           # the preflight passes ...
+    a = App(tmp_path, server, interval=0.05)
+    (tmp_path / "kill").write_text("x")              # ... but the kill switch file exists
+
+    async def go():
+        async with a.app.router.lifespan_context(a.app):
+            await asyncio.sleep(0.3)
+            still = a.cfg.local_disabled
+            (tmp_path / "kill").unlink()
+            for _ in range(100):
+                await asyncio.sleep(0.05)
+                if not a.cfg.local_disabled:
+                    break
+            return still
+
+    still = _run(go())
+    assert still and server.probes >= 3              # kept polling while the switch existed
+    assert a.cfg.local_disabled is None
+    assert capsys.readouterr().err.count("ENABLED") == 1
+
+
+def test_should_shutdown_cancels_and_awaits_the_recovery_task(tmp_path, eligible):
+    server = FakeServer()
+    server.gate = threading.Event()
+    a = App(tmp_path, server, interval=0.02)
+
+    async def go():
+        async with a.app.router.lifespan_context(a.app):
+            await asyncio.sleep(0.1)
+            server.gate.set()
+        return [t for t in asyncio.all_tasks() if "local_recovery_loop" in repr(t) and not t.done()]
+
+    assert _run(go()) == []

@@ -110,8 +110,8 @@ def test_copied_env_on_a_smaller_machine_is_re_resolved_with_one_notice(capsys):
 
 def test_a_machine_that_fits_nothing_is_cloud_only_with_one_notice(capsys):
     lp.effective(hw=mac(48), environ=owner_env())
-    assert lp.effective(hw=mac(8), environ=owner_env()) is None
-    assert lp.effective(hw=mac(8), environ=owner_env()) is None
+    assert lp.effective(hw=mac(8), environ=owner_env()) is lp.CLOUD_ONLY
+    assert lp.effective(hw=mac(8), environ=owner_env()) is lp.CLOUD_ONLY
     assert capsys.readouterr().err.count("cloud only") == 1
 
 
@@ -297,3 +297,108 @@ def test_profile_file_is_private_json(tmp_path):
     rec = json.loads(p.read_text())
     assert set(rec) == {"model", "window", "status", "source", "fingerprint", "decided_by", "decided_at"}
     assert oct(p.stat().st_mode & 0o777) == "0o600"
+
+
+# ── review fixes (PR #1005): MUST 1-5 and SHOULDs ───────────────────────────
+
+def test_must1_write_is_atomic_and_leaves_no_temp_or_partial_file():
+    lp.effective(hw=mac(48), environ=owner_env())
+    d = lp.profile_path().parent
+    assert [p.name for p in d.iterdir() if p.name.startswith("local_profile.json") and p.suffix == ".tmp"] == []
+    assert json.loads(lp.profile_path().read_text())["decided_by"] == "adopted"
+    assert (d / "local_profile.json.lock").exists()                    # the sibling lock file
+
+
+def test_must1_atomic_replace_is_used(monkeypatch):
+    import os as _os
+
+    seen = []
+    real = _os.replace
+    monkeypatch.setattr(_os, "replace", lambda a, b: (seen.append((str(a), str(b))), real(a, b))[1])
+    lp.effective(hw=mac(48), environ=owner_env())
+    assert len(seen) == 1 and seen[0][0].endswith(".tmp") and seen[0][1].endswith("local_profile.json")
+
+
+def test_must1_a_write_failure_never_raises_and_the_pair_is_kept_in_memory(monkeypatch):
+    from llm_router import failopen
+
+    recorded = []
+    monkeypatch.setattr(failopen, "record", lambda code, exc, **k: recorded.append(code))
+    monkeypatch.setattr(lp, "_MEM", None)
+    import os as _os
+
+    def boom(a, b):
+        raise OSError("read-only")
+
+    monkeypatch.setattr(_os, "replace", boom)
+    got = lp.effective(hw=mac(48), environ=owner_env())               # must not raise
+    assert got[:2] == (BIG, 131072) and "LOCAL-PROFILE-WRITE" in recorded
+    assert lp.read_profile() is None                                    # nothing reached the disk
+    assert lp.effective(hw=mac(48), environ={})[:2] == (BIG, 131072)   # the in-memory decision survives env loss
+    monkeypatch.setattr(lp, "_MEM", None)
+
+
+def test_must1_lock_serializes_read_decide_write(monkeypatch):
+    # another process decided between our first read and the lock: its record wins, ours is not written over it
+    mine = lp.effective(hw=mac(32), environ={})
+    assert mine is None
+    other = lp.write_profile(SMALL, 131072, "estimated", "x", lp.fingerprint(mac(32)), "resolver")
+    got = lp._publish((BIG, 131072, "measured", "x", lp.fingerprint(mac(32)), "adopted"), lambda c: False)
+    assert got["model"] == SMALL and got["decided_at"] == other["decided_at"]
+
+
+def test_must2_a_copied_plist_model_is_reconciled_to_the_profile(small_mac):
+    from llm_router.proxy import server as ps
+    from llm_router.proxy.backends import OllamaBackend
+
+    cfg = ps.ProxyConfig(model=f"ollama/{BIG}")                        # the copied plist names qwen3.6
+    assert cfg.model == f"ollama/{SMALL}" and cfg.num_ctx == 131072
+    assert OllamaBackend(f"ollama/{BIG}", None, base_url="http://x").model == SMALL
+    # an unrelated pinned model is left alone
+    assert ps.ProxyConfig(model="ollama/other:1b").model == "ollama/other:1b"
+
+
+def test_must2_decided_by_user_keeps_the_users_model(monkeypatch):
+    monkeypatch.setattr(lp, "probe_hw", lambda: mac(32))
+    monkeypatch.setenv("LLM_ROUTER_LOCAL_PROFILE", "user")
+    monkeypatch.setenv("LLM_ROUTER_LOCAL_MODEL", BIG)
+    monkeypatch.setenv("LLM_ROUTER_WINDOW_STEP", "131072")
+    from llm_router.proxy import server as ps
+
+    assert ps.ProxyConfig(model=f"ollama/{BIG}").model == f"ollama/{BIG}"
+
+
+def test_must3_model_discovery_follows_the_profile_not_the_stale_env(small_mac):
+    from llm_router import model_discovery as md
+
+    assert md.available_ollama_models(allow_probe=False) == [SMALL]
+    assert md.user_local_model_setting() == SMALL
+
+
+def test_must4_cloud_only_is_authoritative_for_every_consumer(monkeypatch):
+    monkeypatch.setattr(lp, "probe_hw", lambda: mac(8))
+    lp.write_resolved(mac(48), lp.PROFILES[0])                         # a copied profile from a 48 GiB machine
+    monkeypatch.setenv("LLM_ROUTER_LOCAL_MODEL", BIG)                  # and the copied env
+    monkeypatch.setenv("LLM_ROUTER_WINDOW_STEP", "131072")
+    assert lp.effective() is lp.CLOUD_ONLY and not lp.effective()
+    assert adapter.get_local_model() is None
+    assert adapter.shared_runner_opts(BIG) is None
+    assert local_models.raised_window() is None
+    assert local_models.num_ctx(BIG) == 32768                          # the table value, not the env's 131072
+    assert lp.local_model_name() is None
+    from llm_router import model_discovery as md
+
+    assert md.available_ollama_models(allow_probe=False) != [BIG] and md.user_local_model_setting() == ""
+    from llm_router.proxy import server as ps
+
+    refusal = ps._local_agent_preflight(ps.ProxyConfig(model=f"ollama/{BIG}", ollama_url="http://127.0.0.1:1"))
+    assert refusal and "cloud only" in refusal[0]
+    assert lo.active_model() == lo.MODEL or lo.active_model()          # no crash on the falsy sentinel
+
+
+def test_should_doctor_shows_the_retained_profile_not_the_policy(monkeypatch):
+    lp.write_resolved(mac(48), lp.PROFILES[1])                         # retained: the small profile, on a 48 GiB machine
+    kw = dict(fetch=lambda u: {"v": 1, "models": []}, port_up=lambda p: True, settings_base_url=None, environ={},
+              ledger_rows=[], now=1.0)
+    rows = lo.routing_rows(total_gb=48.0, hw=mac(48), **kw)
+    assert rows[0][0] == f"profile for this machine: {SMALL} @ 131072 (estimated)"

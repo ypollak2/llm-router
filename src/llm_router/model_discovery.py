@@ -266,13 +266,21 @@ def _from_env_verified(*, allow_probe: bool) -> list[str]:
     return installed_only(_from_env(), allow_probe=allow_probe)
 
 
+def _one_local_model() -> str:
+    """The single allowed local model: the machine profile's (wins over a stale env, unless the user chose),
+    else ``LLM_ROUTER_LOCAL_MODEL``. Empty for cloud only (the profile is authoritative, no env fallback)."""
+    from llm_router import local_profile
+
+    return local_profile.local_model_name() or ""
+
+
 def available_ollama_models(*, allow_probe: bool = True) -> list[str]:
     """Ollama models usable right now, cheapest source first.
 
     env override (only names Ollama reports installed) → fresh cache → live probe (refreshing
     the cache) → stale cache → empty.
     """
-    one = os.environ.get("LLM_ROUTER_LOCAL_MODEL", "").strip()
+    one = _one_local_model()
     if one:                      # the single allowed local model: nothing else is a candidate
         return [one]
     from_env = _from_env_verified(allow_probe=allow_probe)
@@ -348,7 +356,7 @@ def available_ollama_models_nowait(*, refresh: bool = True) -> list[str]:
     -> []. When the cache is stale or missing and ``refresh`` is true, a throttled detached
     child refreshes it for the next caller.
     """
-    one = os.environ.get("LLM_ROUTER_LOCAL_MODEL", "").strip()
+    one = _one_local_model()
     if one:
         return [one]
     from_env = _from_env_verified(allow_probe=False)
@@ -678,7 +686,11 @@ def user_local_model_setting() -> str:
     environment by ``env_loader`` in every hook) or the shell. Nothing in the
     codebase supplies a value.
     """
-    return os.environ.get("LLM_ROUTER_LOCAL_MODEL", "").strip() or os.environ.get("LLM_ROUTER_OLLAMA_MODEL", "").strip()
+    from llm_router import local_profile
+
+    if local_profile.effective() is local_profile.CLOUD_ONLY:
+        return ""    # authoritative: this machine has no local model
+    return _one_local_model() or os.environ.get("LLM_ROUTER_OLLAMA_MODEL", "").strip()
 
 
 def _same_model(a: str, b: str) -> bool:

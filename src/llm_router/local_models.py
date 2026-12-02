@@ -65,6 +65,8 @@ def raised_window() -> int | None:
     from llm_router import local_profile
 
     eff = local_profile.effective()   # the machine's profile; None = env-only (today's behaviour)
+    if eff is local_profile.CLOUD_ONLY:   # no local model on this machine: never fall back to the env window
+        return None
     if eff is not None:
         return eff[1]
     raw = os.environ.get("LLM_ROUTER_WINDOW_STEP", "").strip()
@@ -89,6 +91,8 @@ def _is_shared_model(model: str | None) -> bool:
     from llm_router import local_profile
 
     eff = local_profile.effective()
+    if eff is local_profile.CLOUD_ONLY:
+        return False
     one = _name(eff[0] if eff is not None else os.environ.get("LLM_ROUTER_LOCAL_MODEL", ""))
     name = _name(model)
     if not one:

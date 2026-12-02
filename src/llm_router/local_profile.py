@@ -76,9 +76,15 @@ def _sysctl(name: str) -> str | None:
         return None
 
 
+def _chip() -> str | None:
+    return _sysctl("machdep.cpu.brand_string")
+
+
 def probe_hw() -> dict[str, Any]:
-    """``{total_gb, gpu, arch, os, chip, errors}`` of this machine. Never raises. Only a successful macOS
-    probe is cached for the process (a failed one is retried). GiB, as in ``hardware.probe``."""
+    """``{total_gb, gpu, arch, os, chip, errors}`` of this machine. Never raises and starts NO process on the
+    common path (``os.sysconf``, ``platform``): this runs in every hook, and ``sysctl`` costs a process each.
+    ``chip`` is left None here; it is read (one ``sysctl``) only when a profile is written. Only a successful
+    macOS probe is cached for the process. GiB, as in ``hardware.probe``."""
     global _HW_CACHE
     if _HW_CACHE is not None:
         return dict(_HW_CACHE)
@@ -88,13 +94,10 @@ def probe_hw() -> dict[str, Any]:
         if hw["os"] != "Darwin":
             hw["errors"].append("not macOS")
             return hw
-        mem = _sysctl("hw.memsize")
-        hw["total_gb"] = round(int(mem) / _GIB, 2) if mem else None
-        hw["chip"] = _sysctl("machdep.cpu.brand_string")
-        arm = hw["arch"] == "arm64" or _sysctl("hw.optional.arm64") == "1"
+        hw["total_gb"] = round(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / _GIB, 2)
+        # An x86_64 Python on Apple silicon (Rosetta) says x86_64: only then ask the kernel.
+        arm = hw["arch"] == "arm64" or (hw["arch"] == "x86_64" and _sysctl("hw.optional.arm64") == "1")
         hw["gpu"] = "apple_unified" if arm else "none"
-        if hw["total_gb"] is None:
-            hw["errors"].append("memory: hw.memsize unreadable")
     except Exception as exc:  # noqa: BLE001
         hw["errors"].append(f"{type(exc).__name__}: {exc}")
     if hw["os"] == "Darwin" and not hw["errors"]:
@@ -185,14 +188,89 @@ def remove_profile() -> None:
         failopen.record("LOCAL-PROFILE-REMOVE", exc)
 
 
+class _Lock:
+    """Interprocess lock: ``flock`` on a sibling ``local_profile.json.lock``. Best effort: where it cannot be taken
+    (no fcntl, unwritable dir) the block still runs, and the atomic replace keeps readers safe."""
+
+    def __enter__(self):
+        self.fh = None
+        try:
+            import fcntl
+
+            lp = profile_path().with_name(PROFILE_FILE + ".lock")
+            self.fh = state_files.open_private(lp, "a")
+            fcntl.flock(self.fh, fcntl.LOCK_EX)
+        except Exception as exc:  # noqa: BLE001 - never raise into a caller
+            failopen.record("LOCAL-PROFILE-LOCK", exc)
+            self.fh = None
+        return self
+
+    def __exit__(self, *exc):
+        if self.fh is not None:
+            try:
+                self.fh.close()      # closing releases the flock
+            except OSError as exc:
+                failopen.record("LOCAL-PROFILE-LOCK", exc)
+
+
+#: The last record this process decided but could not persist (a write failure must not break callers).
+_MEM: dict[str, Any] | None = None
+
+
+def _stored() -> dict[str, Any] | None:
+    disk = read_profile()
+    if _MEM is not None:
+        at = disk.get("decided_at") if disk is not None else None
+        if not isinstance(at, (int, float)) or at < _MEM["decided_at"]:   # absent: older than anything we decided
+            return _MEM
+    return disk
+
+
+def _persist(rec: dict[str, Any]) -> None:
+    """Atomic publish (temp file + ``os.replace``). On failure: failopen record, keep ``rec`` in memory."""
+    global _MEM
+    p = profile_path()
+    tmp = p.with_name(f"{PROFILE_FILE}.{os.getpid()}.tmp")
+    try:
+        with state_files.open_private(tmp, "w") as fh:
+            fh.write(json.dumps(rec, indent=2) + "\n")
+        os.replace(tmp, p)
+        _MEM = None
+    except Exception as exc:  # noqa: BLE001
+        _MEM = rec
+        failopen.record("LOCAL-PROFILE-WRITE", exc)
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError as exc2:
+            failopen.record("LOCAL-PROFILE-WRITE", exc2)
+
+
 def write_profile(model: str, window: int, status: str, source: str, fp: dict[str, Any],
                   decided_by: str) -> dict[str, Any]:
     rec = {"model": model, "window": window, "status": status, "source": source, "fingerprint": fp,
            "decided_by": decided_by, "decided_at": time.time()}
-    p = profile_path()
-    with state_files.open_private(p, "w") as fh:
-        fh.write(json.dumps(rec, indent=2) + "\n")
+    with _Lock():
+        _persist(rec)
     return rec
+
+
+def _with_chip(fp: dict[str, Any]) -> dict[str, Any]:
+    return fp if fp.get("chip") else {**fp, "chip": _chip()}
+
+
+def _publish(rec_args: tuple, still_needed) -> dict[str, Any]:
+    """Under the lock, re-read the file: when another process already decided (``still_needed(stored)`` False),
+    take its record; otherwise write ours. read, decide and write are serialized."""
+    model, window, status, source, fp, decided_by = rec_args
+    fp = _with_chip(fp)
+    with _Lock():
+        cur = _stored()
+        if cur is not None and not still_needed(cur):
+            return cur
+        rec = {"model": model, "window": window, "status": status, "source": source, "fingerprint": fp,
+               "decided_by": decided_by, "decided_at": time.time()}
+        _persist(rec)
+        return rec
 
 
 def write_resolved(hw: dict[str, Any], profile: dict[str, Any], decided_by: str = "resolver") -> dict[str, Any]:
@@ -233,13 +311,29 @@ def _status_for(model: str, window: int) -> tuple[str, str]:
     return (row["status"], row["source"]) if row else ("adopted", "environment")
 
 
-def effective(hw: dict[str, Any] | None = None, environ=None) -> tuple[str, int, dict[str, Any]] | None:
-    """``(model, window, profile)`` for this machine, or None when no automatic profile applies (not macOS
-    arm64, hardware unreadable with no stored profile, nothing configured, or cloud only). ``hw`` and
-    ``environ`` are injectable for tests. Writes the profile file only to adopt (b) or re-resolve (c)."""
+class _CloudOnly:
+    """Authoritative result of :func:`effective`: this machine fits no local profile. Consumers must NOT fall
+    back to the env values (that restored an oversized model on a copied home); there is no local model."""
+
+    def __repr__(self) -> str:
+        return "CLOUD_ONLY"
+
+    def __bool__(self) -> bool:
+        return False
+
+
+CLOUD_ONLY = _CloudOnly()
+
+
+def effective(hw: dict[str, Any] | None = None, environ=None):
+    """``(model, window, profile)`` for this machine; ``None`` when no automatic profile applies (not macOS
+    arm64, hardware unreadable with no stored profile, or nothing configured: callers keep today's env-only
+    behaviour); or :data:`CLOUD_ONLY` (falsy) when the profile says this machine has no local model. ``hw`` and
+    ``environ`` are injectable for tests. Writes the profile file (atomically, under a lock) only to adopt (b)
+    or re-resolve (c); a failed write never raises and the decision is kept in memory."""
     environ = os.environ if environ is None else environ
     hw = probe_hw() if hw is None else hw
-    stored = read_profile()
+    stored = _stored()
     budget = gpu_budget_gib(hw)
     if budget is None:
         # (d) unreadable hardware on a Mac with a stored profile keeps it; any other platform: today's behaviour.
@@ -255,14 +349,16 @@ def effective(hw: dict[str, Any] | None = None, environ=None) -> tuple[str, int,
         if not (stored and stored.get("decided_by") == "user" and stored["model"] == env_model
                 and stored["window"] == env_window and _same_machine(stored.get("fingerprint"), fp)):
             st, src = _status_for(env_model, env_window)
-            stored = write_profile(env_model, env_window, st, src, fp, "user")
+            stored = _publish((env_model, env_window, st, src, fp, "user"),
+                              lambda c: not (c.get("decided_by") == "user" and c["model"] == env_model
+                                             and c["window"] == env_window))
         return stored["model"], stored["window"], stored
 
     if stored is None:
         if not env_ok:
             return None
         st, src = _status_for(env_model, env_window)
-        stored = write_profile(env_model, env_window, st, src, fp, "adopted")
+        stored = _publish((env_model, env_window, st, src, fp, "adopted"), lambda c: False)
         return stored["model"], stored["window"], stored
 
     if not _same_machine(stored.get("fingerprint"), fp) and stored.get("decided_by") != "user":
@@ -271,14 +367,12 @@ def effective(hw: dict[str, Any] | None = None, environ=None) -> tuple[str, int,
         if new is None:
             _notice(f"cloud:{fp['ram_gib']}", f"this machine ({fp['ram_gib']} GiB) is different from the one the local "
                     f"profile was made for ({old}); no local profile fits: cloud only")
-            return None
-        stored = write_resolved(hw, new)
+            return CLOUD_ONLY
+        stored = _publish((new["model"], new["window"], new["status"], new["source"], fp, "resolver"),
+                          lambda c: not _same_machine(c.get("fingerprint"), fp))
         _notice(f"re:{old}->{new['model']}", f"local profile re-resolved for this machine ({fp['ram_gib']} GiB): "
                 f"{old} -> {new['model']} @ {new['window']} ({new['status']}); run `llm-router setup-local --yes` "
                 "if the local Ollama service still runs the old window")
-    elif not _same_machine(stored.get("fingerprint"), fp):
-        # decided_by=user on another machine: the user's choice stays, doctor shows the red row.
-        pass
 
     if stored.get("decided_by") == "user" and env_ok:
         return env_model, env_window, stored
@@ -287,6 +381,28 @@ def effective(hw: dict[str, Any] | None = None, environ=None) -> tuple[str, int,
                 f"with this machine's profile ({stored['model']} @ {stored['window']}) and are ignored; set "
                 f"{ENV_PROFILE}=user to use them")
     return stored["model"], stored["window"], stored
+
+
+def local_model_name(environ=None) -> str | None:
+    """The one local model this machine may use: the profile's (profile wins over env unless ``decided_by=user``),
+    None for cloud only, else the env value (platforms with no profile)."""
+    e = effective(environ=environ)
+    if e is CLOUD_ONLY:
+        return None
+    if e is not None:
+        return e[0]
+    environ = os.environ if environ is None else environ
+    return (environ.get("LLM_ROUTER_LOCAL_MODEL") or "").strip() or None
+
+
+def reconcile_model(model: str) -> str:
+    """``model`` (bare tag) replaced by the profile's when it is a stale copy: the env's local model or any
+    table model that is not the profile's. Other names (a pinned unrelated model) pass unchanged."""
+    e = effective()
+    if e is None or e is CLOUD_ONLY or model == e[0]:
+        return model
+    stale = {p["model"] for p in PROFILES} | {(os.environ.get("LLM_ROUTER_LOCAL_MODEL") or "").strip()}
+    return e[0] if model in stale else model
 
 
 def effective_model(**kw) -> str | None:
@@ -303,7 +419,7 @@ def doctor_problem(hw: dict[str, Any] | None = None, environ=None) -> str | None
     """Why the profile file or the env disagrees with this machine (doctor's red row), or None."""
     environ = os.environ if environ is None else environ
     hw = probe_hw() if hw is None else hw
-    stored = read_profile()
+    stored = _stored()
     if stored is None or gpu_budget_gib(hw) is None:
         return None
     if not _same_machine(stored.get("fingerprint"), fingerprint(hw)):
