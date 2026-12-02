@@ -72,12 +72,35 @@ class FakeUpstream:
         self.sock.close()
 
 
+_HELD_DEAD = []   # Linux: bound sockets that never listen, kept for the run
+
+
 def closed_port():
+    """A port that refuses connections.
+
+    Binding then closing frees the port: on CI 2026-12-02 (main cd22d82f, Test 3.13, xdist) another worker took it
+    and test_rc_routed_and_unrouted saw the "dead" proxy port answer. On Linux a bound socket that never calls
+    listen() refuses connections at once and keeps the port reserved. macOS drops the SYN instead (each probe would
+    wait out its timeout), and the race was seen only on the Linux xdist job, so macOS keeps bind-and-close.
+    """
     s = socket.socket()
     s.bind(("127.0.0.1", 0))
     p = s.getsockname()[1]
-    s.close()
+    if sys.platform.startswith("linux"):
+        _HELD_DEAD.append(s)
+    else:
+        s.close()
     return p
+
+
+def test_closed_port_refuses_at_once():
+    c = socket.socket()
+    c.settimeout(1)
+    try:
+        with pytest.raises(ConnectionRefusedError):
+            c.connect(("127.0.0.1", closed_port()))
+    finally:
+        c.close()
 
 
 class ProxyHarness:
