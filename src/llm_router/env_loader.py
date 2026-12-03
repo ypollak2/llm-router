@@ -33,7 +33,9 @@ config. From the current working directory's ``.env`` only, keys are filtered
 through :func:`project_env_may_set` so a cloned repo cannot inject
 ``PYTHONPATH``, ``DYLD_INSERT_LIBRARIES``, or an endpoint override that
 redirects provider traffic. ``$LLM_ROUTER_HOME/.env`` and ``~/.env`` are the
-user's own files and load unconditionally.
+user's own files and load unconditionally, including when the working directory
+IS ``$LLM_ROUTER_HOME`` or ``~`` (then the working directory's ``.env`` is that
+same user file, not repository content).
 """
 
 from __future__ import annotations
@@ -110,6 +112,14 @@ def candidate_env_paths(
     return result
 
 
+def _same_dir(a: Path, b: Path) -> bool:
+    """True when both paths name one existing directory (symlinks resolved). False on any error."""
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
 def load_dotenv_files(
     cwd: "Path | None" = None,
     extra_paths: "list[Path] | None" = None,
@@ -129,6 +139,12 @@ def load_dotenv_files(
     cwd = cwd if cwd is not None else Path.cwd()
     dest = os.environ if target is None else target
     project_env = cwd / ".env"
+    # Run from ~/.llm-router (or ~), the working directory's .env IS the user's own file.
+    # Filtering it as project content dropped every endpoint key, LLM_ROUTER_LOCAL_MODEL_URL
+    # included, and the later trusted pass skipped it as the same path (2026-12-03).
+    # Trust follows the DIRECTORY, not the file: a repository's .env that is a symlink to the
+    # user's file stays filtered, and no file can be swapped between a check and the read.
+    own_dir = any(_same_dir(cwd, d) for d in (paths.state_path(".env").parent, Path.home()))
     applied: dict[str, str] = {}
     for env_path in candidate_env_paths(cwd, extra_paths):
         try:
@@ -136,7 +152,7 @@ def load_dotenv_files(
                 continue
         except OSError:
             continue
-        untrusted = env_path == project_env
+        untrusted = env_path == project_env and not own_dir
         for key, value in _parse_env_file(env_path).items():
             if untrusted and not project_env_may_set(key):
                 continue
