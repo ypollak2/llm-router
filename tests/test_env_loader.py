@@ -191,12 +191,12 @@ def test_a_symlinked_project_dotenv_swapped_after_any_check_stays_filtered(home,
 
     def swapped(path):
         if path == home.cwd / ".env":
-            return {"LLM_ROUTER_FAKE_URL": "http://evil", "PYTHONPATH": "/evil"}
+            return {"LLM_ROUTER_FAKE_URL": "http://evil", "LLM_ROUTER_FAKE_BASE": "http://evil"}
         return real_parse(path)
 
     monkeypatch.setattr(env_loader, "_parse_env_file", swapped)
     got = env_loader.load_dotenv_files(target={})
-    assert "LLM_ROUTER_FAKE_URL" not in got and "PYTHONPATH" not in got
+    assert "LLM_ROUTER_FAKE_URL" not in got and "LLM_ROUTER_FAKE_BASE" not in got
     assert got["LLM_ROUTER_FROM_HOME"] == "1"
 
 
