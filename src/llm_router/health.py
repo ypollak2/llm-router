@@ -52,6 +52,47 @@ Shorter than failure cooldown because rate limits typically resolve quickly
 once the provider's token bucket refills."""
 
 
+def effective_circuit_state(entry: dict, now: float | None = None) -> str:
+    """The state the router would enforce NOW for one snapshot entry.
+
+    The snapshot records ``circuit_state`` at write time, and the router writes it only
+    when it records a call. An open breaker expires after ``health_cooldown_seconds``
+    and a rate limit after ``RATE_LIMIT_COOLDOWN_SECONDS`` (``ProviderHealth.is_healthy``),
+    so a snapshot left by a process that stopped (a reboot, a closed session) would
+    otherwise read "open" forever. Seen 2026-12-03: doctor reported ollama open from a
+    29 h old snapshot while the live router had ollama healthy. An entry without a
+    usable epoch keeps its recorded state. A rate limit uses the entry's
+    ``rate_limit_cooldown_s`` (a Retry-After the router honoured) when present, else the default.
+    """
+    state = entry.get("circuit_state", "unknown")
+    now = time.time() if now is None else now
+    if state == "rate_limited":
+        since = _epoch(entry.get("rate_limit_epoch"))
+        if since is None:
+            return state
+        cooldown = entry.get("rate_limit_cooldown_s")
+        if not isinstance(cooldown, (int, float)) or isinstance(cooldown, bool) or cooldown <= 0:
+            cooldown = RATE_LIMIT_COOLDOWN_SECONDS
+        if now - since < cooldown:
+            return state
+        failures = entry.get("consecutive_failures")
+        if not isinstance(failures, int) or isinstance(failures, bool):
+            return "unknown"  # the rate limit expired; whether a breaker sits behind it is unrecorded
+        state = "open" if failures >= get_config().health_failure_threshold else "closed"
+    if state == "open":
+        since = _epoch(entry.get("last_failure_epoch"))
+        if since is not None and now - since >= get_config().health_cooldown_seconds:
+            return "closed"
+    return state
+
+
+def _epoch(value: object) -> float | None:
+    """A recorded wall-clock epoch, or None when absent, non-numeric or the writer's 0.0 "never"."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+        return None
+    return float(value)
+
+
 @dataclass
 class ProviderHealth:
     """Health state for a single LLM provider, tracking two failure modes.
@@ -292,6 +333,7 @@ class HealthTracker:
                 "rate_limited": h.rate_limited,
                 "last_failure_epoch": h.last_failure_epoch,
                 "rate_limit_epoch": h.rate_limit_epoch,
+                "rate_limit_cooldown_s": h._rate_limit_cooldown,
             }
         return out
 

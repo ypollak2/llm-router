@@ -1105,6 +1105,18 @@ def _local_ollama_section(issues: list[str], *, fetch=None, probe_fn=None, port_
         print(f"    {_dim(f'local-routing check unavailable: {exc}')}")
 
 
+def _open_breakers(providers: dict, now: float | None = None) -> list[str]:
+    """Providers whose breaker the router would enforce NOW, from the persisted snapshot.
+
+    Applies the router's cooldown expiry (``health.effective_circuit_state``): a snapshot
+    can outlive the process that wrote it, and its recorded state would read open forever.
+    """
+    from llm_router.health import effective_circuit_state
+
+    return [name for name, st in providers.items()
+            if effective_circuit_state(st, now=now) in ("open", "rate_limited")]
+
+
 def _run_doctor(host: Optional[str] = None) -> tuple[int, list[str]]:
     """Comprehensive health check — verify every component is wired up.
 
@@ -1582,14 +1594,11 @@ def _run_doctor(host: Optional[str] = None) -> tuple[int, list[str]]:
     # router actively skips a provider on every request.
     print(f"\n{_bold('  Provider circuit breakers')}")
     try:
-        from llm_router.health import read_health_snapshot
+        from llm_router.health import effective_circuit_state, read_health_snapshot
 
         snap = read_health_snapshot()
         providers = (snap or {}).get("providers", {})
-        open_breakers = [
-            name for name, st in providers.items()
-            if st.get("circuit_state") in ("open", "rate_limited")
-        ]
+        open_breakers = _open_breakers(providers)
         if not providers:
             print(_dim("  no snapshot yet (router has not recorded a failure this session)"))
 
@@ -1612,9 +1621,12 @@ def _run_doctor(host: Optional[str] = None) -> tuple[int, list[str]]:
         else:
             for name in sorted(providers):
                 st = providers[name]
-                state = st.get("circuit_state", "unknown")
+                state = effective_circuit_state(st)
                 mark = _green("✓") if state == "closed" else _yellow("⚠")
                 detail = f"failures={st.get('consecutive_failures', 0)}"
+                recorded = st.get("circuit_state", "unknown")
+                if recorded != state:
+                    detail += f"; recorded {recorded}, cooldown since expired"
                 print(f"  {mark} {name}: circuit {state} ({detail})")
         for name in open_breakers:
             # Surface in the summary so doctor does NOT print "all healthy" while a
