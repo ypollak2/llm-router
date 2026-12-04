@@ -97,10 +97,17 @@ from llm_router.proxy.loop_guard import (
     REASON_CACHE_BLOCK_CAP,
     REASON_LOOP_GUARD,
     REASON_MAIN_STEP_CAP,
+    REASON_MIN_MSGS,
+    REASON_MODEL_SKIP,
     BlockCap,
     incoming_blocks,
     local_main_max_steps,
     local_max_blocks,
+    local_min_msgs,
+    local_min_msgs_arm,
+    local_skip_models,
+    model_skipped,
+    min_msgs_arm_of,
     TRIGGER_CAP,
     TRIGGER_REPEAT,
     LoopGuard,
@@ -844,6 +851,24 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
             row.update(decision=ledger.DECISION_FALLBACK, reason=REASON_CACHE_BLOCK_CAP,
                        detail=f"cache_block_cap:{blocks_pending}", added_latency_s=round(time.monotonic() - t0, 3))
             return None
+        min_msgs, skip_models = local_min_msgs(), local_skip_models()
+        if (min_msgs > 0 or skip_models) and guard.served_count(guard_key) == 0:
+            # Run START only (no served step in this streak): mid-run steps are never refused by these gates.
+            # coord/PLAN-LOCAL-SAVINGS-LEVERS-20261204.md L1. A refusal never pins (see pin_skipped below).
+            refusal = None
+            if min_msgs > 0:
+                msgs = body.get("messages")
+                arm = min_msgs_arm_of(conversation_key(body, session_id_of(body)), local_min_msgs_arm())
+                row["min_msgs_arm"] = arm
+                if arm == "gated" and isinstance(msgs, list) and len(msgs) < min_msgs:
+                    refusal = (REASON_MIN_MSGS, f"min_msgs:{len(msgs)}<{min_msgs}")
+            if refusal is None and model_skipped(body.get("model"), skip_models):
+                refusal = (REASON_MODEL_SKIP, "model_skip")
+            if refusal is not None:
+                guard.reset(guard_key)
+                row.update(decision=ledger.DECISION_FALLBACK, reason=refusal[0], detail=refusal[1],
+                           added_latency_s=round(time.monotonic() - t0, 3))
+                return None
         try:
             from llm_router import capability_filter
             needs = capability_filter.needs_from_anthropic_body(body) if capability_filter.enabled() else None
@@ -1495,6 +1520,8 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
                     row["pin_skipped"] = "cache_block_cap"  # same ledger field as the control arm
                 elif row.get("reason") == REASON_MAIN_STEP_CAP:
                     row["pin_skipped"] = "main_step_cap"
+                elif row.get("reason") in (REASON_MIN_MSGS, REASON_MODEL_SKIP):
+                    row["pin_skipped"] = row["reason"]
                 if cause is not None:
                     lm.set_pin(key, local_mode.PIN_CLAUDE, local_mode.REASON_PINNED_STICKY)
                     row["local_mode"]["pin_change"] = "local->claude"
@@ -1504,6 +1531,8 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
                 row["pin_skipped"] = "cache_block_cap"  # a hand-off for the prompt cache, not a local failure
             elif row.get("reason") == REASON_MAIN_STEP_CAP:
                 row["pin_skipped"] = "main_step_cap"  # D-640 hand-off, not a local failure
+            elif row.get("reason") in (REASON_MIN_MSGS, REASON_MODEL_SKIP):
+                row["pin_skipped"] = row["reason"]  # admission refusal, not a local failure
             elif (loop_guard_cap_no_pin_on() and row.get("reason") == REASON_LOOP_GUARD
                     and row.get("loop_guard_trigger") == TRIGGER_CAP):
                 row["pin_skipped"] = "loop_guard_cap"

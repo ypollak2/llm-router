@@ -56,6 +56,11 @@ REASON_CACHE_BLOCK_CAP = "cache_block_cap"
 # Hand-off to Claude because a MAIN-thread local run reached LLM_ROUTER_LOCAL_MAIN_MAX_STEPS consecutive local
 # steps (see local_main_max_steps). Not a failure: it never pins the session to Claude.
 REASON_MAIN_STEP_CAP = "main_step_cap"
+# Refusal to START a local run because the request carries fewer than LLM_ROUTER_LOCAL_MIN_MSGS messages (see
+# local_min_msgs). Not a failure: it never pins the session to Claude.
+REASON_MIN_MSGS = "min_msgs"
+# Refusal to START a local run because the requested model matches LLM_ROUTER_LOCAL_SKIP_MODELS. Never pins.
+REASON_MODEL_SKIP = "model_skip"
 # Which trigger tripped; the proxy reads this structured value (row["loop_guard_trigger"]), never the detail string.
 TRIGGER_CAP = "cap"
 TRIGGER_REPEAT = "repeat"
@@ -247,6 +252,60 @@ def local_main_max_steps() -> int:
         return max(0, int(raw.strip()))
     except ValueError:
         return 0
+
+
+def local_min_msgs() -> int:
+    """LLM_ROUTER_LOCAL_MIN_MSGS: integer, unset/0/garbage/negative = off (today's behaviour). A local run is not
+    STARTED when the request payload holds fewer than N messages (mid-run steps are never refused); the call goes to
+    Claude with reason min_msgs and no pin. Evidence: coord/PLAN-LOCAL-SAVINGS-LEVERS-20261204.md L1 (retrospective:
+    a ~20-message floor removes ~60% of failed-run loss while keeping most successful-run credit, on two separate
+    weeks). Suggested value 20; not defaulted."""
+    try:
+        raw = os.environ.get("LLM_ROUTER_LOCAL_MIN_MSGS")
+        if raw is None or not str(raw).strip():
+            return 0
+        return max(0, int(raw.strip()))
+    except ValueError:
+        return 0
+
+
+def local_min_msgs_arm() -> float:
+    """LLM_ROUTER_LOCAL_MIN_MSGS_ARM: float in [0, 1], the share of conversations the MIN_MSGS gate applies to
+    (the rest are "control"). Unset/garbage/out of range = 1.0 (gate applies to all)."""
+    try:
+        raw = os.environ.get("LLM_ROUTER_LOCAL_MIN_MSGS_ARM")
+        if raw is None or not str(raw).strip():
+            return 1.0
+        v = float(raw.strip())
+        return v if 0.0 <= v <= 1.0 else 1.0  # also rejects nan
+    except ValueError:
+        return 1.0
+
+
+def min_msgs_arm_of(key: str, share: float) -> str:
+    """"gated" when sha256(key) mapped to [0, 1) is below ``share``, else "control". Deterministic per key."""
+    u = int.from_bytes(hashlib.sha256(key.encode("utf-8", "replace")).digest()[:8], "big") / 2.0 ** 64
+    return "gated" if u < share else "control"
+
+
+def local_skip_models() -> tuple[str, ...]:
+    """LLM_ROUTER_LOCAL_SKIP_MODELS: comma-separated, case-insensitive substrings; unset/empty = off (today's
+    behaviour). A local run is not STARTED when the request's model contains one of them (e.g. "opus"); the call
+    goes to Claude with reason model_skip and no pin; mid-run steps are never refused. Evidence:
+    coord/l1/RESULT-L1-W1-W2-DECOMP-20261204.md (Opus-requested local runs netted -$4.84, n=60, and -$3.74, n=43,
+    in the two weeks to 12-03). Not defaulted."""
+    raw = os.environ.get("LLM_ROUTER_LOCAL_SKIP_MODELS")
+    if raw is None:
+        return ()
+    return tuple(t for t in (p.strip().lower() for p in str(raw).split(",")) if t)
+
+
+def model_skipped(requested_model, needles: tuple[str, ...]) -> bool:
+    """True when ``requested_model`` (a string) contains any needle, case-insensitively."""
+    if not needles or not isinstance(requested_model, str):
+        return False
+    m = requested_model.lower()
+    return any(n in m for n in needles)
 
 
 def incoming_blocks(body: dict) -> int:

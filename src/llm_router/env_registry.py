@@ -307,6 +307,13 @@ ENV_REGISTRY: dict[str, tuple[str, str, int]] = {
     # proxy/loop_guard.py local_main_max_steps). Sub-agent threads keep the loop guard cap. Caveat: the legacy
     # guard's streak is keyed by session id and may include sub-agent steps; the PINFIX guard is per conversation.
     "LLM_ROUTER_LOCAL_MAIN_MAX_STEPS": ("llm_router", "proxy/loop_guard.py", 1),
+    # Admission gate (proxy/loop_guard.py local_min_msgs, off when unset/0): no local run starts on a request with
+    # fewer than N messages (suggested 20; reason min_msgs, never pins). _ARM = share of conversations gated.
+    "LLM_ROUTER_LOCAL_MIN_MSGS": ("llm_router", "proxy/loop_guard.py", 1),
+    "LLM_ROUTER_LOCAL_MIN_MSGS_ARM": ("llm_router", "proxy/loop_guard.py", 1),
+    # Admission gate (proxy/loop_guard.py local_skip_models, off when unset/empty): comma-separated substrings of the
+    # requested model (e.g. "opus") whose runs do not START locally (reason model_skip, never pins).
+    "LLM_ROUTER_LOCAL_SKIP_MODELS": ("llm_router", "proxy/loop_guard.py", 1),
     # Local-serving alarm (proxy/local_alarm.py), default off; population label for bench proxies (proxy/obs_fields.py).
     "LLM_ROUTER_LOCAL_ALARM": ("llm_router", "proxy/local_alarm.py", 1),
     "LLM_ROUTER_POP_LABEL": ("llm_router", "proxy/obs_fields.py", 1),
