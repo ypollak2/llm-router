@@ -235,3 +235,46 @@ async def test_refused_first_step_row_does_not_record_pin_local(env, monkeypatch
     await _post(app, base)
     row = env.rows()[0]
     assert row["reason"] == "min_msgs" and row["local_mode"].get("pin") is None
+
+
+def _grow(body, i):
+    """The same conversation one step later: a (refused, so Claude-answered) assistant text and a new user turn."""
+    body = dict(body, messages=list(body["messages"]) + [
+        {"role": "assistant", "content": [{"type": "text", "text": f"a{i}"}]},
+        {"role": "user", "content": [{"type": "text", "text": f"u{i}"}]}])
+    return body
+
+
+@pytest.mark.parametrize("scope", ["pinfix", "turn", "legacy"])
+@pytest.mark.parametrize("gate", ["model_skip", "min_msgs"])
+async def test_refused_growing_conversation_never_pins_or_reads_started_elsewhere(env, monkeypatch, scope, gate):
+    for name in ("LLM_ROUTER_PINFIX", "LLM_ROUTER_PIN_SCOPE"):
+        monkeypatch.delenv(name, raising=False)
+    if scope == "pinfix":
+        monkeypatch.setenv("LLM_ROUTER_PINFIX", "on")
+    elif scope == "turn":
+        monkeypatch.setenv("LLM_ROUTER_PIN_SCOPE", "turn")
+    base = _first_call()
+    n = 8
+    steps = [base]
+    for i in range(1, n):
+        steps.append(_grow(steps[-1], i))
+    if gate == "model_skip":
+        backend, app = _skip_app(env, monkeypatch, "opus")
+        sent, eligible = [_with_model(b, "claude-opus-5-5") for b in steps], _with_model(steps[-1], "claude-sonnet-5-5")
+    else:
+        backend, app = _app(env, monkeypatch, _n_msgs(steps[-1]) + 1)  # above the final length: every step refused
+        sent, eligible = steps, None
+    for b in sent:
+        await _post(app, b)
+    rows = env.rows()
+    assert len(rows) == n and len(backend.calls) == 0
+    for r in rows:
+        assert (r["decision"], r["reason"]) == ("fallback", gate)
+        assert r["local_mode"].get("pin") != "local" and r["local_mode"].get("pin") != "claude"
+        assert "pin_change" not in r["local_mode"] and r["pin_skipped"] == gate
+    if eligible is None:
+        monkeypatch.setenv("LLM_ROUTER_LOCAL_MIN_MSGS", str(_n_msgs(steps[-1])))
+        eligible = steps[-1]
+    await _post(app, eligible)
+    assert env.rows()[-1]["decision"] == "served" and len(backend.calls) == 1
