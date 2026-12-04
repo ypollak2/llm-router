@@ -50,7 +50,7 @@ async def test_gated_first_step_below_n_is_refused_without_a_pin(env, monkeypatc
     assert rows[0]["min_msgs_arm"] == "gated" and rows[0]["pin_skipped"] == "min_msgs"
     assert "pin_change" not in rows[0]["local_mode"] and len(backend.calls) == 0
     # not pinned: the same conversation, now long enough, is served locally
-    r = await _post(app, _next_turn(base, {"content": [{"type": "text", "text": "x"}]}))
+    await _post(app, _next_turn(base, {"content": [{"type": "text", "text": "x"}]}))
     rows = env.rows()
     assert rows[1]["decision"] == "served" and rows[1]["min_msgs_arm"] == "gated"
 
@@ -189,3 +189,49 @@ def test_parse_skip_models(monkeypatch, raw, want):
 def test_model_skipped_handles_non_strings():
     assert not loop_guard.model_skipped(None, ("opus",)) and not loop_guard.model_skipped(5, ("opus",))
     assert loop_guard.model_skipped("Claude-OPUS-5", ("opus",)) and not loop_guard.model_skipped("x", ())
+
+
+# ── consecutive refusals: no pin (local or Claude), no failure counters, a later eligible step is served ──────
+
+
+@pytest.mark.parametrize("scope", ["pinfix", "turn", "legacy"])
+@pytest.mark.parametrize("gate", ["model_skip", "min_msgs"])
+async def test_many_consecutive_refusals_never_pin_or_count_and_a_later_step_is_served(env, monkeypatch, scope, gate):
+    for name in ("LLM_ROUTER_PINFIX", "LLM_ROUTER_PIN_SCOPE", "LLM_ROUTER_PINFIX_K", "LLM_ROUTER_PINFIX_MAX_FALLBACKS",
+                 "LLM_ROUTER_PIN_TURN_MAX_FALLBACKS"):
+        monkeypatch.delenv(name, raising=False)
+    if scope == "pinfix":
+        monkeypatch.setenv("LLM_ROUTER_PINFIX", "on")
+        monkeypatch.setenv("LLM_ROUTER_PINFIX_K", "1")  # one counted failure would pin
+        monkeypatch.setenv("LLM_ROUTER_PINFIX_MAX_FALLBACKS", "1")
+    elif scope == "turn":
+        monkeypatch.setenv("LLM_ROUTER_PIN_SCOPE", "turn")
+        monkeypatch.setenv("LLM_ROUTER_PIN_TURN_MAX_FALLBACKS", "1")  # one counted fallback would pin for good
+    base = _first_call()
+    if gate == "model_skip":
+        backend, app = _skip_app(env, monkeypatch, "opus")
+        refused, eligible = _with_model(base, "claude-opus-5-5"), _with_model(base, "claude-sonnet-5-5")
+    else:
+        backend, app = _app(env, monkeypatch, _n_msgs(base) + 1)
+        refused, eligible = base, _next_turn(base, {"content": [{"type": "text", "text": "x"}]})
+    n = 12
+    for _ in range(n):
+        await _post(app, refused)
+    rows = env.rows()
+    assert len(rows) == n and len(backend.calls) == 0
+    for r in rows:
+        assert (r["decision"], r["reason"], r["pin_skipped"]) == ("fallback", gate, gate)
+        assert r["local_mode"].get("pin") != "local"  # it went to Claude: the ledger must not say local
+        assert "pin_change" not in r["local_mode"] and "pin_scope" not in r["local_mode"]
+        assert "pinfix_cause" not in r["local_mode"]
+    await _post(app, eligible)
+    last = env.rows()[-1]
+    assert last["decision"] == "served" and len(backend.calls) == 1  # never pinned to Claude
+
+
+async def test_refused_first_step_row_does_not_record_pin_local(env, monkeypatch):
+    base = _first_call()
+    backend, app = _app(env, monkeypatch, _n_msgs(base) + 1)
+    await _post(app, base)
+    row = env.rows()[0]
+    assert row["reason"] == "min_msgs" and row["local_mode"].get("pin") is None

@@ -1486,6 +1486,12 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
             message = await try_serve(body, row, pinfix_key=key if treatment else None)
             attempted = row.pop("_pinfix_attempted", False)
             r1_reject = row.pop("_r1_reject", False)
+            if message is None and pinned is None and row.get("reason") in (REASON_MIN_MSGS, REASON_MODEL_SKIP):
+                # Admission refusal on a conversation this call just pinned local: undo that pin (it went to Claude,
+                # and the next step is a run start again). Marked seen so it is not read as started_elsewhere.
+                lm.clear_pin(key)
+                lm.mark_seen(key)
+                row["local_mode"]["pin"] = None
             if cold_guard.enabled():
                 if message is None:
                     cold_guard.GUARD.clear()  # a failed or timed-out local call: the runner's state is unknown

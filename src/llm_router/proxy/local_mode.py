@@ -635,6 +635,11 @@ class LocalModeState:
             self.pin_reasons.pop(old, None)
             self.turn_pins.pop(old, None)
 
+    def clear_pin(self, key: str) -> None:
+        """Forget the pin of ``key`` (an admission refusal undoing the optimistic local pin of its first call)."""
+        self.pins.pop(key, None)
+        self.pin_reasons.pop(key, None)
+
     def pin_reason_of(self, key: str) -> str | None:
         return self.pin_reasons.get(key)
 
