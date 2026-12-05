@@ -465,17 +465,19 @@ _KV_REGISTRY: dict[str, tuple[int, int]] = {
 }
 # MEASURED resident sizes: bare model name -> (resident weight bytes, KV bytes per 1k tokens, constant state bytes,
 # digest of the measured model). Replaces the disk size and the KV estimate for that exact model only.
-# qwen4:latest (qwen4_moe, nvfp4, MLX runner, Ollama 0.40.21), ONE run on 2026-12-05 06:30-06:35Z, num_ctx 131072, think
-# false, at most 62,379 tokens occupied: `ollama ps` size 22.9 GiB after a short prompt + 1,500 output tokens and
-# 24.8 GiB after a 62,079-token prompt; runner footprint 23 -> 25 GB. Log: scratchpad/qwen4/mem/measure.log (session
-# 042811260038). The split 22 GiB weights + 32 MiB per 1k tokens is an ESTIMATE fitted to those two points, not a
-# measured per-component value. The old estimate (disk 33.4 GiB, ~50 GiB at 131072) came from the default KV fallback
-# (inferred from the growth rate, not observed: model_info was not read live). At 131072 the formula gives
-# 22 + 4.4 (32 MiB x 131.072 x 1.1) + 0.5 compute = 26.9 GiB; the headroom floor 22 x 1.25 = 27.5 GiB is what the
-# guard actually reserves with the default headroom.
+# qwen4:latest (qwen4_moe, nvfp4, MLX runner, Ollama 0.40.21), num_ctx 131072, think false. `ollama ps` size GROWS with use:
+#  - run 1, 2026-12-05 06:30-06:35Z (up to 62,379 tokens occupied): 22.9 GiB after a short prompt, 24.8 GiB after a
+#    62,079-token prompt. Log: scratchpad/qwen4/mem/measure.log (session 042811260038).
+#  - run 2, 2026-12-05 08:56-09:12Z (3-repeat bench, same runner, this guard code): 32,448,838,686 B after 30 hard-task
+#    runs, 35,027,442,170 B = 32.62 GiB after 33 brutal-task runs (the PEAK). Log: scratchpad/qwen4/rep3.log.
+# The entry is therefore set from the observed peak, not from run 1: 28.6 GiB weights + 32 MiB per 1k tokens KV is an
+# ESTIMATE split chosen so the formula gives 28.6 + 4.5 (32 MiB x 131.072 x 1.1) + 0.5 compute = 33.6 GiB at 131072,
+# above the 32.62 GiB peak; with the default headroom the floor 28.6 x 1.25 = 35.75 GiB is what the guard reserves.
+# Both stay under the 38.4 GiB limit. The old estimate (disk 33.4 GiB, about 50 GiB at 131072) came from the default KV
+# fallback (inferred from the growth rate; model_info was not read live).
 _MEASURED_WINDOW = 131072     # the measured num_ctx. A larger request is an extrapolation: the override is not applied.
 _MEASURED_RESIDENT: dict[str, tuple[int, int, int, str]] = {
-    "qwen4": (22 * _GIB, 32 * _MIB, 0, "8669a5d169d3bcf633bb3b7fa6e2cfde3ec41d81468e213e4a1738958d256d91"),
+    "qwen4": (int(28.6 * _GIB), 32 * _MIB, 0, "8669a5d169d3bcf633bb3b7fa6e2cfde3ec41d81468e213e4a1738958d256d91"),
 }
 # Unknown model with no metadata: 128 MiB per 1k tokens = 32 layers x 8 KV heads x 128 dim x f16 (an 8B-class GQA
 # dense model). It is deliberately on the high side: over-counting refuses one load, under-counting can OOM the Mac.

@@ -183,7 +183,7 @@ def test_model_info_is_fetched_once_per_model(monkeypatch):
     assert sum(c.endswith("/api/show") for c in fake.calls) == 1
 
 
-# -- qwen4: measured resident size replaces disk size (one run 2026-12-05, num_ctx 131072, ps 22.9 -> 24.8 GiB) ----
+# -- qwen4: measured resident size replaces disk size (2026-12-05, num_ctx 131072: ps 22.9-24.8 GiB, then peak 32.62) --
 QWEN4 = "qwen4"
 QWEN4_DIGEST = "8669a5d169d3bcf633bb3b7fa6e2cfde3ec41d81468e213e4a1738958d256d91"
 QWEN4_DISK = 35891786705                 # /api/tags size of the measured model
@@ -214,12 +214,25 @@ def _qwen4_env(monkeypatch, ctx, digest=QWEN4_DIGEST, ps=None):
     return oa, Fake(monkeypatch, {"11434": ps or []}, {QWEN4: _qwen4_row(digest)}, {QWEN4: QWEN4_INFO})
 
 
+QWEN4_PEAK_GIB = 35027442170 / GIB      # run 2 (rep3.log): `ollama ps` size after 33 brutal-task runs, 32.62 GiB
+
+
 def test_qwen4_is_admitted_at_131072_on_48gib(monkeypatch):
     oa, _ = _qwen4_env(monkeypatch, 131072)
     oa.ensure_fits(QWEN4, SMALL, "t")
     need = oa._RESERVED[(QWEN4, SMALL)][1] / GIB
-    assert need == pytest.approx(27.5)       # headroom floor 22 x 1.25; the KV formula alone is 26.9
-    assert need >= 24.8                      # not below the largest observed `ollama ps` size
+    assert need == pytest.approx(28.6 * 1.25)          # headroom floor; the KV formula alone is 33.6
+    assert QWEN4_PEAK_GIB <= need < 38.4               # not below the observed peak, under the Metal limit
+
+
+def test_qwen4_formula_alone_is_above_the_observed_peak(monkeypatch):
+    monkeypatch.setenv("LLM_ROUTER_MEM_HEADROOM", "1.0")
+    oa, _ = _qwen4_env(monkeypatch, 131072)
+    monkeypatch.setenv("LLM_ROUTER_MEM_HEADROOM", "1.0")
+    oa.ensure_fits(QWEN4, SMALL, "t")
+    need = oa._RESERVED[(QWEN4, SMALL)][1] / GIB
+    assert QWEN4_PEAK_GIB <= need < 38.4
+    assert need == pytest.approx(28.6 + 32 * 131.072 * 1.1 / 1024 + 0.5, abs=0.01)
 
 
 def test_qwen4_override_is_what_made_it_fit(monkeypatch):
@@ -267,7 +280,7 @@ def test_qwen4_digest_comes_from_the_one_tags_request(monkeypatch):
 
 def test_qwen4_refused_when_another_large_model_is_resident(monkeypatch):
     oa, fake = _qwen4_env(monkeypatch, 131072, ps=[row(QWEN, 25)])
-    with pytest.raises(oa.MemoryBudgetExceeded) as exc:           # 23.3 resident + 27.5 > 38.4; default = refuse
+    with pytest.raises(oa.MemoryBudgetExceeded) as exc:           # 23.3 resident + 35.75 > 38.4; default = refuse
         oa.ensure_fits(QWEN4, SMALL, "t")
     assert exc.value.rule == "sum" and QWEN in str(exc.value)
     assert fake.unloaded == []
