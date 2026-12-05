@@ -12,6 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Memory guard over-estimates resident size for `qwen4` (qwen4_moe, nvfp4, MLX runner, Ollama 0.40.21): the guard used the 33.4 GiB on-disk size from `/api/tags` and a GGUF-derived KV term that over-counted (the model has 1,466 layers, 40 blocks, ctx 1,048,576, 56.8B params), computing ~50.3 GiB at num_ctx 131072 and refusing every load. Measured reality (2026-12-05, num_ctx 131072, think false, n=1 run; `ollama ps` size 22.9 → 24.8 GiB, runner footprint 23 → 25 GB; session 042811260038, log: `scratchpad/qwen4/mem/measure.log`): the model's disk size is not its resident size (likely non-text tensors — vision/video tower, MTP/draft heads — are not resident for text use). The fix adds a measured resident-size override (`_MEASURED_RESIDENT`) for `qwen4` so the guard uses 22 GiB resident weights and a 32 MiB/1k KV term, giving ~27.5 GiB at 131072 — well below the 38.4 GiB Metal cap. No other model is affected.
+
 ## [16.2.0] - 2026-12-02
 
 ### Added

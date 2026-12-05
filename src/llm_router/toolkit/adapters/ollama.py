@@ -456,6 +456,16 @@ _SMALL_MODEL_BYTES = 4 * _GIB
 _KV_REGISTRY: dict[str, tuple[int, int]] = {
     "qwen3.6:35b-a3b-coding": (20 * _MIB, 188 * _MIB),
 }
+# bare model name -> (resident weight bytes, KV bytes per 1k tokens, constant state bytes), MEASURED on this machine.
+# For these models the disk size is not the resident size (qwen4: 33.4 GiB on disk, 22.9 GiB resident) and the GGUF
+# metadata derivation over-counts, so the measurement replaces both. Never add a model without a measurement.
+# qwen4 (qwen4_moe, nvfp4, MLX runner, Ollama 0.40.21), 2026-12-05 06:30-06:35Z, num_ctx 131072, think false, n=1 run
+# (2 prompt sizes): `ollama ps` size 22.9 GiB after a short prompt + 1,500 output tokens, 24.8 GiB after a 62,079-token
+# prompt (+~32 MiB per 1k tokens); runner footprint 23 -> 25 GB. Log: scratchpad/qwen4/mem/measure.log (session
+# 042811260038). The 22 GiB weights + 32 MiB/1k + 0.5 GiB compute (x1.1 draft margin on KV) is 26.9 GiB at 131072.
+_MEASURED_RESIDENT: dict[str, tuple[int, int, int]] = {
+    "qwen4": (22 * _GIB, 32 * _MIB, 0),
+}
 # Unknown model with no metadata: 128 MiB per 1k tokens = 32 layers x 8 KV heads x 128 dim x f16 (an 8B-class GQA
 # dense model). It is deliberately on the high side: over-counting refuses one load, under-counting can OOM the Mac.
 _KV_DEFAULT_PER_1K = 128 * _MIB
@@ -518,9 +528,19 @@ def _kv_from_info(info: dict) -> tuple[int, int] | None:
     return int(per_token), state
 
 
+def _measured(name: str) -> tuple[int, int, int] | None:
+    for key, val in _MEASURED_RESIDENT.items():
+        if _same_name(key, name):
+            return val
+    return None
+
+
 def _kv_terms(url: str, name: str, ctx: int, size: float = 0.0) -> tuple[float, str]:
     """(bytes the context window adds on top of the weights, source label) for ``ctx`` tokens:
     KV(ctx) x draft margin + recurrent state + compute buffer."""
+    m = _measured(name)
+    if m is not None:
+        return m[1] * ctx / 1000 * _KV_DRAFT_MARGIN + m[2] + _COMPUTE_BYTES, "measured"
     try:
         derived = _kv_from_info(_show_model_info(url, name))
     except Exception as exc:  # noqa: BLE001
@@ -657,6 +677,9 @@ def _verdict(name: str, base_url: str, allowed: str | None, purpose: str, budget
     if size is None:
         _fail_open("CHZ-FO-MEM-GUARD-SIZE", f"size of {name} on {base_url} unknown ({purpose})")
         return None
+    m = _measured(name)
+    if m is not None:
+        size = m[0]        # measured resident weights replace the disk size (see _MEASURED_RESIDENT)
     extra, kv_src = _kv_terms(base_url, name, want_ctx, size)
     # weights + window (KV + state + compute); the old weights x headroom stays as the floor, never lowered.
     need_bytes = max(size * _headroom(), size + extra)
