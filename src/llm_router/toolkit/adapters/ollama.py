@@ -405,13 +405,20 @@ def _read_ps(url: str) -> list[dict]:
     return [r for r in rows if isinstance(r, dict)]
 
 
+# (url, bare name) -> digest of that model's last /api/tags row (None when the row has none). Written by _tags_size
+# from the one /api/tags request the guard already makes, so the measured-resident gate needs no extra HTTP call.
+_TAG_DIGEST: dict = {}
+
+
 def _tags_size(url: str, name: str) -> int | None:
-    """On-disk size in bytes of ``name`` from ``/api/tags``, or None."""
+    """On-disk size in bytes of ``name`` from ``/api/tags``, or None. Also records the row's digest."""
     with urllib.request.urlopen(urllib.request.Request(f"{url}/api/tags"), timeout=1.5) as resp:  # nosec B310 — validated URL
         rows = json.loads(resp.read()).get("models") or []
     for row in rows:
         if isinstance(row, dict) and _same_name(str(row.get("name") or row.get("model") or ""), name):
             size = row.get("size")
+            digest = row.get("digest")
+            _TAG_DIGEST[(url, _bare(name))] = digest if isinstance(digest, str) and digest else None
             if isinstance(size, (int, float)) and size > 0:
                 return int(size)
     return None
@@ -456,15 +463,19 @@ _SMALL_MODEL_BYTES = 4 * _GIB
 _KV_REGISTRY: dict[str, tuple[int, int]] = {
     "qwen3.6:35b-a3b-coding": (20 * _MIB, 188 * _MIB),
 }
-# bare model name -> (resident weight bytes, KV bytes per 1k tokens, constant state bytes), MEASURED on this machine.
-# For these models the disk size is not the resident size (qwen4: 33.4 GiB on disk, 22.9 GiB resident) and the GGUF
-# metadata derivation over-counts, so the measurement replaces both. Never add a model without a measurement.
-# qwen4 (qwen4_moe, nvfp4, MLX runner, Ollama 0.40.21), 2026-12-05 06:30-06:35Z, num_ctx 131072, think false, n=1 run
-# (2 prompt sizes): `ollama ps` size 22.9 GiB after a short prompt + 1,500 output tokens, 24.8 GiB after a 62,079-token
-# prompt (+~32 MiB per 1k tokens); runner footprint 23 -> 25 GB. Log: scratchpad/qwen4/mem/measure.log (session
-# 042811260038). The 22 GiB weights + 32 MiB/1k + 0.5 GiB compute (x1.1 draft margin on KV) is 26.9 GiB at 131072.
-_MEASURED_RESIDENT: dict[str, tuple[int, int, int]] = {
-    "qwen4": (22 * _GIB, 32 * _MIB, 0),
+# MEASURED resident sizes: bare model name -> (resident weight bytes, KV bytes per 1k tokens, constant state bytes,
+# digest of the measured model). Replaces the disk size and the KV estimate for that exact model only.
+# qwen4:latest (qwen4_moe, nvfp4, MLX runner, Ollama 0.40.21), ONE run on 2026-12-05 06:30-06:35Z, num_ctx 131072, think
+# false, at most 62,379 tokens occupied: `ollama ps` size 22.9 GiB after a short prompt + 1,500 output tokens and
+# 24.8 GiB after a 62,079-token prompt; runner footprint 23 -> 25 GB. Log: scratchpad/qwen4/mem/measure.log (session
+# 042811260038). The split 22 GiB weights + 32 MiB per 1k tokens is an ESTIMATE fitted to those two points, not a
+# measured per-component value. The old estimate (disk 33.4 GiB, ~50 GiB at 131072) came from the default KV fallback
+# (inferred from the growth rate, not observed: model_info was not read live). At 131072 the formula gives
+# 22 + 4.4 (32 MiB x 131.072 x 1.1) + 0.5 compute = 26.9 GiB; the headroom floor 22 x 1.25 = 27.5 GiB is what the
+# guard actually reserves with the default headroom.
+_MEASURED_WINDOW = 131072     # the measured num_ctx. A larger request is an extrapolation: the override is not applied.
+_MEASURED_RESIDENT: dict[str, tuple[int, int, int, str]] = {
+    "qwen4": (22 * _GIB, 32 * _MIB, 0, "8669a5d169d3bcf633bb3b7fa6e2cfde3ec41d81468e213e4a1738958d256d91"),
 }
 # Unknown model with no metadata: 128 MiB per 1k tokens = 32 layers x 8 KV heads x 128 dim x f16 (an 8B-class GQA
 # dense model). It is deliberately on the high side: over-counting refuses one load, under-counting can OOM the Mac.
@@ -528,17 +539,23 @@ def _kv_from_info(info: dict) -> tuple[int, int] | None:
     return int(per_token), state
 
 
-def _measured(name: str) -> tuple[int, int, int] | None:
-    for key, val in _MEASURED_RESIDENT.items():
-        if _same_name(key, name):
-            return val
+def _measured(url: str, name: str, ctx: int) -> tuple[int, int, int] | None:
+    """The measured (weights, KV per 1k, state) for ``name`` when it is the measured build (digest from the
+    /api/tags row; a missing or different digest means no override) and ``ctx`` is within the measured window."""
+    for key, (weights, per_1k, state, digest) in _MEASURED_RESIDENT.items():
+        if not _same_name(key, name):
+            continue
+        seen = _TAG_DIGEST.get((url, _bare(name)))
+        if seen is None or seen.removeprefix("sha256:") != digest or ctx > _MEASURED_WINDOW:
+            return None
+        return weights, per_1k, state
     return None
 
 
-def _kv_terms(url: str, name: str, ctx: int, size: float = 0.0) -> tuple[float, str]:
+def _kv_terms(url: str, name: str, ctx: int, size: float = 0.0,
+              m: tuple[int, int, int] | None = None) -> tuple[float, str]:
     """(bytes the context window adds on top of the weights, source label) for ``ctx`` tokens:
-    KV(ctx) x draft margin + recurrent state + compute buffer."""
-    m = _measured(name)
+    KV(ctx) x draft margin + recurrent state + compute buffer. ``m`` is a measured override from _measured."""
     if m is not None:
         return m[1] * ctx / 1000 * _KV_DRAFT_MARGIN + m[2] + _COMPUTE_BYTES, "measured"
     try:
@@ -580,6 +597,7 @@ def _metal_cap_gib(total_gib: float) -> float | None:
 
 
 def _target_size(url: str, name: str) -> int | None:
+    _TAG_DIGEST.pop((url, _bare(name)), None)      # a digest from an earlier call must not outlive a failed /api/tags
     for fetch in (_tags_size, _show_size):
         try:
             size = fetch(url, name)
@@ -677,10 +695,10 @@ def _verdict(name: str, base_url: str, allowed: str | None, purpose: str, budget
     if size is None:
         _fail_open("CHZ-FO-MEM-GUARD-SIZE", f"size of {name} on {base_url} unknown ({purpose})")
         return None
-    m = _measured(name)
+    m = _measured(base_url, name, want_ctx)
     if m is not None:
         size = m[0]        # measured resident weights replace the disk size (see _MEASURED_RESIDENT)
-    extra, kv_src = _kv_terms(base_url, name, want_ctx, size)
+    extra, kv_src = _kv_terms(base_url, name, want_ctx, size, m)
     # weights + window (KV + state + compute); the old weights x headroom stays as the floor, never lowered.
     need_bytes = max(size * _headroom(), size + extra)
     need = need_bytes / _GIB
