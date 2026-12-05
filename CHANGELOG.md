@@ -12,6 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Memory guard: `qwen4` (qwen4_moe, nvfp4, MLX runner, Ollama 0.40.21) was refused at every window. The guard sized it from the 33.4 GiB on-disk size plus a KV term that grew about 128 MiB per 1k tokens (the default fallback, inferred from the growth rate; `model_info` was not read live), about 50 GiB at num_ctx 131072 against a 38.4 GiB limit. Two runs at num_ctx 131072 (think false) show that `ollama ps` size grows with use: 22.9 GiB after a short prompt and 24.8 GiB after a 62,079-token prompt (2026-12-05 06:30-06:35Z, up to 62,379 tokens occupied; `scratchpad/qwen4/mem/measure.log`), then 32,448,838,686 B after 30 hard-task runs and 35,027,442,170 B = 32.62 GiB after 33 brutal-task runs (2026-12-05 08:56-09:12Z, 3-repeat bench; `scratchpad/qwen4/rep3.log`). A measured-resident entry (`_MEASURED_RESIDENT`) now replaces the estimate, set from the observed peak: 28.6 GiB weights + 32 MiB per 1k tokens, a split estimated to land above 32.62 GiB. At 131072 the formula gives 33.6 GiB and, with the default headroom, the guard reserves 35.75 GiB (28.6 x 1.25 floor), under the 38.4 GiB limit. It applies only to the model whose `/api/tags` digest is `8669a5d1...d256d91` (read from the request the guard already makes) and only for windows up to 131072; a different or missing digest, or a larger window, keeps the old estimate and refusal. No other model is affected. Known pre-existing gap, not changed here: the same runs grew qwen3.6 to 34.77 GiB against its 26.78 GiB guard estimate. Limits: one machine, 3 repeats, no window above 131072 measured.
+
 ## [16.2.0] - 2026-12-02
 
 ### Added
