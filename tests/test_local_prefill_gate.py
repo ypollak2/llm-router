@@ -77,10 +77,36 @@ def test_model_or_window_change_reads_as_fully_uncached():
         assert ei.value.fields["prefill_est"] == ei.value.fields["prefill_total_est"]
 
 
-def test_limit_zero_computes_and_records_nothing():
+def test_limit_zero_still_records_the_prefix_and_marks_the_dispatch():
     st = pg.runner(URL)
     tk = st.enter()
-    assert st.dispatch(tk, _payload(msgs=["a" * 4000]), 0) is None and st.resident is None and not tk.dispatched
+    assert st.dispatch(tk, _payload(msgs=["a" * 4000]), 0) is None          # no ledger fields: admission is off
+    assert st.resident == pg.fingerprint_payload(_payload(msgs=["a" * 4000])) and tk.dispatched
+    st.exit(tk, now=5.0)
+    assert st.last_done == 5.0
+
+
+def test_another_model_with_admission_off_evicts_a_flagged_models_prefix(monkeypatch):
+    """qwen4 step, then model X (gate off) dispatches on the same runner, then a large qwen4 step: refused."""
+    async def run():
+        flagged = lambda c: Q._backend(c)  # noqa: E731
+        other = Q._backend(CapClient())
+        other.model = "other:1b"                                          # no default threshold: admission off
+        monkeypatch.setattr(pg, "SLOW_PREFILL", frozenset({"qwen3-coder:30b"}))   # the test backend's model is "flagged"
+        await flagged(CapClient()).complete(_body("a " * 30000), 30.0)
+        assert pg.max_prefill_tokens(other.model) == 0
+        await other.complete(_body("x " * 30000), 30.0)                    # evicts a's prefix, gate off for this model
+        with pytest.raises(pg.PrefillRefused):
+            await flagged(CapClient()).complete(_body("a " * 30000, "next"), 30.0)
+        _limit(monkeypatch, 0)
+        await other.probe(5.0)                                            # probe/warm-up of an unflagged model counts too
+
+    asyncio.run(run())
+
+
+def test_aliases_of_one_runner_share_state():
+    assert pg.runner("http://localhost:11434") is pg.runner("http://127.0.0.1:11434")
+    assert pg.runner("http://localhost:11434") is not pg.runner("http://localhost:11435")
 
 
 def test_background_dispatch_records_but_never_refuses():
@@ -179,10 +205,10 @@ def test_resident_fingerprint_equals_the_exact_payload_sent_billing_header_inclu
     assert pg.runner(URL).resident == pg.fingerprint_payload(sent)
 
 
-def test_flag_off_no_fields_no_state(monkeypatch):
+def test_flag_off_adds_no_ledger_fields_but_tracks_the_prefix(monkeypatch):
     c = CapClient()
     _m, _e, usage = asyncio.run(_be(c).complete(_body("hello " * 300), 30.0))
-    assert "prefill" not in usage and pg.runner(URL).resident is None
+    assert "prefill" not in usage and pg.runner(URL).resident is not None
 
 
 def test_failed_dispatch_still_updates_the_resident_fingerprint(monkeypatch):

@@ -139,11 +139,10 @@ class RunnerState:
     def dispatch(self, ticket: Ticket, payload: dict, limit: int, *, refuse: bool = True,
                  now: float | None = None) -> dict | None:
         """Called by an entered request that holds the slot, just before it sends. Sets the resident prefix to this
-        request's. Returns ledger fields (None when ``limit`` is 0: nothing is computed or recorded). With
-        ``refuse`` False (warm-up, probe) it only records. Raises PrefillRefused, leaving the resident prefix and the
+        request's whatever ``limit`` is: the runner holds that prefix even when admission is off for this model
+        (another model's request evicts a flagged model's prefix unseen otherwise). Returns ledger fields (None when
+        ``limit`` is 0). With ``refuse`` False (warm-up, probe) or ``limit`` 0 it only records. Raises PrefillRefused, leaving the resident prefix and the
         idle clock untouched, when the uncached part exceeds ``limit`` and the runner is not idle."""
-        if limit <= 0:
-            return None
         fp = fingerprint_payload(payload)
         t = time.monotonic() if now is None else now
         with self._lock:
@@ -161,11 +160,11 @@ class RunnerState:
             quiet = self.inflight <= 1
             idle = quiet and (res is None or self.last_done is None or t - self.last_done >= IDLE_S)
             fields = {"prefill_est": est, "prefill_max": limit, "prefill_total_est": total}
-            if refuse and est > limit and not idle:
+            if limit > 0 and refuse and est > limit and not idle:
                 raise PrefillRefused(fields)
             self.resident = fp
             ticket.dispatched = True
-            return fields
+            return fields if limit > 0 else None
 
 
 _RUNNERS: dict[str, RunnerState] = {}
@@ -173,8 +172,16 @@ _RUNNERS_LOCK = threading.Lock()
 
 
 def runner(base_url: str) -> RunnerState:
+    """The state of one runner, keyed like the local queue keys it (``local_gate.canonical_url``), so every alias of
+    the same server shares one resident prefix and one in-flight count."""
+    from llm_router.toolkit.local_gate import canonical_url
+
+    try:
+        key = canonical_url(base_url)
+    except Exception:  # noqa: BLE001 - an unparsable URL keeps its own raw key
+        key = base_url
     with _RUNNERS_LOCK:
-        st = _RUNNERS.get(base_url)
+        st = _RUNNERS.get(key)
         if st is None:
-            st = _RUNNERS[base_url] = RunnerState()
+            st = _RUNNERS[key] = RunnerState()
         return st
