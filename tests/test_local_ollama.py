@@ -1128,3 +1128,97 @@ def test_service_pins_one_parallel_slot_and_the_window_on_both_platforms():
         assert f"<key>{env[0]}</key><string>{env[1]}</string>" in plist, env
         assert f"Environment={env[0]}={env[1]}" in unit, env
     assert lo.WINDOW == 131072
+
+
+# ── setup-local --ensure ─────────────────────────────────────────────────────
+
+def _ensure(box, tmp_path, *, kill=False, fits=lambda m, w: None, peers=("http://127.0.0.1:11434",)):
+    kp = tmp_path / "kill"
+    if kill:
+        kp.write_text("")
+    return sl.run_ensure(fetch=box.fetch, post=box.post, peer_urls=list(peers), kill_path=kp, fits=fits)
+
+
+def test_ensure_already_resident_posts_nothing_restarts_nothing_logs_nothing(tmp_path, capsys):
+    _fresh_sentinel()
+    box = Box()
+    box.up = box.resident = True
+    assert _ensure(box, tmp_path) == 0
+    assert capsys.readouterr().out.strip() == "already_resident"
+    assert box.posts == [] and box.commands == [] and not (_state_dir() / "logs" / "local-ollama-preload.log").exists()
+
+
+def test_ensure_loads_once_with_keep_alive_and_window_and_never_restarts_the_proxy(tmp_path, capsys):
+    _fresh_sentinel()
+    box = Box()
+    box.up = True
+    assert _ensure(box, tmp_path) == 0
+    assert capsys.readouterr().out.strip() == "loaded"
+    assert len(box.posts) == 1 and box.commands == []
+    url, body = box.posts[0]
+    assert url == f"{lo.URL}/api/generate" and body["keep_alive"] == -1
+    assert body["model"] == lo.active_model() and body["options"]["num_ctx"] == lo.active_window()
+    assert "ensure rc=0 loaded" in _log_text()
+    assert _ensure(box, tmp_path) == 0 and len(box.posts) == 1  # idempotent: second run is already_resident
+
+
+def test_ensure_respects_the_kill_switch(tmp_path, capsys):
+    _fresh_sentinel()
+    box = Box()
+    box.up = True
+    assert _ensure(box, tmp_path, kill=True) == 0
+    assert capsys.readouterr().out.strip() == "skipped_kill_switch" and box.posts == []
+
+
+def test_ensure_skips_when_the_default_server_holds_a_model(tmp_path, capsys):
+    _fresh_sentinel()
+    box = Box(peer_models=[{"model": "qwen3-coder:30b", "size": 1e9}])
+    box.up = True
+    assert _ensure(box, tmp_path) == 0
+    assert capsys.readouterr().out.strip() == "skipped_peer_resident" and box.posts == []
+    assert any(u == "http://127.0.0.1:11434/api/ps" for u in box.fetched)  # both ports read in the same call
+
+
+def test_ensure_never_displaces_another_model_on_11435(tmp_path, capsys):
+    _fresh_sentinel()
+    box = Box()
+    box.up = True
+    box.fetch_orig = box.fetch
+    box.fetch = lambda url: ({"models": [{"model": "other:1b"}]} if url == f"{lo.URL}/api/ps" else box.fetch_orig(url))
+    assert _ensure(box, tmp_path) == 0
+    assert capsys.readouterr().out.strip() == "skipped_other_model_resident" and box.posts == []
+
+
+def test_ensure_memory_guard_refusal_and_server_down_and_unset(tmp_path, capsys):
+    _fresh_sentinel()
+    box = Box()
+    box.up = True
+    assert _ensure(box, tmp_path, fits=lambda m, w: "MemoryBudgetExceeded: no") == 0
+    assert capsys.readouterr().out.strip() == "skipped_memory" and box.posts == []
+    down = Box()
+    assert _ensure(down, tmp_path) == 0 and capsys.readouterr().out.strip() == "skipped_server_down"
+    assert down.posts == []
+
+
+def test_ensure_without_setup_is_a_clean_skip(tmp_path, capsys):
+    box = Box()
+    box.up = True
+    assert _ensure(box, tmp_path) == 0
+    assert capsys.readouterr().out.strip() == "skipped_not_set_up" and box.posts == []
+
+
+def test_ensure_failed_load_and_exceptions_are_non_zero_and_change_nothing(tmp_path, capsys):
+    _fresh_sentinel()
+    box = Box()
+    box.up = True
+    box.post = lambda url, body: None
+    assert _ensure(box, tmp_path) == 1 and "did not load" in capsys.readouterr().err
+    def boom(m, w):
+        raise RuntimeError("x")
+    assert _ensure(box, tmp_path, fits=boom) == 1
+
+
+def test_cli_ensure_flag_dispatches_to_run_ensure(monkeypatch):
+    seen = []
+    monkeypatch.setattr(sl, "run_ensure", lambda **kw: seen.append(kw) or 0)
+    assert sl.cmd_setup_local(["--ensure"]) == 0 and len(seen) == 1

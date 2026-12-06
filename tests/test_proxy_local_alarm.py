@@ -62,6 +62,48 @@ def test_kill_switch_raises_after_30_min_and_clears(tmp_path):
     assert _codes(tmp_path) == []
 
 
+def test_model_down_raises_after_300s_disabled_and_clears_on_enable(tmp_path):
+    clk = Clock()
+    a = LocalAlarm(tmp_path, clock=clk)
+    ev = lambda: a.evaluate(kill_path=None, backend_open_s=None, quality_open=False)  # noqa: E731
+    a.note_local_state(True)
+    clk.t += 299
+    a.note_local_state(True)  # still disabled: the timer must not restart
+    assert ev() == []
+    clk.t += 1
+    assert ev() == ["model_down"]
+    assert _state(tmp_path)["active"] == [{"code": "model_down", "since": 1_000_000.0}]
+    a.note_local_state(False)
+    assert ev() == []
+    assert [(x["code"], x["event"]) for x in _log(tmp_path)] == [("model_down", "raise"), ("model_down", "clear")]
+
+
+def test_model_down_blip_resets_the_timer_and_maintenance_silences(tmp_path):
+    clk = Clock()
+    a = LocalAlarm(tmp_path, clock=clk)
+    a.note_local_state(True)
+    clk.t += 200
+    a.note_local_state(False)  # back up for one step
+    clk.t += 200
+    a.note_local_state(True)
+    clk.t += 200
+    assert a.evaluate(kill_path=None, backend_open_s=None, quality_open=False) == []
+    clk.t += 100
+    (tmp_path / "local_alarm_maintenance.json").write_text(json.dumps({"maintenance_until": clk.t + 60}))
+    assert a.evaluate(kill_path=None, backend_open_s=None, quality_open=False) == ["model_down"]
+    assert _state(tmp_path)["silenced"] is True
+
+
+def test_model_down_statusline_segment(tmp_path, monkeypatch):
+    monkeypatch.setenv("LLM_ROUTER_HOME", str(tmp_path))
+    clk = Clock(1_000_000.0)
+    a = LocalAlarm(tmp_path, clock=clk)
+    a.note_local_state(True)
+    clk.t += 360
+    a.evaluate(kill_path=None, backend_open_s=None, quality_open=False)
+    assert surface_status.local_alarm_segment(now=clk.t + 60) == "LOCAL DOWN model_down 7m"
+
+
 def test_backend_breaker_after_15_min(tmp_path):
     clk = Clock()
     a = LocalAlarm(tmp_path, clock=clk)

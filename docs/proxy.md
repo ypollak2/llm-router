@@ -1312,3 +1312,43 @@ serving and logs `llm-router proxy: local-agent ENABLED after N s (preflight pas
 fast path. One
 line per run goes to `~/.llm-router/logs/local-ollama-preload.log`. Setup writes the preload job's file
 but does not start it; uninstall removes both jobs.
+
+### Keeping the local model resident (`setup-local --ensure`, optional LaunchAgent)
+
+`llm-router setup-local --ensure` is idempotent. If the profile's model is already in :11435 `/api/ps` it prints
+`already_resident` and does nothing. Otherwise it loads that one model (`keep_alive -1`, the profile's `num_ctx`) when
+(a) `~/.llm-router/local_agent_kill` does not exist (an operator stop is respected), (b) no model is resident on :11434
+(or any `QUALITY_GATE_PEER_OLLAMA_URLS` peer) and none other on :11435, and (c) the memory guard
+(`ensure_fits`) passes. Else it prints `skipped_<reason>` (`not_set_up`, `cloud_only`, `server_down`, `kill_switch`,
+`other_model_resident`, `peer_resident`, `memory`) and exits 0; a load that did not take, or an exception, exits 1. It
+never restarts the proxy (the recovery loop re-enables local serving within 30 s), never kills a process and appends one
+line per non-trivial run to `~/.llm-router/logs/local-ollama-preload.log`. With `LLM_ROUTER_LOCAL_ALARM=1`, a model that
+stays unavailable for 300 s raises `model_down` (statusline `LOCAL DOWN model_down <min>m`).
+
+To run it every 2 minutes, save as `~/Library/LaunchAgents/com.llm_router.local-ollama-ensure.plist`
+(replace `PY` with the live venv python and `HOME` with the home directory):
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>com.llm_router.local-ollama-ensure</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>PY</string><string>-m</string><string>llm_router.cli</string>
+        <string>setup-local</string><string>--ensure</string>
+    </array>
+    <key>RunAtLoad</key><true/>
+    <key>StartInterval</key><integer>120</integer>
+    <key>StandardOutPath</key><string>HOME/.llm-router/logs/local-ollama-ensure.out.log</string>
+    <key>StandardErrorPath</key><string>HOME/.llm-router/logs/local-ollama-ensure.err.log</string>
+</dict>
+</plist>
+```
+
+Install: `plutil -lint <plist> && launchctl bootstrap gui/$(id -u) <plist>`. Verify: `launchctl print
+gui/$(id -u)/com.llm_router.local-ollama-ensure | grep -E "state|runs|last exit"`, then `tail
+~/.llm-router/logs/local-ollama-ensure.out.log` (expect `already_resident`). Remove: `launchctl bootout
+gui/$(id -u)/com.llm_router.local-ollama-ensure`. To stop the model on purpose, `touch ~/.llm-router/local_agent_kill`
+first, or the job reloads it only if the kill-switch file is missing.
