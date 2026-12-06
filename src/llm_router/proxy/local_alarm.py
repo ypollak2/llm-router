@@ -11,7 +11,8 @@ Alarm codes:
                     (measured from when the breaker opened, ``BackendHealth.open_for``)
 ``quality_breaker`` the quality breaker is open
 ``model_down``      local serving was refused as disabled (``LocalModeState.disabled``: the model was not resident
-                    at start or after a recovery check) at every step for at least ``DOWN_AFTER_S``. Needed
+                    at start or at a recovery check) at every step for at least ``DOWN_AFTER_S``, kill switch absent.
+                    A model lost mid-run is not seen here (residency is checked at start only). Needed
                     because ``preflight_refused`` is not a ``no_local`` candidate. Inert with the flag off.
 ``no_local``        in the last ``WINDOW_S`` there were >= ``NO_LOCAL_MIN`` eligible candidate steps and none was
                     served local (structural refusals such as media or an over-cap prompt are not candidates)
@@ -127,7 +128,9 @@ class LocalAlarm:
             active[BACKEND_BREAKER] = self.since.get(BACKEND_BREAKER, now - backend_open_s)
         if quality_open:
             active[QUALITY_BREAKER] = self.since.get(QUALITY_BREAKER, now)
-        if self._down_since is not None and now - self._down_since >= DOWN_AFTER_S:
+        # The kill-switch file means "leave it down on purpose": the kill_switch alarm owns that case.
+        killed = kill_path is not None and kill_path.exists()
+        if self._down_since is not None and not killed and now - self._down_since >= DOWN_AFTER_S:
             active[MODEL_DOWN] = self._down_since
         while self.steps and now - self.steps[0][0] > WINDOW_S:
             self.steps.popleft()

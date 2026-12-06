@@ -1132,11 +1132,11 @@ def test_service_pins_one_parallel_slot_and_the_window_on_both_platforms():
 
 # ── setup-local --ensure ─────────────────────────────────────────────────────
 
-def _ensure(box, tmp_path, *, kill=False, fits=lambda m, w: None, peers=("http://127.0.0.1:11434",)):
+def _ensure(box, tmp_path, *, kill=False, fits=lambda m, w: None, peers=("http://127.0.0.1:11434",), total_gb=None):
     kp = tmp_path / "kill"
     if kill:
         kp.write_text("")
-    return sl.run_ensure(fetch=box.fetch, post=box.post, peer_urls=list(peers), kill_path=kp, fits=fits)
+    return sl.run_ensure(fetch=box.fetch, post=box.post, peer_urls=list(peers), total_gb=total_gb, kill_path=kp, fits=fits)
 
 
 def test_ensure_already_resident_posts_nothing_restarts_nothing_logs_nothing(tmp_path, capsys):
@@ -1170,13 +1170,46 @@ def test_ensure_respects_the_kill_switch(tmp_path, capsys):
     assert capsys.readouterr().out.strip() == "skipped_kill_switch" and box.posts == []
 
 
-def test_ensure_skips_when_the_default_server_holds_a_model(tmp_path, capsys):
+def test_ensure_skips_when_the_default_server_holds_the_same_model(tmp_path, capsys):
     _fresh_sentinel()
-    box = Box(peer_models=[{"model": "qwen3-coder:30b", "size": 1e9}])
+    box = Box(peer_models=[{"model": lo.active_model(), "size": 1e9}])
     box.up = True
     assert _ensure(box, tmp_path) == 0
     assert capsys.readouterr().out.strip() == "skipped_peer_resident" and box.posts == []
     assert any(u == "http://127.0.0.1:11434/api/ps" for u in box.fetched)  # both ports read in the same call
+
+
+def test_ensure_fails_closed_when_a_peer_ps_is_unreadable(tmp_path, capsys):
+    _fresh_sentinel()
+    box = Box()
+    box.up = True
+    orig = box.fetch
+    box.fetch = lambda url: None if url.startswith("http://127.0.0.1:11434") else orig(url)
+    assert _ensure(box, tmp_path) == 0
+    assert capsys.readouterr().out.strip() == "skipped_peer_unreadable" and box.posts == []
+
+
+def test_ensure_applies_the_preload_peer_memory_rule(tmp_path, capsys):
+    _fresh_sentinel()
+    box = Box(peer_models=[{"model": "big:70b", "size": 30 * 1024**3}])
+    box.up = True
+    assert _ensure(box, tmp_path, total_gb=48.0) == 0
+    assert capsys.readouterr().out.strip() == "skipped_peer_conflict" and box.posts == []
+    small = Box(peer_models=[{"model": "tiny:1b", "size": 1 * 1024**3}])
+    small.up = True
+    assert _ensure(small, tmp_path, total_gb=48.0) == 0 and len(small.posts) == 1
+
+
+def test_default_fits_runs_the_guard_in_refuse_mode_and_restores_the_env(monkeypatch):
+    from llm_router.toolkit.adapters import ollama as oa
+    seen = []
+    monkeypatch.setattr(oa, "ensure_fits", lambda *a, **k: seen.append(os.environ.get("LLM_ROUTER_MEM_ON_PRESSURE")))
+    monkeypatch.setenv("LLM_ROUTER_MEM_ON_PRESSURE", "evict")
+    assert sl._default_fits("m", 1) is None
+    assert seen == ["refuse"] and os.environ["LLM_ROUTER_MEM_ON_PRESSURE"] == "evict"
+    monkeypatch.delenv("LLM_ROUTER_MEM_ON_PRESSURE")
+    sl._default_fits("m", 1)
+    assert "LLM_ROUTER_MEM_ON_PRESSURE" not in os.environ
 
 
 def test_ensure_never_displaces_another_model_on_11435(tmp_path, capsys):
@@ -1219,6 +1252,8 @@ def test_ensure_failed_load_and_exceptions_are_non_zero_and_change_nothing(tmp_p
 
 
 def test_cli_ensure_flag_dispatches_to_run_ensure(monkeypatch):
+    from llm_router import hardware
     seen = []
+    monkeypatch.setattr(hardware, "probe", lambda: {"total_gb": 48.0})
     monkeypatch.setattr(sl, "run_ensure", lambda **kw: seen.append(kw) or 0)
-    assert sl.cmd_setup_local(["--ensure"]) == 0 and len(seen) == 1
+    assert sl.cmd_setup_local(["--ensure"]) == 0 and len(seen) == 1 and seen[0]["total_gb"] == 48.0

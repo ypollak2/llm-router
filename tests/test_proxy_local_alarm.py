@@ -94,6 +94,17 @@ def test_model_down_blip_resets_the_timer_and_maintenance_silences(tmp_path):
     assert _state(tmp_path)["silenced"] is True
 
 
+def test_model_down_never_fires_while_the_kill_switch_file_exists(tmp_path):
+    clk, kill = Clock(), tmp_path / "kill"
+    a = LocalAlarm(tmp_path, clock=clk)
+    a.note_local_state(True)
+    clk.t += 400
+    kill.write_text("")
+    assert a.evaluate(kill_path=kill, backend_open_s=None, quality_open=False) == []
+    kill.unlink()
+    assert a.evaluate(kill_path=kill, backend_open_s=None, quality_open=False) == ["model_down"]
+
+
 def test_model_down_statusline_segment(tmp_path, monkeypatch):
     monkeypatch.setenv("LLM_ROUTER_HOME", str(tmp_path))
     clk = Clock(1_000_000.0)
@@ -229,3 +240,24 @@ async def test_alarm_exception_never_fails_the_request(env, tmp_path, monkeypatc
     app = env.app(Backend(_ollama("", [_call("Bash", {"command": "x"})])))
     r = await _post(app, _first_call())
     assert r.status_code == 200 and env.rows()[0]["decision"] == "served"
+
+
+async def test_proxy_feeds_the_alarm_local_state_when_the_flag_is_on(env, tmp_path, monkeypatch):
+    """Wiring: removing ``alarm.note_local_state(...)`` in proxy/server.py makes this fail."""
+    monkeypatch.setenv("LLM_ROUTER_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("LLM_ROUTER_LOCAL_ALARM", "1")
+    seen = []
+    monkeypatch.setattr(LocalAlarm, "note_local_state", lambda self, disabled: seen.append(disabled))
+    app = env.app(Backend(_ollama("", [_call("Bash", {"command": "x"})])))
+    assert (await _post(app, _first_call())).status_code == 200
+    assert seen == [False]
+
+
+async def test_proxy_alarm_stays_inert_with_the_flag_off(env, tmp_path, monkeypatch):
+    monkeypatch.setenv("LLM_ROUTER_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("LLM_ROUTER_LOCAL_ALARM", raising=False)
+    seen = []
+    monkeypatch.setattr(LocalAlarm, "note_local_state", lambda self, disabled: seen.append(disabled))
+    app = env.app(Backend(_ollama("", [_call("Bash", {"command": "x"})])))
+    assert (await _post(app, _first_call())).status_code == 200
+    assert seen == []

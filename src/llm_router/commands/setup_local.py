@@ -307,20 +307,32 @@ def _default_fits(model: str, window: int) -> str | None:
     """None when the memory guard lets ``model`` load on :11435 at ``window``, else why not."""
     from llm_router.toolkit.adapters import ollama as oa
 
+    # --ensure must never unload anything: force the guard's refuse mode for this call (the default is evict
+    # when LLM_ROUTER_LOCAL_MODEL is set), then restore the caller's value.
+    key = "LLM_ROUTER_MEM_ON_PRESSURE"
+    prev = os.environ.get(key)
+    os.environ[key] = "refuse"
     try:
         oa.ensure_fits(model, lo.URL, "setup-local --ensure", num_ctx=window)
     except Exception as exc:  # noqa: BLE001 - LocalModelConflict, MemoryBudgetExceeded, CloudOnly: all mean "do not load"
         return f"{type(exc).__name__}: {exc}"[:200]
+    finally:
+        if prev is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = prev
     return None
 
 
-def run_ensure(*, fetch, post, peer_urls: list[str], kill_path: Path | None = None, fits=_default_fits) -> int:
+def run_ensure(*, fetch, post, peer_urls: list[str], total_gb: float | None = None, kill_path: Path | None = None,
+               fits=_default_fits) -> int:
     """``setup-local --ensure``: load the configured single model when it is not resident on :11435.
 
     Idempotent and conservative: it never restarts the proxy, never kills a process and never loads any model but
     ``lo.active_model()``. It loads only when (a) the kill-switch file is absent (an operator stop is respected),
-    (b) no model is resident on :11434 (or any other peer server) and :11435 holds no other model, and (c) the
-    memory guard says it fits. Prints one status line (``already_resident`` | ``loaded`` | ``skipped_<reason>``);
+    (b) every peer server (:11434 ...) answers ``/api/ps`` (an unreadable one fails closed), none holds this model,
+    the 75%-of-RAM peer rule of ``--preload`` passes, and :11435 holds no other model, and (c) the memory guard,
+    run in refuse mode (nothing is ever unloaded), says it fits. Prints one status line (``already_resident`` | ``loaded`` | ``skipped_<reason>``);
     exit 0 for all of those, 1 for a load that did not take or an unexpected error. ``already_resident`` is not logged.
     """
     def done(rc: int, status: str) -> int:
@@ -350,9 +362,16 @@ def run_ensure(*, fetch, post, peer_urls: list[str], kill_path: Path | None = No
             return done(0, "skipped_kill_switch")
         if held:
             return done(0, "skipped_other_model_resident")
-        for url in peer_urls:
-            if url.rstrip("/") != lo.URL and (fetch(f"{url.rstrip('/')}/api/ps") or {}).get("models"):
-                return done(0, "skipped_peer_resident")
+        peers = [u for u in peer_urls if u.rstrip("/") != lo.URL]
+        for url in peers:
+            pps = fetch(f"{url.rstrip('/')}/api/ps")
+            if pps is None:  # timeout / error: we cannot prove the other server is empty, so fail closed
+                return done(0, "skipped_peer_unreadable")
+            if model in [m.get("model") or m.get("name") for m in pps.get("models", []) or []]:
+                return done(0, "skipped_peer_resident")  # never the same model on two servers
+        conflict = lo.peer_conflict(peers, fetch, total_gb, model=model)  # same 75%-of-RAM rule as --preload
+        if conflict:
+            return done(0, f"skipped_peer_conflict ({conflict[:160]})")
         why = fits(model, window)
         if why:
             return done(0, f"skipped_memory ({why})")
@@ -410,7 +429,8 @@ def cmd_setup_local(args: list[str]) -> int:
     from llm_router import hardware, model_pull
 
     if "--ensure" in args:
-        return run_ensure(fetch=_real_fetch, post=_real_post, peer_urls=lo.peer_urls())
+        return run_ensure(fetch=_real_fetch, post=_real_post, peer_urls=lo.peer_urls(),
+                          total_gb=(hardware.probe() or {}).get("total_gb"))
 
     if "--preload" in args:
         return run_preload(system=platform.system(), home=Path.home(), probe_fn=hardware.probe,
