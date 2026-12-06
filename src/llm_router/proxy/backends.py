@@ -406,7 +406,7 @@ class OllamaBackend:
         try:
             # Cache-aware admission, while holding the slot: judged against the prefix the runner really holds.
             # Only interactive steps are refused (a background warm-up exists to load a prefix); all update it.
-            limit = prefill_gate.max_prefill_tokens(self.model)
+            limit = prefill_gate.max_prefill_tokens(payload.get("model") or self.model)  # PayloadPack may swap the model
             prefill_fields = st.dispatch(tk, payload, limit, refuse=priority == "interactive")
         except BaseException:
             if adm is not None:

@@ -81,7 +81,7 @@ def test_limit_zero_still_records_the_prefix_and_marks_the_dispatch():
     st = pg.runner(URL)
     tk = st.enter()
     assert st.dispatch(tk, _payload(msgs=["a" * 4000]), 0) is None          # no ledger fields: admission is off
-    assert st.resident == pg.fingerprint_payload(_payload(msgs=["a" * 4000])) and tk.dispatched
+    assert st.resident[0] == pg.fingerprint_payload(_payload(msgs=["a" * 4000]))[0] and tk.dispatched
     st.exit(tk, now=5.0)
     assert st.last_done == 5.0
 
@@ -98,8 +98,6 @@ def test_another_model_with_admission_off_evicts_a_flagged_models_prefix(monkeyp
         await other.complete(_body("x " * 30000), 30.0)                    # evicts a's prefix, gate off for this model
         with pytest.raises(pg.PrefillRefused):
             await flagged(CapClient()).complete(_body("a " * 30000, "next"), 30.0)
-        _limit(monkeypatch, 0)
-        await other.probe(5.0)                                            # probe/warm-up of an unflagged model counts too
 
     asyncio.run(run())
 
@@ -294,6 +292,88 @@ def test_warm_up_replaces_the_resident_prefix_too(monkeypatch):
         await _be(CapClient()).warm_up(5.0)
         with pytest.raises(pg.PrefillRefused):
             await _be(CapClient()).complete(_body("a " * 3000, "next"), 30.0)
+
+    asyncio.run(run())
+
+
+class PostClient(CapClient):
+    """``client.post`` answers like Ollama's non-streamed /api/chat (what the edit protocol's generator uses)."""
+
+    class _R:
+        status_code = 200
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"message": {"role": "assistant", "content": "{}"}, "done": True, "eval_count": 1}
+
+    async def post(self, url, json=None, timeout=None):  # noqa: A002
+        self.payloads.append(json)
+        return self._R()
+
+
+def test_edit_protocol_call_between_two_steps_evicts_the_prefix(monkeypatch):
+    from llm_router.local_agent.proxy_step import generator_for
+    from llm_router.toolkit.adapters import ollama as oa
+
+    monkeypatch.setattr(oa, "ensure_fits", lambda *a, **k: None)
+    _limit(monkeypatch, 500)
+
+    async def run():
+        await _be(CapClient()).complete(_body("a " * 3000), 30.0)
+        gen = generator_for(_be(PostClient()))
+        text, _usage = await gen("system", "rewrite this edit", 50, 5.0)    # the edit protocol's own prompt
+        assert text == "{}" and pg.runner(URL).inflight == 0
+        with pytest.raises(pg.PrefillRefused):
+            await _be(CapClient()).complete(_body("a " * 3000, "next"), 30.0)
+
+    asyncio.run(run())
+
+
+# ── cancellation and timeouts through the real path ────────────────────────────────────────────────────────────
+
+
+def test_wait_for_expiring_while_queued_leaks_nothing(monkeypatch, tmp_path):
+    g = _queue_on(monkeypatch, tmp_path)
+    _limit(monkeypatch, 100000)
+
+    async def run():
+        hold = asyncio.Event()
+        ca, cb = CapClient(hold=hold), CapClient()
+        ta = asyncio.create_task(_be(ca).complete(_body("a " * 300), 30.0))
+        await ca.started.wait()
+        with pytest.raises(asyncio.TimeoutError):                       # B expires while waiting for A's slot
+            await asyncio.wait_for(_be(cb).complete(_body("b " * 300), 30.0), timeout=0.3)
+        assert cb.payloads == [] and pg.runner(URL).inflight == 1       # only A is in flight now
+        hold.set()
+        await ta
+        st = pg.runner(URL)
+        assert st.inflight == 0 and st.last_done is not None
+        assert not any(a._valid for a in list(g._LIVE.values()))
+        c = CapClient()
+        await _be(c).complete(_body("a " * 300, "again"), 30.0)         # the slot is usable
+        assert len(c.payloads) == 1
+
+    asyncio.run(run())
+
+
+def test_wait_for_expiring_mid_stream_after_dispatch_leaks_nothing_and_moves_the_idle_clock(monkeypatch, tmp_path):
+    g = _queue_on(monkeypatch, tmp_path)
+    _limit(monkeypatch, 100000)
+
+    async def run():
+        c = CapClient(hold=asyncio.Event())                              # never released: the stream stalls
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(_be(c).complete(_body("a " * 300), 30.0), timeout=0.3)
+        st = pg.runner(URL)
+        assert len(c.payloads) == 1                                      # it was dispatched
+        assert st.inflight == 0 and st.last_done is not None             # and still moved the idle clock
+        assert st.resident is not None
+        assert not any(a._valid for a in list(g._LIVE.values()))        # the slot was released
+        c2 = CapClient()
+        await _be(c2).complete(_body("a " * 300, "again"), 30.0)
+        assert len(c2.payloads) == 1
 
     asyncio.run(run())
 

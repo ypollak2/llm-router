@@ -70,10 +70,15 @@ def generator_for(backend) -> capability.GenerateFn:
         if getattr(backend, "keep_alive", None) is not None:
             payload["keep_alive"] = backend.keep_alive
         t0 = time.monotonic()
+        # The edit protocol's prompt replaces the runner's resident prefix like any other: record it (never refused).
+        from llm_router.proxy import prefill_gate
+        st = prefill_gate.runner(backend.base_url)
+        tk = st.enter()
         try:
             from llm_router.toolkit.adapters.ollama import ensure_fits
             await asyncio.to_thread(ensure_fits, backend.model, backend.base_url,
                                     "local_agent.proxy_step.generate", num_ctx=backend.num_ctx)
+            st.dispatch(tk, payload, prefill_gate.max_prefill_tokens(backend.model), refuse=False)
             # Constrain the reply to the edit-pairs schema (constrain.py); an
             # older server that refuses a schema ``format`` gets the request
             # again, unconstrained, exactly as it was sent before.
@@ -89,6 +94,8 @@ def generator_for(backend) -> capability.GenerateFn:
             data = r.json()
         except Exception:  # noqa: BLE001 - an empty attempt is fed back / counted as a rejection
             return None, {"seconds": round(time.monotonic() - t0, 2)}
+        finally:
+            st.exit(tk)
         if data.get("done_reason") == "length":
             return None, {"prompt_tokens": data.get("prompt_eval_count"), "output_tokens": data.get("eval_count")}
         return ((data.get("message") or {}).get("content") or None,

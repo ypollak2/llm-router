@@ -26,6 +26,9 @@ queued and, once the runner has done any work, the last dispatched request finis
 With no resident prefix yet (startup) only the first condition applies. Refusals never move the idle clock. Cost: one
 long prefill on an idle runner.
 
+A forced local step (``local:`` prefix) that the gate refuses goes to Claude like any other refused step.
+The edit protocol's own prompt, the health probe and the warm-up are recorded as resident too (never refused).
+
 KNOWN LIMITS. Estimates only (character based), per process. Other processes that call the same runner (the MCP
 router, prompt hooks using LLM_ROUTER_DECISION_MODEL) can evict the prefix without the proxy seeing it.
 """
@@ -89,7 +92,7 @@ def max_prefill_tokens(model=None) -> int:
 _RELOAD_OPTIONS = ("num_ctx", "num_gpu", "num_thread", "num_batch", "use_mmap")
 
 
-def fingerprint_payload(payload: dict) -> tuple[tuple[str, ...], tuple[int, ...]]:
+def fingerprint_payload(payload: dict, estimate: bool = True) -> tuple[tuple[str, ...], tuple[int, ...]]:
     """(unit hashes, cumulative token estimates) of the exact Ollama ``/api/chat`` payload: tools, then each message."""
     from llm_router.local_context_guard import estimate_payload_tokens
 
@@ -100,7 +103,7 @@ def fingerprint_payload(payload: dict) -> tuple[tuple[str, ...], tuple[int, ...]
     for i, u in enumerate(units):
         raw = json.dumps(u, sort_keys=True, separators=(",", ":"), default=str)
         hashes.append(hashlib.sha256(raw.encode("utf-8", "replace")).hexdigest()[:16])
-        if i:  # the head costs no prompt tokens
+        if i and estimate:  # the head costs no prompt tokens; with admission off only the hashes are needed
             total += estimate_payload_tokens({"u": u})
         cum.append(total)
     return tuple(hashes), tuple(cum)
@@ -143,7 +146,7 @@ class RunnerState:
         (another model's request evicts a flagged model's prefix unseen otherwise). Returns ledger fields (None when
         ``limit`` is 0). With ``refuse`` False (warm-up, probe) or ``limit`` 0 it only records. Raises PrefillRefused, leaving the resident prefix and the
         idle clock untouched, when the uncached part exceeds ``limit`` and the runner is not idle."""
-        fp = fingerprint_payload(payload)
+        fp = fingerprint_payload(payload, estimate=limit > 0)
         t = time.monotonic() if now is None else now
         with self._lock:
             res = self.resident
@@ -154,7 +157,7 @@ class RunnerState:
                     if a != b:
                         break
                     k += 1
-                best = res[1][k - 1] if k else 0
+                best = fp[1][k - 1] if k else 0   # the matched units are identical: this request's own estimate
             total = fp[1][-1] if fp[1] else 0
             est = max(0, total - best)
             quiet = self.inflight <= 1
