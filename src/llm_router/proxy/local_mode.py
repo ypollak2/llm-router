@@ -635,6 +635,11 @@ class LocalModeState:
             self.pin_reasons.pop(old, None)
             self.turn_pins.pop(old, None)
 
+    def clear_pin(self, key: str) -> None:
+        """Forget the pin of ``key`` (an admission refusal undoing the optimistic local pin of its first call)."""
+        self.pins.pop(key, None)
+        self.pin_reasons.pop(key, None)
+
     def pin_reason_of(self, key: str) -> str | None:
         return self.pin_reasons.get(key)
 
@@ -863,7 +868,8 @@ def overflow_guard_active(num_ctx: int) -> str | None:
 
     from llm_router.proxy import backends
 
-    if "check_overflow" not in inspect.getsource(backends.OllamaBackend.complete):
+    # ``complete`` wraps ``_complete`` (in-flight accounting for proxy/prefill_gate.py); the guard call lives in the latter.
+    if "check_overflow" not in inspect.getsource(backends.OllamaBackend._complete):
         return "OllamaBackend.complete does not call the overflow guard"
     # The same two numbers check_overflow compares, without calling it: a call
     # that refuses records a fail-open event, and a startup self-test must not

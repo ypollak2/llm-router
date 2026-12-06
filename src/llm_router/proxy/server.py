@@ -65,7 +65,7 @@ from llm_router import authority, failopen, lane_a_shadow, local_models, prompt_
 from llm_router import prefixes as user_prefixes
 from llm_router.proxy import keepalive as proxy_keepalive
 from llm_router.proxy.keepalive import KEEPALIVE_WRITTEN
-from llm_router.proxy import chunk_store, cls_decide, cls_embed, cls_embed_authority, cls_embed_shadow, compact_worker, cold_guard, deadline, haiku_arm, haiku_guard, history_layout, lane_a, ledger, llm_shadow, local_gate, local_mode, local_shadow, mr_summary, okf_context, prefix_hash
+from llm_router.proxy import chunk_store, cls_decide, cls_embed, cls_embed_authority, cls_embed_shadow, compact_worker, cold_guard, deadline, haiku_arm, haiku_guard, history_layout, lane_a, ledger, llm_shadow, local_gate, local_mode, local_shadow, mr_summary, okf_context, prefill_gate, prefix_hash
 from llm_router.proxy import escalation, permcheck_capture, r1_gate
 
 from llm_router.proxy.backend_health import (
@@ -97,15 +97,23 @@ from llm_router.proxy.loop_guard import (
     REASON_CACHE_BLOCK_CAP,
     REASON_LOOP_GUARD,
     REASON_MAIN_STEP_CAP,
+    REASON_MIN_MSGS,
+    REASON_MODEL_SKIP,
     BlockCap,
     incoming_blocks,
     local_main_max_steps,
     local_max_blocks,
+    local_min_msgs,
+    local_min_msgs_arm,
+    local_skip_models,
+    model_skipped,
+    min_msgs_arm_of,
     TRIGGER_CAP,
     TRIGGER_REPEAT,
     LoopGuard,
 )
 from llm_router.proxy import local_alarm, obs_fields
+from llm_router.proxy.prefill_gate import REASON_CACHE_MISS_PREFILL
 from llm_router.proxy.cache_cost import ReadOnlyStickiness, Stickiness, conversation_key
 from llm_router.proxy.steps import (
     STEP_CLASSES, classify_text, has_client_tools, is_first_call, is_thread_continue, newest_human_text, session_id_of,
@@ -844,6 +852,24 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
             row.update(decision=ledger.DECISION_FALLBACK, reason=REASON_CACHE_BLOCK_CAP,
                        detail=f"cache_block_cap:{blocks_pending}", added_latency_s=round(time.monotonic() - t0, 3))
             return None
+        min_msgs, skip_models = local_min_msgs(), local_skip_models()
+        if (min_msgs > 0 or skip_models) and guard.served_count(guard_key) == 0:
+            # Run START only (no served step in this streak): mid-run steps are never refused by these gates.
+            # coord/PLAN-LOCAL-SAVINGS-LEVERS-20261204.md L1. A refusal never pins (see pin_skipped below).
+            refusal = None
+            if min_msgs > 0:
+                msgs = body.get("messages")
+                arm = min_msgs_arm_of(conversation_key(body, session_id_of(body)), local_min_msgs_arm())
+                row["min_msgs_arm"] = arm
+                if arm == "gated" and isinstance(msgs, list) and len(msgs) < min_msgs:
+                    refusal = (REASON_MIN_MSGS, f"min_msgs:{len(msgs)}<{min_msgs}")
+            if refusal is None and model_skipped(body.get("model"), skip_models):
+                refusal = (REASON_MODEL_SKIP, "model_skip")
+            if refusal is not None:
+                guard.reset(guard_key)
+                row.update(decision=ledger.DECISION_FALLBACK, reason=refusal[0], detail=refusal[1],
+                           added_latency_s=round(time.monotonic() - t0, 3))
+                return None
         try:
             from llm_router import capability_filter
             needs = capability_filter.needs_from_anthropic_body(body) if capability_filter.enabled() else None
@@ -957,6 +983,8 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
                     backend.complete(dict(send, temperature=XML_RETRY_TEMPERATURE, seed=XML_RETRY_SEED), left),
                     timeout=left)
             _note_prefix(row, body, backend_usage)
+            if isinstance(backend_usage, dict) and "prefill" in backend_usage:
+                row.update(backend_usage.pop("prefill") or {})
             row["backend_usage"] = backend_usage
             if isinstance(message, dict) and not message.get("id"):
                 # BUG-IDLESS-1: the Backend protocol does not promise an id; every served message carries one.
@@ -1006,6 +1034,11 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
                         row["served_via"] = la_capability.ROUTE_EDIT
                 elif lm is not None and verdict.reason == la_capability.REASON_RAW_EDIT_CHECKED:
                     row["served_via"] = la_capability.REASON_RAW_EDIT_CHECKED
+        except prefill_gate.PrefillRefused as exc:
+            # Cache-aware admission (raised by the backend under the queue slot, nothing sent): the step goes to
+            # Claude now and never pins. Not a backend fault: the breaker is not fed.
+            err, reason, backend_t0 = str(exc), REASON_CACHE_MISS_PREFILL, None
+            row.update(exc.fields)
         except HedgeTimeout as exc:
             err, reason = str(exc), "hedge_timeout"
         except ContextOverflow as exc:
@@ -1053,7 +1086,7 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
         elif r1_on and (err or message is None):
             row["r1_gate"], row["r1_reason"] = "escalated", r1_gate.classify_upstream(err, reason)
         if err or message is None:
-            if gate_decision is not None:
+            if gate_decision is not None and reason != REASON_CACHE_MISS_PREFILL:
                 row["local_gate"] = dict(row["local_gate"], reason=local_gate.R_LOCAL_FAILED)
             guard.reset(guard_key)
             row.update(decision=ledger.DECISION_FALLBACK, reason=reason or "validation",
@@ -1461,6 +1494,12 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
             message = await try_serve(body, row, pinfix_key=key if treatment else None)
             attempted = row.pop("_pinfix_attempted", False)
             r1_reject = row.pop("_r1_reject", False)
+            if message is None and pinned is None and row.get("reason") in (REASON_MIN_MSGS, REASON_MODEL_SKIP, REASON_CACHE_MISS_PREFILL):
+                # Admission refusal on a conversation this call just pinned local: undo that pin (it went to Claude,
+                # and the next step is a run start again). Marked seen so it is not read as started_elsewhere.
+                lm.clear_pin(key)
+                lm.mark_seen(key)
+                row["local_mode"]["pin"] = None
             if cold_guard.enabled():
                 if message is None:
                     cold_guard.GUARD.clear()  # a failed or timed-out local call: the runner's state is unknown
@@ -1479,7 +1518,7 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
                 return message
             if force:
                 return refuse_local(row, row.get("reason") or "validation")
-            if cls_flip and not r1_reject:  # an R1 gate reject is this step's, never the turn's (it routes per step)
+            if cls_flip and not r1_reject and row.get("reason") != REASON_CACHE_MISS_PREFILL:  # an R1 gate reject is this step's, never the turn's (it routes per step)
                 # PR-B: a step the classifier flipped to local failed. The pin below is a plain one, so without
                 # this the turn's next continuation would inherit the stored ``local`` verdict and retry local.
                 cls_decide.mark_failed(cls_elig_decisions, row)
@@ -1489,12 +1528,14 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
             if treatment and not r1_reject:
                 # Gate forwards and pre-attempt refusals are neutral. Queue/memory
                 # refusals can also arise inside complete(), before generation starts.
-                failed = attempted and row.get("reason") not in {"local_queue_timeout", "memory_budget"}
+                failed = attempted and row.get("reason") not in {"local_queue_timeout", "memory_budget", REASON_CACHE_MISS_PREFILL}
                 cause = lm.pinfix_outcome(key, True) if failed else None
                 if row.get("reason") == REASON_CACHE_BLOCK_CAP:
                     row["pin_skipped"] = "cache_block_cap"  # same ledger field as the control arm
                 elif row.get("reason") == REASON_MAIN_STEP_CAP:
                     row["pin_skipped"] = "main_step_cap"
+                elif row.get("reason") in (REASON_MIN_MSGS, REASON_MODEL_SKIP, REASON_CACHE_MISS_PREFILL):
+                    row["pin_skipped"] = row["reason"]
                 if cause is not None:
                     lm.set_pin(key, local_mode.PIN_CLAUDE, local_mode.REASON_PINNED_STICKY)
                     row["local_mode"]["pin_change"] = "local->claude"
@@ -1504,6 +1545,8 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
                 row["pin_skipped"] = "cache_block_cap"  # a hand-off for the prompt cache, not a local failure
             elif row.get("reason") == REASON_MAIN_STEP_CAP:
                 row["pin_skipped"] = "main_step_cap"  # D-640 hand-off, not a local failure
+            elif row.get("reason") in (REASON_MIN_MSGS, REASON_MODEL_SKIP, REASON_CACHE_MISS_PREFILL):
+                row["pin_skipped"] = row["reason"]  # admission refusal, not a local failure
             elif (loop_guard_cap_no_pin_on() and row.get("reason") == REASON_LOOP_GUARD
                     and row.get("loop_guard_trigger") == TRIGGER_CAP):
                 row["pin_skipped"] = "loop_guard_cap"
