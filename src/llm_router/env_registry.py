@@ -314,6 +314,9 @@ ENV_REGISTRY: dict[str, tuple[str, str, int]] = {
     # Admission gate (proxy/loop_guard.py local_skip_models, off when unset/empty): comma-separated substrings of the
     # requested model (e.g. "opus") whose runs do not START locally (reason model_skip, never pins).
     "LLM_ROUTER_LOCAL_SKIP_MODELS": ("llm_router", "proxy/loop_guard.py", 1),
+    # Cache anchor (proxy/cache_anchor.py, off when unset): after local steps, the first Claude call of the conversation
+    # on the same model gets a cache_control breakpoint where the last Claude-served request ended.
+    "LLM_ROUTER_CACHE_ANCHOR": ("llm_router", "proxy/cache_anchor.py", 1),
     # Cache-aware admission (proxy/prefill_gate.py): a local step whose estimated uncached prompt tokens exceed N goes to
     # Claude with reason cache_miss_prefill, never pins. Unset = off, except 15000 for a model flagged slow-prefill;
     # explicit 0 = off. Judged against the one prefix the runner holds (the last request dispatched to it).
