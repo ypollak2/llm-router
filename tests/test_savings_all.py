@@ -43,7 +43,7 @@ def _cycle(ts: float, session: str, tag: str, *, steps: int = 2, with_keys: bool
     for i in range(steps):
         rows.append(row(10 + i, decision="served", step_class="continuation", backend_usage={"output_tokens": 200}))
     rows.append(row(30, decision="forwarded", reason="policy_kept",
-                    usage={"cache_creation_input_tokens": 2_000,
+                    usage={"cache_read_input_tokens": 40_000, "cache_creation_input_tokens": 2_000,
                            "cache_creation": {"ephemeral_1h_input_tokens": 2_000, "ephemeral_5m_input_tokens": 0}}))
     rows.append(row(40, decision="forwarded", reason="tier", tier_reason="simple", requested_model="claude-opus-5",
                     served_model="claude-sonnet-5",
@@ -379,7 +379,7 @@ def _crossing_rows(mid):
         for k in range(7):                                       # 7 control calls (write 1000) on both sides of mid
             rows.append(fwd(mid - 7200 - off + k * 60, sid, write=1000))
         rows += [served(mid - 60 - off, sid), served(mid - 50 - off, sid)]
-        rows.append(fwd(mid + 120 + off, sid, write=30_000))   # the next call is on the NEXT day
+        rows.append(fwd(mid + 120 + off, sid, write=30_000, read=0))   # the next call is on the NEXT day, a full cache miss
         for k in range(7):
             rows.append(fwd(mid + 3600 + off + k * 60, sid, write=1000))
     return sorted(rows, key=lambda r: r["ts"])
@@ -413,7 +413,7 @@ def test_baseline_is_the_three_day_context_not_the_slice(env):
     rows = _crossing_rows(mid)
     day_rows = [r for r in rows if r["ts"] < mid]
     after = [r for r in rows if r["ts"] >= mid]
-    own = sr.summarize(day_rows)                                   # no context: 7 control calls per session
+    own = sr.summarize(day_rows)                                   # no context: no next call, so no toll
     ctx = sr.summarize(day_rows, after=after)
     assert ctx["b_runs"] == own["b_runs"] == 2
     assert ctx["b_net"] < own["b_net"]                             # the toll of the next-day call is charged

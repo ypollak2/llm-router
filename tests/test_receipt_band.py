@@ -54,13 +54,12 @@ def test_a_turn_served_off_claude_is_a_receipt():
     assert r["saved_usd"] == pytest.approx(0.012, abs=1e-4)
 
 
-def test_a_turn_whose_next_call_wrote_cache_with_no_baseline_says_so():
-    """D-612: no control call in the window -> the run is excluded; saved is n/a, not a bare None."""
+def test_a_turn_whose_next_call_has_unknown_usage_says_so():
+    """The run is excluded (never guessed) when the next real call's usage is null; saved is n/a, not a bare None.
+    (Since the per-conversation toll, D-B 2026-12-06, a missing control-call baseline no longer excludes a run.)"""
     now = time.time() - 60
     nxt = _fwd(now + 5)
-    nxt["usage"] = {"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 0,
-                    "cache_creation_input_tokens": 30_000,
-                    "cache_creation": {"ephemeral_1h_input_tokens": 30_000, "ephemeral_5m_input_tokens": 0}}
+    nxt["usage"] = None
     _rows([_fwd(now - 100), _served(now + 1), nxt])
     r = rb.last_routed_turn(now, SESSION, until=now + 10)
     assert r["routed"] is True and r["saved_usd"] is None

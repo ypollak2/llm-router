@@ -1096,7 +1096,7 @@ def test_unknown_usage_on_the_next_call_is_excluded_and_counted():
 def test_net_avoided_goes_negative_by_the_rewrite_only():
     rows = [_fwd("s", 1, _u(write_1h=50_000)), _srv("s", 2), _fwd("s", 3, _u(write_1h=50_000))]
     d = ledger._net_avoided_detail(rows)
-    assert d["total"] == pytest.approx(0.0102 - 50_000 * 3.80 / 1e6, abs=1e-6)
+    assert d["total"] == pytest.approx(0.0101 - 50_000 * 3.80 / 1e6, abs=1e-6)
     assert ledger.stats(rows)["anthropic"]["net_avoided_usd"] < 0
 
 
