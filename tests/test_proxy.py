@@ -983,110 +983,121 @@ def test_net_avoided_prices_a_cache_read_and_a_reply_not_a_whole_call():
     assert an["net_avoided_usd"] < 0.02
 
 
-def _ctl_rows(n: int, write_tokens: int, sid: str = "s", t0: int = 100) -> list[dict]:
-    """n control calls (forwarded after forwarded), each writing ``write_tokens`` of 1h cache."""
-    return [{"decision": "forwarded", "reason": "not_eligible", "session_id": sid, "ts": t0 + i,
-             "requested_model": "claude-sonnet-5",
-             "usage": {"cache_creation_input_tokens": write_tokens,
-                       "cache_creation": {"ephemeral_1h_input_tokens": write_tokens,
-                                          "ephemeral_5m_input_tokens": 0}}} for i in range(n)]
+def _u(read: int = 0, write_1h: int = 0, write_5m: int = 0) -> dict:
+    return {"cache_read_input_tokens": read, "cache_creation_input_tokens": write_1h + write_5m,
+            "cache_creation": {"ephemeral_1h_input_tokens": write_1h, "ephemeral_5m_input_tokens": write_5m}}
 
 
-def _run_then_next(write_tokens: int | None, sid: str = "s", t0: int = 1000) -> list[dict]:
-    """A served run (prefix row wrote 10_000 1h tokens = a control call at the baseline, so the
-    served step reads a 10_000-token prefix + 10 output tokens) then a real call."""
-    usage = None if write_tokens is None else {
-        "cache_creation_input_tokens": write_tokens,
-        "cache_creation": {"ephemeral_1h_input_tokens": write_tokens, "ephemeral_5m_input_tokens": 0}}
-    return [
-        {"decision": "forwarded", "session_id": sid, "ts": t0, "requested_model": "claude-sonnet-5",
-         "usage": {"cache_creation_input_tokens": 10_000,
-                   "cache_creation": {"ephemeral_1h_input_tokens": 10_000, "ephemeral_5m_input_tokens": 0}}},
-        {"decision": "served", "step_class": "continuation", "session_id": sid, "ts": t0 + 1,
-         "requested_model": "claude-sonnet-5", "backend_usage": {"output_tokens": 10}},
-        {"decision": "forwarded", "session_id": sid, "ts": t0 + 2, "requested_model": "claude-sonnet-5",
-         "usage": usage},
-    ]
+def _fwd(sid: str, ts: int, usage, conv: str | None = None, decision: str = "forwarded") -> dict:
+    row = {"decision": decision, "reason": "not_eligible", "session_id": sid, "ts": ts,
+           "requested_model": "claude-sonnet-5", "usage": usage}
+    if conv:
+        row["conv"] = conv
+    return row
 
 
+def _srv(sid: str, ts: int, conv: str | None = None, out: int = 10) -> dict:
+    row = {"decision": "served", "step_class": "continuation", "session_id": sid, "ts": ts,
+           "requested_model": "claude-sonnet-5", "backend_usage": {"output_tokens": out}}
+    if conv:
+        row["conv"] = conv
+    return row
+
+
+# sonnet-5 rates ($/MTok): read 0.20, 5m write 2.50, 1h write 4.00 -> re-write premium 3.80 (1h) / 2.30 (5m).
 WOULD_HAVE = 0.0021  # (10_000 * 0.20 + 10 * 10) / 1e6
 
 
-def test_toll_zero_when_next_call_writes_exactly_the_baseline():
-    # 5 control calls x 10_000 tokens 1h @ $4/MTok = $0.04 each; the next call writes the same.
-    d = ledger._net_avoided_detail(_ctl_rows(5, 10_000) + _run_then_next(10_000))
-    assert d["total"] == pytest.approx(WOULD_HAVE, abs=1e-6)
-    assert d["n"] == 1 and d["fallback_baseline_runs"] == 0
-
-
-def test_toll_is_only_the_write_above_baseline():
-    # baseline $0.04, next writes 3x = $0.12 -> toll 2x baseline = $0.08.
-    d = ledger._net_avoided_detail(_ctl_rows(5, 10_000) + _run_then_next(30_000))
-    assert d["total"] == pytest.approx(WOULD_HAVE - 0.08, abs=1e-6)
-    # a next call writing LESS than the baseline never turns the toll into a credit
-    d = ledger._net_avoided_detail(_ctl_rows(5, 10_000) + _run_then_next(1_000))
-    assert d["total"] == pytest.approx(WOULD_HAVE, abs=1e-6)
-
-
-def test_session_with_too_few_control_calls_uses_the_window_baseline():
-    other = _ctl_rows(6, 20_000, sid="other")  # 5 controls at $0.08
-    own = _ctl_rows(2, 10_000)  # session "s": 1 + 1 (the prefix row) = 2 controls < 5
-    rows = other + own + _run_then_next(30_000)
-    per_session, window = ledger._write_baselines(rows)
-    assert "s" not in per_session and "other" in per_session
+def test_toll_prices_only_the_rewrite_of_previously_cached_context():
+    # prefix holds 10_000 cached tokens; the next call reads 4_000 -> 6_000 re-written @ (4.00 - 0.20) = $0.0228.
+    rows = [_fwd("s", 1, _u(write_1h=10_000)), _srv("s", 2), _fwd("s", 3, _u(read=4_000, write_1h=6_000))]
     d = ledger._net_avoided_detail(rows)
-    assert d["fallback_baseline_runs"] == 1
-    assert d["total"] == pytest.approx(WOULD_HAVE - (0.12 - window), abs=1e-6)
+    assert d["toll_total"] == pytest.approx(6_000 * 3.80 / 1e6, abs=1e-9)
+    assert d["total"] == pytest.approx(WOULD_HAVE - 0.0228, abs=1e-6)
+    assert d["n"] == 1 and d["cold_runs"] == 0 and d["no_miss_runs"] == 0
+
+
+def test_toll_uses_the_write_rate_of_the_next_rows_ttl_class():
+    rows = [_fwd("s", 1, _u(write_1h=10_000)), _srv("s", 2), _fwd("s", 3, _u(write_5m=10_000))]
+    d = ledger._net_avoided_detail(rows)
+    assert d["toll_total"] == pytest.approx(10_000 * 2.30 / 1e6, abs=1e-9)
+
+
+def test_cold_conversation_pays_no_toll_and_is_counted_separately():
+    # no forwarded row before the run in this conversation: nothing cached to lose.
+    rows = [_srv("s", 1), _fwd("s", 2, _u(write_1h=50_000))]
+    d = ledger._net_avoided_detail(rows)
+    assert d["toll_total"] == 0.0 and d["cold_runs"] == 1 and d["n"] == 1
+    assert d["total"] == pytest.approx(10 * 10 / 1e6, abs=1e-9)  # zero prefix context: output only
+
+
+def test_new_content_only_pays_no_toll():
+    # next call reads the whole prefix (10_000) and writes 40_000 of NEW tool-result content.
+    rows = [_fwd("s", 1, _u(write_1h=10_000)), _srv("s", 2), _fwd("s", 3, _u(read=10_000, write_1h=40_000))]
+    d = ledger._net_avoided_detail(rows)
+    assert d["toll_total"] == 0.0 and d["no_miss_runs"] == 1
+    assert d["total"] == pytest.approx(WOULD_HAVE, abs=1e-6)
+    # a miss of exactly 10% of the context is still noise (> 10% is the threshold)
+    rows = [_fwd("s", 1, _u(write_1h=10_000)), _srv("s", 2), _fwd("s", 3, _u(read=9_000, write_1h=1_000))]
+    assert ledger._net_avoided_detail(rows)["no_miss_runs"] == 1
+
+
+def test_interleaved_subagents_of_one_session_are_grouped_per_conversation():
+    """Two sub-agent conversations of ONE session interleave. Per session, conv A's run would be paired
+    with conv B's call; per conversation each run pairs with its own prefix and next call."""
+    rows = [
+        _fwd("S", 1, _u(write_1h=10_000), conv="A"), _fwd("S", 2, _u(write_1h=20_000), conv="B"),
+        _srv("S", 3, conv="A"), _srv("S", 4, conv="B"),
+        _fwd("S", 5, _u(read=10_000, write_1h=500), conv="A"),   # A: no miss
+        _fwd("S", 6, _u(read=0, write_1h=20_000), conv="B"),     # B: full 20_000 re-write
+    ]
+    runs = ledger._served_runs(rows)
+    assert len(runs) == 2
+    by_conv = {run[0]["conv"]: (prefix, nxt) for run, prefix, nxt in runs}
+    assert by_conv["A"][0]["ts"] == 1 and by_conv["A"][1]["ts"] == 5
+    assert by_conv["B"][0]["ts"] == 2 and by_conv["B"][1]["ts"] == 6
+    d = ledger._net_avoided_detail(rows)
+    assert d["n"] == 2 and d["no_miss_runs"] == 1
+    assert d["toll_total"] == pytest.approx(20_000 * 3.80 / 1e6, abs=1e-9)
+
+
+def test_session_grouping_would_have_chopped_the_run_the_conversation_key_keeps_whole():
+    # A's two served steps are separated by B's forwarded call in session order; per conversation they are ONE run.
+    rows = [
+        _fwd("S", 1, _u(write_1h=10_000), conv="A"), _srv("S", 2, conv="A"),
+        _fwd("S", 3, _u(write_1h=5_000), conv="B"), _srv("S", 4, conv="A"),
+        _fwd("S", 5, _u(read=10_000), conv="A"),
+    ]
+    runs = ledger._served_runs(rows)
+    assert len(runs) == 1 and len(runs[0][0]) == 2 and runs[0][2]["ts"] == 5
+
+
+def test_rows_without_conv_fall_back_to_the_session():
+    rows = [_fwd("S1", 1, _u(write_1h=10_000)), _srv("S1", 2), _fwd("S1", 3, _u(read=0, write_1h=10_000)),
+            _fwd("S2", 1, _u(write_1h=10_000), conv="X"), _srv("S2", 2, conv="X"),
+            _fwd("S2", 3, _u(write_1h=10_000), conv="X")]
+    assert len(ledger._served_runs(rows)) == 2
+    assert ledger.conversation_key({"session_id": "S1"}) == "S1"
+    assert ledger.conversation_key({"session_id": "S1", "conv": "c"}) == "c"
+    assert ledger.conversation_key({}) == ""
+    d = ledger._net_avoided_detail(rows[:3])
+    assert d["toll_total"] == pytest.approx(10_000 * 3.80 / 1e6, abs=1e-9)
 
 
 def test_unknown_usage_on_the_next_call_is_excluded_and_counted():
-    d = ledger._net_avoided_detail(_ctl_rows(5, 10_000) + _run_then_next(None))
+    rows = [_fwd("s", 1, _u(write_1h=10_000)), _srv("s", 2), _fwd("s", 3, None)]
+    d = ledger._net_avoided_detail(rows)
     assert d["n"] == 0 and d["total"] == 0.0 and d["excluded_unknown_usage"] == 1
-    s = ledger.stats(_ctl_rows(5, 10_000) + _run_then_next(None))
+    s = ledger.stats(rows)
     assert s["anthropic"]["net_avoided_excluded_unknown_usage"] == 1
     assert s["anthropic"]["net_avoided_n"] == 0
 
 
-def test_next_write_with_no_control_call_in_the_window_is_excluded_not_guessed():
-    d = ledger._net_avoided_detail(_run_then_next(30_000))
-    assert d["n"] == 0 and d["excluded_no_baseline"] == 1
-
-
-def _big_write_run(sid: str, t0: int) -> list[dict]:
-    """Prefix (a 10_000-token 1h write = control at baseline), a served step, then a real call that writes 50_000."""
-    return [
-        {"decision": "forwarded", "reason": "not_eligible", "step_class": None, "session_id": sid, "ts": t0,
-         "requested_model": "claude-sonnet-5",
-         "usage": {"cache_creation_input_tokens": 10_000,
-                   "cache_creation": {"ephemeral_1h_input_tokens": 10_000, "ephemeral_5m_input_tokens": 0}}},
-        {"decision": "served", "step_class": "continuation", "session_id": sid, "ts": t0 + 1,
-         "requested_model": "claude-sonnet-5", "backend_usage": {"output_tokens": 10}},
-        {"decision": "forwarded", "reason": "policy_kept", "step_class": "continuation", "session_id": sid,
-         "ts": t0 + 2, "requested_model": "claude-sonnet-5",
-         "usage": {"cache_creation_input_tokens": 50_000,
-                   "cache_creation": {"ephemeral_1h_input_tokens": 50_000, "ephemeral_5m_input_tokens": 0}}},
-    ]
-
-
-def test_net_avoided_charges_only_the_write_above_the_session_baseline():
-    """Net goes negative, but only by the write above what an ordinary call writes (D-612).
-    Every row has a ts; the session has 5 controls at $0.04 (per-session path)."""
-    rows = _ctl_rows(5, 10_000) + _big_write_run("s", 1000)
+def test_net_avoided_goes_negative_by_the_rewrite_only():
+    rows = [_fwd("s", 1, _u(write_1h=50_000)), _srv("s", 2), _fwd("s", 3, _u(write_1h=50_000))]
     d = ledger._net_avoided_detail(rows)
-    # would-have (10_000-token prefix read + 10 out) 0.0021; toll = 0.2 - mean(0.04 x 6 controls) = 0.16
-    assert d["total"] == pytest.approx(0.0021 - 0.16, abs=1e-6)
-    assert d["fallback_baseline_runs"] == 0 and d["n"] == 1
+    assert d["total"] == pytest.approx(0.0102 - 50_000 * 3.80 / 1e6, abs=1e-6)
     assert ledger.stats(rows)["anthropic"]["net_avoided_usd"] < 0
-
-
-def test_net_avoided_charges_only_the_write_above_the_window_baseline():
-    """Same run in a session with 1 control call: priced against the window mean ($0.08 of 'other')."""
-    rows = _ctl_rows(6, 20_000, sid="other") + _big_write_run("s", 1000)
-    per_session, window = ledger._write_baselines(rows)
-    assert "s" not in per_session
-    d = ledger._net_avoided_detail(rows)
-    assert d["fallback_baseline_runs"] == 1
-    assert d["total"] == pytest.approx(0.0021 - (0.2 - window), abs=1e-6)
 
 
 def test_net_avoided_skips_a_run_whose_model_is_unknown():

@@ -19,10 +19,9 @@ of any day with rows after ``offset``; until the pass has caught up and every ne
 summary it is unavailable and prints ``n/a`` (never a partial sum as a total). A served run spanning
 midnight is attributed to the day it STARTS in, with the toll of its next Claude call even when that call is
 on the next day (D-627): a day's B is computed over the rows of the day before, the day and the day after,
-keeping the runs that start in the day. Baselines (the mean cache write of control calls, see
-``proxy.ledger._write_baselines``) therefore come from that three-day context, not from the whole window:
-a session with < 5 control calls in 3 days uses the 3-day mean of all sessions, where the whole-window estimator
-uses the window mean. That is the remaining difference between the per-day sum and one pass over the window.
+keeping the runs that start in the day. The toll of a run needs only its conversation's prefix and next call, no
+window baseline (``proxy.ledger._rewrite_toll``), so a per-day sum differs from one pass over the window only for a
+run whose prefix lies more than a day before its start.
 The render path (``proxy_parts``) reads no neighbour day: today, a partial day and a day without a stored sum
 are summarised from their own rows (a run is priced with no prefix from the day before).
 A day's summary depends on its neighbours, so a Claude row landing within an hour (EDGE_S) of the midnight day X shares with X-1 or X+1 marks that day
@@ -102,7 +101,7 @@ def summarize(rows: list[dict], drop_trace: "set[str] | frozenset" = frozenset()
     ``_served_runs`` / ``_net_avoided`` (B) and ``tier_stats`` (C). A row whose ``trace_id`` is in
     ``drop_trace`` is a call ``usage.db`` already counts: dropped first. ``before`` / ``after`` are the rows
     of the neighbouring days (context only): B prices the runs that START in ``rows``, with prefix, next call
-    and baselines read over ``before + rows + after``; the C part and the counts use ``rows`` alone."""
+    read over ``before + rows + after``; the C part and the counts use ``rows`` alone."""
     from llm_router.proxy import ledger as L
 
     from llm_router import ledger_view as lv
@@ -169,7 +168,7 @@ KEEP_OFFS_DAYS = 3
 HEAD_BYTES = 64 * 1024
 #: A row marks a neighbouring day ``stale`` only when it is a Claude call within this many seconds of the
 #: midnight they share (the only place it can be the next call of a run that started in the neighbour).
-#: Rows deeper in a day move the neighbour's baselines by a rounding amount and do not trigger a rebuild, so
+#: Rows deeper in a day cannot change the neighbour's runs and do not trigger a rebuild, so
 #: yesterday is rebuilt only while today's first hour is written, not on every refresh (review 2026-11-26).
 EDGE_S = 3600.0
 

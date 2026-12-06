@@ -195,7 +195,7 @@ def proxy_session_cost(rows: list[dict], session_id: str | None = None,
             tokens[k] += u[k]
     det = ledger._net_avoided_detail(rows)  # noqa: SLF001
     avoided, runs = det["total"], det["n"]
-    # D-612: runs dropped for null next-call usage or no control-call baseline in this window.
+    # Runs dropped for null/unpriced next-call usage (``excluded_no_baseline`` is 0 since the per-conversation toll, D-B 2026-12-06).
     runs_excluded = det["excluded_unknown_usage"] + det["excluded_no_baseline"]
     tiers = ledger.tier_stats(rows)
     tier_saving = tiers["est_saving_usd"] if tiers else 0.0
