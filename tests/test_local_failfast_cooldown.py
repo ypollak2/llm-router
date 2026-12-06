@@ -206,9 +206,9 @@ async def test_forced_start_clears_an_earlier_shadow_marker(env, monkeypatch, cl
     clock.t += 61  # window closed
     forced = _next_turn(base, {"content": [{"type": "text", "text": "x"}]})
     forced["messages"][0] = {"role": "user", "content": [{"type": "text", "text": "local: go"}]}
-    lc.LANE.mark_run  # (key identity is the guard key; the forced start discards it)
     await _post(app, forced)
-    assert env.rows()[1]["reason"] == "budget_exceeded"
+    assert env.rows()[1]["reason"] == "budget_exceeded" and "cooldown_checked" not in env.rows()[1]
+    assert lc.LANE.left_s() > 0  # the forced run's failure opened the window
 
 
 def test_marker_eviction_is_oldest_first():
