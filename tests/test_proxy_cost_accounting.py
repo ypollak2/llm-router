@@ -434,11 +434,13 @@ def test_kpi_o1_keeps_est_when_rows_are_legacy_or_unreconciled(kpi_env, monkeypa
     assert "reconciled:" not in kpi.compute_scorecard(days=7)["kpis"]["O1"]["value"]
 
 
-def test_proxy_session_cost_reports_runs_excluded_for_lack_of_a_baseline():
-    """D-612: a one-call window has no control call; the next call wrote cache, so the run is
-    excluded and the surface says so instead of silently showing fewer runs."""
-    rows = [ca.annotate(_fwd(msg="a", ts=1, usage=_usage(w1=0))), ca.annotate(_srv(msg="b", ts=2), 42_000),
-            ca.annotate(_fwd(msg="d", ts=3, usage=_usage(w1=30_000)))]
+def test_proxy_session_cost_reports_runs_excluded_for_unknown_next_usage():
+    """A run whose next real call has usage recorded as null is excluded (never guessed) and the
+    surface says so instead of silently showing fewer runs. (Since the per-conversation toll, D-B
+    2026-12-06, a missing control-call baseline no longer excludes a run.)"""
+    nxt = ca.annotate(_fwd(msg="d", ts=3))
+    nxt["usage"] = None
+    rows = [ca.annotate(_fwd(msg="a", ts=1, usage=_usage(w1=0))), ca.annotate(_srv(msg="b", ts=2), 42_000), nxt]
     s = ca.proxy_session_cost(rows)
     assert s["est_avoided_runs"] == 0 and s["est_avoided_runs_excluded"] == 1
 

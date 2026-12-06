@@ -43,7 +43,7 @@ def _cycle(ts: float, session: str, tag: str, *, steps: int = 2, with_keys: bool
     for i in range(steps):
         rows.append(row(10 + i, decision="served", step_class="continuation", backend_usage={"output_tokens": 200}))
     rows.append(row(30, decision="forwarded", reason="policy_kept",
-                    usage={"cache_creation_input_tokens": 2_000,
+                    usage={"cache_read_input_tokens": 40_000, "cache_creation_input_tokens": 2_000,
                            "cache_creation": {"ephemeral_1h_input_tokens": 2_000, "ephemeral_5m_input_tokens": 0}}))
     rows.append(row(40, decision="forwarded", reason="tier", tier_reason="simple", requested_model="claude-opus-5",
                     served_model="claude-sonnet-5",
@@ -379,7 +379,7 @@ def _crossing_rows(mid):
         for k in range(7):                                       # 7 control calls (write 1000) on both sides of mid
             rows.append(fwd(mid - 7200 - off + k * 60, sid, write=1000))
         rows += [served(mid - 60 - off, sid), served(mid - 50 - off, sid)]
-        rows.append(fwd(mid + 120 + off, sid, write=30_000))   # the next call is on the NEXT day
+        rows.append(fwd(mid + 120 + off, sid, write=30_000, read=0))   # the next call is on the NEXT day, a full cache miss
         for k in range(7):
             rows.append(fwd(mid + 3600 + off + k * 60, sid, write=1000))
     return sorted(rows, key=lambda r: r["ts"])
@@ -394,7 +394,7 @@ def test_per_day_b_sums_to_the_whole_window_estimator_across_midnight(env):
     assert whole["b_runs"] == 2
     _build(env)
     roll = sr.load(env["rollup"])
-    assert roll["v"] == sr.SCHEMA == 5
+    assert roll["v"] == sr.SCHEMA == 6
     days = [sr.day_of(mid - 5), sr.day_of(mid + 5)]
     assert sum(roll["days"][d]["sum"]["b_runs"] for d in days) == whole["b_runs"]
     assert abs(sum(roll["days"][d]["sum"]["b_net"] for d in days) - whole["b_net"]) < 1e-9
@@ -413,7 +413,7 @@ def test_baseline_is_the_three_day_context_not_the_slice(env):
     rows = _crossing_rows(mid)
     day_rows = [r for r in rows if r["ts"] < mid]
     after = [r for r in rows if r["ts"] >= mid]
-    own = sr.summarize(day_rows)                                   # no context: 7 control calls per session
+    own = sr.summarize(day_rows)                                   # no context: no next call, so no toll
     ctx = sr.summarize(day_rows, after=after)
     assert ctx["b_runs"] == own["b_runs"] == 2
     assert ctx["b_net"] < own["b_net"]                             # the toll of the next-day call is charged
@@ -636,3 +636,9 @@ def test_only_a_claude_row_near_the_shared_midnight_rebuilds_the_neighbour(env):
     assert _build(env)["built"] == 1
     add(dict(base, ts=mid + 130))                                    # a Claude call 130 s after midnight: day before too
     assert _build(env)["built"] == 2
+
+
+def test_a_v5_rollup_made_with_the_old_toll_method_is_rejected(env):
+    with open(env["rollup"], "w", encoding="utf-8") as fh:
+        json.dump({"v": 5, "offset": 0, "days": {"2026-11-20": {"sum": {"b_net": 1.0}}}}, fh)
+    assert sr.load(env["rollup"]) is None
