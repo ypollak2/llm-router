@@ -65,7 +65,7 @@ from llm_router import authority, failopen, lane_a_shadow, local_models, prompt_
 from llm_router import prefixes as user_prefixes
 from llm_router.proxy import keepalive as proxy_keepalive
 from llm_router.proxy.keepalive import KEEPALIVE_WRITTEN
-from llm_router.proxy import chunk_store, cls_decide, cls_embed, cls_embed_authority, cls_embed_shadow, compact_worker, cold_guard, deadline, haiku_arm, haiku_guard, history_layout, lane_a, ledger, llm_shadow, local_gate, local_mode, local_shadow, mr_summary, okf_context, prefix_hash
+from llm_router.proxy import chunk_store, cls_decide, cls_embed, cls_embed_authority, cls_embed_shadow, compact_worker, cold_guard, deadline, haiku_arm, haiku_guard, history_layout, lane_a, ledger, llm_shadow, local_gate, local_mode, local_shadow, mr_summary, okf_context, prefill_gate, prefix_hash
 from llm_router.proxy import escalation, permcheck_capture, r1_gate
 
 from llm_router.proxy.backend_health import (
@@ -113,6 +113,7 @@ from llm_router.proxy.loop_guard import (
     LoopGuard,
 )
 from llm_router.proxy import local_alarm, obs_fields
+from llm_router.proxy.prefill_gate import REASON_CACHE_MISS_PREFILL
 from llm_router.proxy.cache_cost import ReadOnlyStickiness, Stickiness, conversation_key
 from llm_router.proxy.steps import (
     STEP_CLASSES, classify_text, has_client_tools, is_first_call, is_thread_continue, newest_human_text, session_id_of,
@@ -538,6 +539,7 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
     http = client or httpx.AsyncClient(timeout=httpx.Timeout(600.0, connect=10.0))
     legacy_guard = LoopGuard(cfg.loop_max_consecutive, cfg.loop_repeat_window)
     block_cap = BlockCap()  # LLM_ROUTER_LOCAL_MAX_BLOCKS; inert (never consulted) while the flag is off
+    prefill_cache = prefill_gate.PrefillCache()  # LLM_ROUTER_LOCAL_MAX_PREFILL_TOKENS; fingerprints of served steps
     # Stops sending steps to a crashed local backend (proxy.backend_health).
     from llm_router.proxy import runner_recover
     from llm_router.proxy.backend_recycle import BackendRecycle, recycle_after_failed_probe, recycle_command
@@ -924,6 +926,17 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
                 row.update(decision=ledger.DECISION_FORWARDED, reason=gate.reason)
                 row["added_latency_s"] = round(time.monotonic() - t0, 3)
                 return None
+        prefill_ok, prefill_fields, prefill_fp = prefill_gate.admit(prefill_cache, body, choice["model"])
+        if prefill_fields is not None:
+            row.update(prefill_fields)
+        if not prefill_ok:
+            # Cache-aware admission: this step would re-prefill too much on the runner's one prefix cache. Goes to
+            # Claude now; never pins (a later step of the conversation may be cheap once cached), like min_msgs.
+            guard.reset(guard_key)
+            row.update(decision=ledger.DECISION_FALLBACK, reason=REASON_CACHE_MISS_PREFILL,
+                       detail=f"cache_miss_prefill:{prefill_fields['prefill_est']}>{prefill_fields['prefill_max']}",
+                       added_latency_s=round(time.monotonic() - t0, 3))
+            return None
         message, err, reason = None, None, None
         backend_t0, backend_outcome, stream_progress = None, None, None
         step_budget_s = cfg.step_budget_s
@@ -1101,6 +1114,8 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
         if not message.get("id"):  # IDLESS-1: also covers a reply the edit protocol put in place of the first one
             message["id"] = new_msg_id()
         guard.record_served(guard_key, message, track_window=loop_guard_cap_no_pin_on())
+        if prefill_fp is not None:
+            prefill_cache.note_served(prefill_fp)
         if pinfix_key is not None:
             session_guard.record_served(session_id, message)
         if gate_decision is not None:
@@ -1486,7 +1501,7 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
             message = await try_serve(body, row, pinfix_key=key if treatment else None)
             attempted = row.pop("_pinfix_attempted", False)
             r1_reject = row.pop("_r1_reject", False)
-            if message is None and pinned is None and row.get("reason") in (REASON_MIN_MSGS, REASON_MODEL_SKIP):
+            if message is None and pinned is None and row.get("reason") in (REASON_MIN_MSGS, REASON_MODEL_SKIP, REASON_CACHE_MISS_PREFILL):
                 # Admission refusal on a conversation this call just pinned local: undo that pin (it went to Claude,
                 # and the next step is a run start again). Marked seen so it is not read as started_elsewhere.
                 lm.clear_pin(key)
@@ -1526,7 +1541,7 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
                     row["pin_skipped"] = "cache_block_cap"  # same ledger field as the control arm
                 elif row.get("reason") == REASON_MAIN_STEP_CAP:
                     row["pin_skipped"] = "main_step_cap"
-                elif row.get("reason") in (REASON_MIN_MSGS, REASON_MODEL_SKIP):
+                elif row.get("reason") in (REASON_MIN_MSGS, REASON_MODEL_SKIP, REASON_CACHE_MISS_PREFILL):
                     row["pin_skipped"] = row["reason"]
                 if cause is not None:
                     lm.set_pin(key, local_mode.PIN_CLAUDE, local_mode.REASON_PINNED_STICKY)
@@ -1537,7 +1552,7 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
                 row["pin_skipped"] = "cache_block_cap"  # a hand-off for the prompt cache, not a local failure
             elif row.get("reason") == REASON_MAIN_STEP_CAP:
                 row["pin_skipped"] = "main_step_cap"  # D-640 hand-off, not a local failure
-            elif row.get("reason") in (REASON_MIN_MSGS, REASON_MODEL_SKIP):
+            elif row.get("reason") in (REASON_MIN_MSGS, REASON_MODEL_SKIP, REASON_CACHE_MISS_PREFILL):
                 row["pin_skipped"] = row["reason"]  # admission refusal, not a local failure
             elif (loop_guard_cap_no_pin_on() and row.get("reason") == REASON_LOOP_GUARD
                     and row.get("loop_guard_trigger") == TRIGGER_CAP):
