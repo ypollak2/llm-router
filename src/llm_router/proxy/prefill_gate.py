@@ -9,8 +9,9 @@ lines, 2026-12-06.)
 
 MODEL OF THE CACHE. The runner holds the prompt of the last request dispatched to it. This module keeps its
 fingerprint per runner URL: a head unit (model and the options that force a reload, so a model or window switch reads
-as fully uncached), then one hash per unit of the EXACT payload sent to ``/api/chat`` (tools, then each message; after
-trim, context injection and translation, nothing normalised away) with cumulative token estimates. A step's uncached
+as fully uncached), then one hash per prompt unit of the payload dispatched to ``/api/chat`` (tools, then each message; after
+trim, context injection and translation, nothing normalised away) with cumulative token estimates. Fields that do
+not affect the prefix, such as the ``format`` that ``constrain.with_edit_format`` adds, are not part of it. A step's uncached
 tokens = its estimate minus the estimate of the longest common prefix of units with the resident fingerprint. EVERY
 prompt the backend sends (steps, warm-up, health probe) sets the resident fingerprint at dispatch, whatever its
 outcome: the runner loaded that prefix either way.
@@ -31,6 +32,11 @@ The edit protocol's own prompt, the health probe and the warm-up are recorded as
 
 KNOWN LIMITS. Estimates only (character based), per process. Other processes that call the same runner (the MCP
 router, prompt hooks using LLM_ROUTER_DECISION_MODEL) can evict the prefix without the proxy seeing it.
+The startup preflight ``/api/chat`` (server.py) is not recorded; harmless, the resident prefix is None at boot.
+MR-summary map calls (server.py, only with PROXY_MR) run at interactive priority and can be refused; ``PrefillRefused``
+then lands in the summarizer's ``except Exception``, which falls back to Claude.
+The resident fingerprint is the prompt only: the runner also caches its own reply, so the next step's estimate is
+overstated by about one reply. That errs toward refusing.
 """
 from __future__ import annotations
 
@@ -48,8 +54,8 @@ IDLE_S = 180.0
 
 #: Models whose prefill is too slow for a cold long prompt to fit the step budget. Bare name with tag; matched with
 #: warm.model_matches after dropping a provider prefix.
-#: qwen4:latest: Ollama MLX engine, parallel=1, one prefix cache; steps of 56-108k tokens re-prefilled most of the
-#: prompt on a conversation switch (live runner log ~/.llm-router/logs/local-ollama.err.log, 2026-12-06).
+#: qwen4:latest: Ollama MLX engine, parallel=1, one prefix cache; long steps re-prefilled most of the prompt on a
+#: conversation switch (live runner log ~/.llm-router/logs/local-ollama.err.log, 2026-12-06; owner decision).
 SLOW_PREFILL: frozenset[str] = frozenset({"qwen4:latest"})
 
 
