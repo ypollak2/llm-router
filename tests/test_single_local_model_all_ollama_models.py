@@ -37,3 +37,11 @@ def test_unset_returns_discovery_cache(cfg, monkeypatch):
     _live_cache_path(monkeypatch)
     monkeypatch.setattr(local_profile, "local_model_name", lambda environ=None: None)
     assert cfg.all_ollama_models() == CACHED
+
+
+def test_cloud_only_returns_empty_not_discovery_cache(cfg, monkeypatch):
+    _live_cache_path(monkeypatch)
+    # local_model_name() is None for CLOUD_ONLY too, so only the explicit effective() check keeps the cache out.
+    monkeypatch.setattr(local_profile, "effective", lambda hw=None, environ=None: local_profile.CLOUD_ONLY)
+    monkeypatch.setattr(local_profile, "local_model_name", lambda environ=None: None)
+    assert cfg.all_ollama_models() == []

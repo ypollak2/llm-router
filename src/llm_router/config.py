@@ -886,6 +886,8 @@ class RouterConfig(BaseSettings):
         # configured, nothing else is a candidate -- not the discovery cache, not the budget list.
         from llm_router import local_profile
 
+        if local_profile.effective() is local_profile.CLOUD_ONLY:
+            return []  # authoritative: no local model, no discovery cache or env fallback
         one = local_profile.local_model_name()
         if one:
             return [f"ollama/{one}"]
