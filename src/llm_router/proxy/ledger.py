@@ -61,7 +61,9 @@ Row fields:
   decision        served | forwarded | fallback
   reason          why not served: routing_off | not_eligible | policy_kept |
                   budget_exceeded | memory_budget | local_queue_timeout (the
-                  local queue wait used the budget; LLM_ROUTER_LOCAL_QUEUE) | backend_error | validation |
+                  local queue wait used the budget; LLM_ROUTER_LOCAL_QUEUE) | local_busy (a run start's slot wait hit
+                  LLM_ROUTER_LOCAL_QUEUE_START_MAX_WAIT_S; goes to Claude at once, no pin; fields
+                  queue_max_wait_s, queue_waited_ms) | backend_error | validation |
                   backend_unhealthy (skipped, no attempt: see backend_health) |
                   edit_to_claude (an Edit/Write reply from the raw tool-call
                   loop, never served) and, with ``--local-agent``,

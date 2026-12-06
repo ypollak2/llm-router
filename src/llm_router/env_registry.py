@@ -439,6 +439,7 @@ ENV_REGISTRY: dict[str, tuple[str, str, int]] = {
     "QUALITY_GATE_PEER_OLLAMA_URLS": ("llm_router", "local_ollama.py", 1),
     # Memory guard (ensure_fits): no local model load past what this machine's memory allows.
     "LLM_ROUTER_LOCAL_QUEUE": ("llm_router", "toolkit/local_gate.py", 1),
+    "LLM_ROUTER_LOCAL_QUEUE_START_MAX_WAIT_S": ("llm_router", "proxy/backends.py", 1),
     "LLM_ROUTER_LOCAL_SLOTS": ("llm_router", "toolkit/local_gate.py", 1),
     "LLM_ROUTER_LOCAL_GATE_DIR": ("llm_router", "toolkit/local_gate.py", 1),
     "LLM_ROUTER_MEM_GUARD": ("llm_router", "toolkit/adapters/ollama.py", 1),

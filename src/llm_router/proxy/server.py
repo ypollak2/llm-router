@@ -83,6 +83,8 @@ from llm_router.proxy.backends import (
     BACKENDS,
     DEFAULT_HEDGE_S,
     DEFAULT_KEEP_ALIVE,
+    REASON_LOCAL_BUSY,
+    local_queue_start_max_wait_s,
     HedgeTimeout,
     apply_trims,
     choose_model,
@@ -870,6 +872,13 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
                 row.update(decision=ledger.DECISION_FALLBACK, reason=refusal[0], detail=refusal[1],
                            added_latency_s=round(time.monotonic() - t0, 3))
                 return None
+        start_cap = None   # C2: LLM_ROUTER_LOCAL_QUEUE_START_MAX_WAIT_S, a run START only (served_count == 0), never a `local:` step
+        try:
+            _w = local_queue_start_max_wait_s()
+            if _w > 0 and guard.served_count(guard_key) == 0 and not (row.get("local_mode") or {}).get("forced"):
+                start_cap = _w
+        except Exception:  # noqa: BLE001 - fail open: the full-budget wait
+            start_cap = None
         try:
             from llm_router import capability_filter
             needs = capability_filter.needs_from_anthropic_body(body) if capability_filter.enabled() else None
@@ -963,8 +972,9 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
                 row["_pinfix_attempted"] = True
             stream_progress = begin_stream_progress()
             _t_try = time.monotonic()
+            _cw = {"max_wait_s": start_cap} if start_cap else {}   # flag off: the call is unchanged
             message, err, backend_usage = await asyncio.wait_for(
-                backend.complete(send, left), timeout=left)
+                backend.complete(send, left, **_cw), timeout=left)
             _try_s = time.monotonic() - _t_try
             if (err and error_kind(err) == KIND_XML_PARSE and message is None and xml_retry_enabled()
                     and _budget_left(t0, step_budget_s) > _try_s):
@@ -1051,9 +1061,13 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
         except LocalModelConflict as exc:
             # The memory guard refused the load, or (P13) the local queue expired: nothing was sent.
             # Not a backend fault: do not feed the breaker. Distinct reasons keep the two countable.
-            from llm_router.toolkit.local_gate import LocalQueueTimeout
+            from llm_router.toolkit.local_gate import LocalQueueBusy, LocalQueueTimeout
             err, backend_t0 = str(exc), None
-            reason = "local_queue_timeout" if isinstance(exc, LocalQueueTimeout) else "memory_budget"
+            if isinstance(exc, LocalQueueBusy):   # C2: a run start's capped wait; tested before its parent LocalQueueTimeout
+                reason, err = REASON_LOCAL_BUSY, "queue_busy"
+                row.update(queue_max_wait_s=start_cap, queue_waited_ms=int((time.monotonic() - _t_try) * 1000))
+            else:
+                reason = "local_queue_timeout" if isinstance(exc, LocalQueueTimeout) else "memory_budget"
         except (Unmeasurable, RecursionError) as exc:
             err, reason = f"payload nested too deeply to process ({type(exc).__name__})", local_mode.REASON_PROMPT_UNMEASURABLE  # ESTREC-1: no count exists; Claude serves it
         except Exception as exc:  # noqa: BLE001 - any backend failure is a counted fallback
@@ -1086,7 +1100,7 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
         elif r1_on and (err or message is None):
             row["r1_gate"], row["r1_reason"] = "escalated", r1_gate.classify_upstream(err, reason)
         if err or message is None:
-            if gate_decision is not None and reason != REASON_CACHE_MISS_PREFILL:
+            if gate_decision is not None and reason not in (REASON_CACHE_MISS_PREFILL, REASON_LOCAL_BUSY):
                 row["local_gate"] = dict(row["local_gate"], reason=local_gate.R_LOCAL_FAILED)
             guard.reset(guard_key)
             row.update(decision=ledger.DECISION_FALLBACK, reason=reason or "validation",
@@ -1494,7 +1508,7 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
             message = await try_serve(body, row, pinfix_key=key if treatment else None)
             attempted = row.pop("_pinfix_attempted", False)
             r1_reject = row.pop("_r1_reject", False)
-            if message is None and pinned is None and row.get("reason") in (REASON_MIN_MSGS, REASON_MODEL_SKIP, REASON_CACHE_MISS_PREFILL):
+            if message is None and pinned is None and row.get("reason") in (REASON_MIN_MSGS, REASON_MODEL_SKIP, REASON_CACHE_MISS_PREFILL, REASON_LOCAL_BUSY):
                 # Admission refusal on a conversation this call just pinned local: undo that pin (it went to Claude,
                 # and the next step is a run start again). Marked seen so it is not read as started_elsewhere.
                 lm.clear_pin(key)
@@ -1528,13 +1542,13 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
             if treatment and not r1_reject:
                 # Gate forwards and pre-attempt refusals are neutral. Queue/memory
                 # refusals can also arise inside complete(), before generation starts.
-                failed = attempted and row.get("reason") not in {"local_queue_timeout", "memory_budget", REASON_CACHE_MISS_PREFILL}
+                failed = attempted and row.get("reason") not in {"local_queue_timeout", "memory_budget", REASON_CACHE_MISS_PREFILL, REASON_LOCAL_BUSY}
                 cause = lm.pinfix_outcome(key, True) if failed else None
                 if row.get("reason") == REASON_CACHE_BLOCK_CAP:
                     row["pin_skipped"] = "cache_block_cap"  # same ledger field as the control arm
                 elif row.get("reason") == REASON_MAIN_STEP_CAP:
                     row["pin_skipped"] = "main_step_cap"
-                elif row.get("reason") in (REASON_MIN_MSGS, REASON_MODEL_SKIP, REASON_CACHE_MISS_PREFILL):
+                elif row.get("reason") in (REASON_MIN_MSGS, REASON_MODEL_SKIP, REASON_CACHE_MISS_PREFILL, REASON_LOCAL_BUSY):
                     row["pin_skipped"] = row["reason"]
                 if cause is not None:
                     lm.set_pin(key, local_mode.PIN_CLAUDE, local_mode.REASON_PINNED_STICKY)
@@ -1545,7 +1559,7 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
                 row["pin_skipped"] = "cache_block_cap"  # a hand-off for the prompt cache, not a local failure
             elif row.get("reason") == REASON_MAIN_STEP_CAP:
                 row["pin_skipped"] = "main_step_cap"  # D-640 hand-off, not a local failure
-            elif row.get("reason") in (REASON_MIN_MSGS, REASON_MODEL_SKIP, REASON_CACHE_MISS_PREFILL):
+            elif row.get("reason") in (REASON_MIN_MSGS, REASON_MODEL_SKIP, REASON_CACHE_MISS_PREFILL, REASON_LOCAL_BUSY):
                 row["pin_skipped"] = row["reason"]  # admission refusal, not a local failure
             elif (loop_guard_cap_no_pin_on() and row.get("reason") == REASON_LOOP_GUARD
                     and row.get("loop_guard_trigger") == TRIGGER_CAP):
@@ -1576,7 +1590,7 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
             reason = decision.reason
             row.update(decision=ledger.DECISION_FORWARDED, reason=reason, detail=decision.detail or None)
             if (vetoed or cold_row is not None or (treatment and reason in {
-                    local_mode.REASON_BACKEND_UNHEALTHY, "budget_exceeded", "local_queue_timeout",
+                    local_mode.REASON_BACKEND_UNHEALTHY, "budget_exceeded", "local_queue_timeout", REASON_LOCAL_BUSY,
                     "memory_budget", local_mode.REASON_COLD_OVER_DEADLINE})):
                 # NS-A2: a veto is this turn's, never the conversation's. No pin; remember that the
                 # conversation was seen so its next call is not `started_elsewhere`.

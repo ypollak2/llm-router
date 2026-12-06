@@ -332,12 +332,17 @@ class OllamaBackend:
         if _shared:   # one-model policy: never expire the shared runner (CLSCTX-1)
             self.keep_alive = _shared[1]
 
-    async def _admit(self, caller: str, priority: str, timeout_s: float, t_entry: float | None = None):
+    async def _admit(self, caller: str, priority: str, timeout_s: float, t_entry: float | None = None,
+                     max_wait_s: float | None = None):
         """P13: take a slot in the local queue. ``(admission | None, remaining_s)``.
 
         Flag off: ``(None, timeout_s)`` with no gate call at all. Flag on: one absolute deadline of
         ``timeout_s``; the queue wait is spent from it and the caller gets what remains for its HTTP
-        call. Expiry (or nothing left) raises ``LocalQueueTimeout``, a ``LocalModelConflict``."""
+        call. Expiry (or nothing left) raises ``LocalQueueTimeout``, a ``LocalModelConflict``.
+
+        ``max_wait_s`` (a run START only, see ``local_queue_start_max_wait_s``) caps the wait for the slot at that
+        many seconds from now when that is sooner than the budget deadline; a wait that ends at the cap raises
+        ``LocalQueueBusy`` (a ``LocalQueueTimeout``) instead. None (the default) is today's behaviour."""
         from llm_router.toolkit import local_gate
         if not local_gate.queue_enabled():
             return None, timeout_s
@@ -347,7 +352,16 @@ class OllamaBackend:
         deadline = entry + timeout_s - min(QUEUE_MARGIN_S, timeout_s * 0.1)
         if deadline - time.monotonic() <= 0:   # _guard/_prepare already used the budget: do not take a slot for nothing
             raise asyncio.TimeoutError(f"step budget of {timeout_s:g}s used before the queue")
-        adm = await local_gate.aadmit(self.base_url, deadline, caller=caller, priority=priority)
+        gate_deadline, capped = deadline, False
+        if max_wait_s is not None and max_wait_s > 0 and time.monotonic() + max_wait_s < deadline:
+            gate_deadline, capped = time.monotonic() + max_wait_s, True
+        try:
+            adm = await local_gate.aadmit(self.base_url, gate_deadline, caller=caller, priority=priority)
+        except local_gate.LocalQueueTimeout as exc:
+            if not capped:
+                raise
+            raise local_gate.LocalQueueBusy(
+                f"local_busy: no slot on {self.base_url} within the {max_wait_s:g}s run-start cap", self.base_url) from exc
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             adm.release()
@@ -361,17 +375,17 @@ class OllamaBackend:
         from llm_router.toolkit.adapters.ollama import ensure_fits
         await asyncio.to_thread(ensure_fits, self.model, self.base_url, purpose, num_ctx=self.num_ctx)
 
-    async def complete(self, body: dict, timeout_s: float,
-                       priority: str = "interactive") -> tuple[dict | None, str | None, dict]:
+    async def complete(self, body: dict, timeout_s: float, priority: str = "interactive",
+                       max_wait_s: float | None = None) -> tuple[dict | None, str | None, dict]:
         st = prefill_gate.runner(self.base_url)
         tk = st.enter()  # in flight from here (queued included): the idle rule and the cache-aware check read it
         try:
-            return await self._complete(body, timeout_s, priority, st, tk)
+            return await self._complete(body, timeout_s, priority, st, tk, max_wait_s)
         finally:
             st.exit(tk)
 
     async def _complete(self, body: dict, timeout_s: float, priority: str,
-                        st, tk) -> tuple[dict | None, str | None, dict]:
+                        st, tk, max_wait_s: float | None = None) -> tuple[dict | None, str | None, dict]:
         t_entry = time.monotonic()
         await self._guard("proxy.OllamaBackend.complete")
 
@@ -402,7 +416,7 @@ class OllamaBackend:
         first_token_s = None
         loop = asyncio.get_running_loop()
         q0 = loop.time()
-        adm, http_timeout_s = await self._admit("proxy.complete", priority, timeout_s, t_entry)
+        adm, http_timeout_s = await self._admit("proxy.complete", priority, timeout_s, t_entry, max_wait_s)
         try:
             # Cache-aware admission, while holding the slot: judged against the prefix the runner really holds.
             # Only interactive steps are refused (a background warm-up exists to load a prefix); all update it.
@@ -581,6 +595,34 @@ BACKENDS: dict[str, type] = {"ollama/": OllamaBackend}
 # for them (``anthropic=True``); the local-serving path never gets one, since
 # it has no backend object to hand them to.
 ANTHROPIC_PREFIX = "anthropic/"
+
+
+REASON_LOCAL_BUSY = "local_busy"   # ledger reason: a run start's capped queue wait ended with the slot still held
+
+
+def local_queue_start_max_wait_s() -> float:
+    """LLM_ROUTER_LOCAL_QUEUE_START_MAX_WAIT_S (seconds). Unset, empty, garbage, non-finite or <= 0 = off: today's
+    behaviour, ledger rows byte-identical. W > 0: at a local run START only (no served step yet in the streak, not a
+    forced ``local:`` step) the wait for the single local-queue slot is capped at W seconds; when the slot is still
+    held the step goes to Claude at once (ledger reason ``local_busy``; no pin, no breaker or health feed). Mid-run
+    steps keep the full step-budget wait. Not defaulted.
+
+    Recommended live value: 30. Calibration (ledger copy of ~/.llm-router/proxy_calls.jsonl, queue_wait_ms recorded
+    from 2026-11-11; coord D-C design, C2): served local steps, 7 days excluding 2026-12-06, N=1,123, queue wait
+    p50/p90/p99 = 0.0/13.7/50.2 s, a 30 s cap keeps 96.0% of them; 30 days excluding 2026-12-06, N=6,705, p90 26.7 s,
+    a 30 s cap keeps 91.0%; 2026-12-06 (saturated queue, qwen4:latest), N=162, wait p50 124 s, a 30 s cap keeps 7.4%
+    (the other 92.6% would have waited 100-300 s, then often ended budget_exceeded/local_queue_timeout). Run starts
+    wait longer than mid-run steps (30 days excl. today, starts N=1,040, p90 45 s, 82.8% within 30 s). Calibrated on
+    qwen4:latest-era data only; no qwen4:q2kxl rows existed. Re-calibrate before changing W. 0 means off, not a
+    try-lock."""
+    raw = os.environ.get("LLM_ROUTER_LOCAL_QUEUE_START_MAX_WAIT_S")
+    if raw is None:
+        return 0.0
+    try:
+        w = float(str(raw).strip())
+    except ValueError:
+        return 0.0
+    return w if 0 < w < float("inf") else 0.0
 
 
 def tool_capable(model: str, *, anthropic: bool = False) -> bool:
