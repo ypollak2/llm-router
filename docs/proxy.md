@@ -1322,7 +1322,7 @@ profile's `num_ctx`) only when all of these hold; else it prints `skipped_<reaso
 - `~/.llm-router/local_agent_kill` does not exist (`kill_switch`): an operator stop is respected.
 - No other model is resident on :11435 (`other_model_resident`).
 - Every peer server (:11434, `QUALITY_GATE_PEER_OLLAMA_URLS`) answers `/api/ps` (`peer_unreadable`: an unreadable peer
-  fails closed), none holds this model (`peer_resident`), and the same peer-memory rule as `--preload` (`GPU_MEMORY_FRACTION` in `src/llm_router/local_ollama.py`) passes
+  fails closed), none holds any model, of any size (`peer_resident`: one model on the machine, ever), and the same peer-memory rule as `--preload` (`GPU_MEMORY_FRACTION` in `src/llm_router/local_ollama.py`) also passes
   (`peer_conflict`).
 - The memory guard (`ensure_fits`), run in refuse mode so nothing is ever unloaded, passes (`memory`).
 

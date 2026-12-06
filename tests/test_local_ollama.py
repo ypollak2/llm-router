@@ -1170,9 +1170,9 @@ def test_ensure_respects_the_kill_switch(tmp_path, capsys):
     assert capsys.readouterr().out.strip() == "skipped_kill_switch" and box.posts == []
 
 
-def test_ensure_skips_when_the_default_server_holds_the_same_model(tmp_path, capsys):
+def test_ensure_skips_when_the_default_server_holds_any_model(tmp_path, capsys):
     _fresh_sentinel()
-    box = Box(peer_models=[{"model": lo.active_model(), "size": 1e9}])
+    box = Box(peer_models=[{"model": "other:1b", "size": 1e9}])
     box.up = True
     assert _ensure(box, tmp_path) == 0
     assert capsys.readouterr().out.strip() == "skipped_peer_resident" and box.posts == []
@@ -1189,15 +1189,22 @@ def test_ensure_fails_closed_when_a_peer_ps_is_unreadable(tmp_path, capsys):
     assert capsys.readouterr().out.strip() == "skipped_peer_unreadable" and box.posts == []
 
 
-def test_ensure_applies_the_preload_peer_memory_rule(tmp_path, capsys):
+def test_ensure_refuses_a_peer_of_any_size_one_model_only(tmp_path, capsys):
     _fresh_sentinel()
-    box = Box(peer_models=[{"model": "big:70b", "size": 30 * 1024**3}])
+    for size in (30, 1):
+        box = Box(peer_models=[{"model": "x:1b", "size": size * 1024**3}])
+        box.up = True
+        assert _ensure(box, tmp_path, total_gb=48.0) == 0
+        assert capsys.readouterr().out.strip() == "skipped_peer_resident" and box.posts == []
+
+
+def test_ensure_peer_conflict_is_an_additional_check(tmp_path, capsys, monkeypatch):
+    _fresh_sentinel()
+    monkeypatch.setattr(lo, "peer_conflict", lambda *a, **k: "too big")
+    box = Box()
     box.up = True
     assert _ensure(box, tmp_path, total_gb=48.0) == 0
     assert capsys.readouterr().out.strip() == "skipped_peer_conflict" and box.posts == []
-    small = Box(peer_models=[{"model": "tiny:1b", "size": 1 * 1024**3}])
-    small.up = True
-    assert _ensure(small, tmp_path, total_gb=48.0) == 0 and len(small.posts) == 1
 
 
 def test_default_fits_runs_the_guard_in_refuse_mode_and_restores_the_env(monkeypatch):

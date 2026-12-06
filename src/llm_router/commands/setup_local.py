@@ -367,8 +367,8 @@ def run_ensure(*, fetch, post, peer_urls: list[str], total_gb: float | None = No
             pps = fetch(f"{url.rstrip('/')}/api/ps")
             if pps is None:  # timeout / error: we cannot prove the other server is empty, so fail closed
                 return done(0, "skipped_peer_unreadable")
-            if model in [m.get("model") or m.get("name") for m in pps.get("models", []) or []]:
-                return done(0, "skipped_peer_resident")  # never the same model on two servers
+            if pps.get("models"):
+                return done(0, "skipped_peer_resident")  # one model on the machine, ever: any resident peer model
         conflict = lo.peer_conflict(peers, fetch, total_gb, model=model)  # same 75%-of-RAM rule as --preload
         if conflict:
             return done(0, f"skipped_peer_conflict ({conflict[:160]})")
