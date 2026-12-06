@@ -50,6 +50,9 @@ ALLOWLIST: dict[str, str] = {
     "src/llm_router/local_profile.py":
         "PROFILES table of the opt-in `llm-router setup-local`: the models that command pulls and pins on its "
         "own :11435 server, by RAM (owner decision 2026-12-02); no routing path reads it as a default",
+    "src/llm_router/proxy/prefill_gate.py":
+        "SLOW_PREFILL: models flagged slow-prefill; sets only the default of an admission threshold for a model "
+        "already chosen, never selects a model",
     "src/llm_router/toolkit/adapters/ollama.py":
         "_KV_REGISTRY: memory-guard KV size keyed by model tag; a lookup for a model already chosen",
 }
