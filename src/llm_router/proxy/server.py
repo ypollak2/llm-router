@@ -66,7 +66,7 @@ from llm_router import prefixes as user_prefixes
 from llm_router.proxy import keepalive as proxy_keepalive
 from llm_router.proxy.keepalive import KEEPALIVE_WRITTEN
 from llm_router.proxy import chunk_store, cls_decide, cls_embed, cls_embed_authority, cls_embed_shadow, compact_worker, cold_guard, deadline, haiku_arm, haiku_guard, history_layout, lane_a, ledger, llm_shadow, local_gate, local_mode, local_shadow, mr_summary, okf_context, prefill_gate, prefix_hash
-from llm_router.proxy import escalation, permcheck_capture, r1_gate
+from llm_router.proxy import cache_anchor, escalation, permcheck_capture, r1_gate
 
 from llm_router.proxy.backend_health import (
     DEFAULT_COOLDOWN_S,
@@ -682,6 +682,8 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
     # row, so rewritten and non-rewritten steps can be compared by what follows them. Bounded; a miss
     # (restart, first call) leaves the field null, never False.
     last_rewritten: OrderedDict[str, bool] = OrderedDict()
+    # LLM_ROUTER_CACHE_ANCHOR (default off): per conversation and model, where the last Claude-served request ended.
+    anchors = cache_anchor.Tracker()
 
     def remember_rewrite(row: dict) -> None:
         sid = row.get("session_id")
@@ -706,6 +708,7 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
                 prefixes.update(row)
             except Exception as exc:  # noqa: BLE001 - the ledger row matters more than its cost fields
                 failopen.record("LR-FO-PROXY-LEDGER-COST", exc)
+        row.pop("_anchor_key", None)  # set only with LLM_ROUTER_CACHE_ANCHOR on; never serialized
         blocks_key = row.pop("_blocks_key", None)
         blocks_in = row.pop("_blocks_in", None)  # set only with LLM_ROUTER_LOCAL_MAX_BLOCKS on; never serialized
         if blocks_in is not None and "blocks_since_claude" not in row:
@@ -1872,6 +1875,24 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
                 raise httpx.ReadTimeout(f"lane A: no response headers in {header_timeout_s:g}s") from exc
 
         lf = lane_feed if original is not None else None
+        # LLM_ROUTER_CACHE_ANCHOR: after local steps, re-mark the block where this conversation's last Claude call on
+        # this model ended, so the cache lookup reads that entry (proxy/cache_anchor.py). Fail-open: any error sends
+        # the body unchanged. ``anchor_undo`` is the unanchored (bytes, body) for the one retry after a 400.
+        akey = row.get("_anchor_key") if row is not None and body is not None else None
+        aplan = anchor_undo = None
+        if akey is not None:
+            try:
+                aplan = await asyncio.to_thread(cache_anchor.decide, anchors.lookup(akey, body.get("model")), body)
+                if aplan.fields is not None:
+                    row[cache_anchor.ROW_KEY] = aplan.fields
+                if aplan.body is not None:
+                    anchor_undo = (raw, body)
+                    raw, body = json.dumps(aplan.body).encode(), aplan.body
+            except Exception as exc:  # noqa: BLE001 -- an anchor must never cost the call
+                failopen.record("LR-FO-PROXY-CACHE-ANCHOR", exc)
+                row[cache_anchor.ROW_KEY] = {"applied": False, "reason": cache_anchor.R_ERROR}
+                aplan = anchor_undo = None
+        planned = (body, anchor_undo[1] if anchor_undo is not None else body)
 
         def lane_retried(status, detail) -> None:
             """The Haiku call of a lane A step failed and the pinned model will answer."""
@@ -1896,6 +1917,16 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
                     raise
                 lane_retried(None, "timeout")
                 raw, body = original
+                anchor_undo = None
+                up = await send(raw)
+            if anchor_undo is not None and up.status_code == 400:
+                # The anchored body was refused: send the client's body once, as it was, and say why.
+                text = (await up.aread()).decode("utf-8", "replace")
+                await up.aclose()
+                row[cache_anchor.ROW_KEY].update(applied=False, reason=cache_anchor.R_UPSTREAM_400,
+                                                 detail=ledger.scrub_detail(text))
+                raw, body = anchor_undo
+                anchor_undo = None
                 up = await send(raw)
             if lf is not None and up.status_code >= 500:
                 text = (await up.aread()).decode("utf-8", "replace")
@@ -1984,6 +2015,16 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
             finally:
                 await up.aclose()
                 if row is not None:
+                    if aplan is not None and up.status_code == 200 and finished:
+                        # The prefix this call cached is the new boundary. A retry on another body (tier 4xx/5xx,
+                        # lane A) was not hashed here: drop that model's mark rather than keep a stale one.
+                        if row.get("thinking_retry"):
+                            # The cache entry was written for the body without thinking: not the hashed one.
+                            anchors.forget(akey, body.get("model"))
+                        elif any(body is b for b in planned):
+                            anchors.commit(akey, body.get("model"), aplan.mark)
+                        else:
+                            anchors.forget(akey, body.get("model"))
                     row["upstream_latency_s"] = round(time.monotonic() - t0, 3)
                     _record_usage(row, bytes(buf), up.headers.get("content-type", ""))
                     if up.status_code != 200:
@@ -2132,6 +2173,9 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
             "mixed_history": has_served_turn(body), "thinking_retry": False,
             **({"_blocks_in": incoming_blocks(body),
                 "_blocks_key": conversation_key(body, session_id_of(body))} if local_max_blocks() else {}),
+            # Message Threads bodies carry only a tail: no prefix to hash, so never a candidate (review finding 8).
+            **({"_anchor_key": conversation_key(body, session_id_of(body))}
+               if cache_anchor.enabled() and not body.get("thread") else {}),
             # GE1: the kind of call (continuation / turn_first / subagent_first /
             # subagent_turn / harness_turn / side_call), the class of the tools its results answer, and why a
             # continuation could not be served faithfully. Serving eligibility is
@@ -2194,6 +2238,7 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
         await stamp_flip()
         row["authority"] = authority.mode()
         if row["authority"] == authority.ADVISE:
+            row.pop("_anchor_key", None)  # advise forwards the client's own bytes; it never serves locally
             if ov is not None:
                 prefix_outcome("advise:not_applied")
             return await advise_forward(request, raw, body, row)
@@ -2278,6 +2323,8 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
         def serve_message(message):
             if force_local:
                 prefix_outcome(row["prefix_outcome"])
+            if row.get("_anchor_key") is not None:
+                anchors.note_local(row["_anchor_key"])
             write(row)
             if body.get("stream"):
                 return Response(sse_from_message(message), media_type="text/event-stream")
