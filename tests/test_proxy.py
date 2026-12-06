@@ -1371,3 +1371,10 @@ async def test_ollama_reporting_a_full_window_marks_the_usage_truncated():
     backend = pb.OllamaBackend("ollama/x", client, base_url="http://127.0.0.1:1", num_ctx=32768)
     _m, err, usage = await backend.complete(_req(), 5.0)
     assert err is None and usage["context_truncated"] is True
+
+
+def test_next_row_with_no_usage_key_is_excluded_like_null_usage():
+    rows = [_fwd("s", 1, _u(write_1h=10_000)), _srv("s", 2),
+            {"decision": "forwarded", "session_id": "s", "ts": 3, "requested_model": "claude-sonnet-5"}]
+    d = ledger._net_avoided_detail(rows)
+    assert d["n"] == 0 and d["excluded_unknown_usage"] == 1 and d["toll_total"] == 0.0

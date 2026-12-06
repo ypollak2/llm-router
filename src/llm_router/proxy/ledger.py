@@ -596,7 +596,7 @@ def _net_avoided_detail(rows: list[dict], only: "set[int] | None" = None) -> dic
             continue
         toll = 0.0
         if nxt is not None:
-            if usage_unknown(nxt):
+            if usage_unknown(nxt) or nxt.get("usage") is None:  # null or absent usage: unknown, never read as zeros
                 excl_unknown += 1
                 continue
             t, kind = _rewrite_toll(prefix, nxt)

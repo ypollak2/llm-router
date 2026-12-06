@@ -45,7 +45,7 @@ from pathlib import Path
 from llm_router import paths
 
 ROLLUP_NAME = "savings_rollup.json"
-SCHEMA = 5   # 5: B per start day with day-neighbour context (D-627); 4: per-part C sums, D-626
+SCHEMA = 6   # 6: per-conversation re-write toll (LEDGER-TOLL-1), rebuilds v5 sums made with the D-612 baseline; 5: B per start day with day-neighbour context (D-627); 4: per-part C sums, D-626
 _ZERO = {"b_net": 0.0, "b_runs": 0, "b_steps": 0, "b_unpriced": 0,
          "c_usd": 0.0, "c_rewritten": 0,
          "c_unpriced": 0,                  # REWRITTEN rows with no price (usage unknown, or a model not in pricing.py)

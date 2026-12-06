@@ -394,7 +394,7 @@ def test_per_day_b_sums_to_the_whole_window_estimator_across_midnight(env):
     assert whole["b_runs"] == 2
     _build(env)
     roll = sr.load(env["rollup"])
-    assert roll["v"] == sr.SCHEMA == 5
+    assert roll["v"] == sr.SCHEMA == 6
     days = [sr.day_of(mid - 5), sr.day_of(mid + 5)]
     assert sum(roll["days"][d]["sum"]["b_runs"] for d in days) == whole["b_runs"]
     assert abs(sum(roll["days"][d]["sum"]["b_net"] for d in days) - whole["b_net"]) < 1e-9
@@ -636,3 +636,9 @@ def test_only_a_claude_row_near_the_shared_midnight_rebuilds_the_neighbour(env):
     assert _build(env)["built"] == 1
     add(dict(base, ts=mid + 130))                                    # a Claude call 130 s after midnight: day before too
     assert _build(env)["built"] == 2
+
+
+def test_a_v5_rollup_made_with_the_old_toll_method_is_rejected(env):
+    with open(env["rollup"], "w", encoding="utf-8") as fh:
+        json.dump({"v": 5, "offset": 0, "days": {"2026-11-20": {"sum": {"b_net": 1.0}}}}, fh)
+    assert sr.load(env["rollup"]) is None

@@ -63,7 +63,7 @@ def test_a_turn_whose_next_call_has_unknown_usage_says_so():
     _rows([_fwd(now - 100), _served(now + 1), nxt])
     r = rb.last_routed_turn(now, SESSION, until=now + 10)
     assert r["routed"] is True and r["saved_usd"] is None
-    assert r["saved_excluded"] == 1 and r["saved_label"] == "n/a (no baseline)"
+    assert r["saved_excluded"] == 1 and r["saved_label"] == "n/a (unpriced usage)"
 
 
 def test_a_turn_not_served_off_claude_is_not_a_receipt():
