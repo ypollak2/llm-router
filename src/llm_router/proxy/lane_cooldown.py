@@ -43,14 +43,29 @@ class LaneCooldown:
     def __init__(self, clock=time.monotonic) -> None:
         self.clock = clock
         self._last: float | None = None
+        self.opened_by: str | None = None
+        self._shadow_runs: dict = {}  # insertion-ordered: oldest evicted first
 
     def reset(self) -> None:
         self._last = None
+        self.opened_by = None
+        self._shadow_runs.clear()
 
-    def note(self, reason) -> None:
-        """Record the completion of a local step; only the two opening reasons write the clock."""
-        if reason not in OPENING_REASONS or cooldown_s() <= 0:
+    def mark_run(self, key, would_refuse: bool) -> None:
+        """Shadow only: remember that this run start WOULD have been refused under enforce, so the steps it
+        goes on to serve (which enforce would have sent to Claude) do not re-open the window."""
+        self._shadow_runs.pop(key, None)
+        if would_refuse:
+            self._shadow_runs[key] = True
+            while len(self._shadow_runs) > 1024:
+                self._shadow_runs.pop(next(iter(self._shadow_runs)))
+
+    def note(self, reason, key=None) -> None:
+        """Record the completion of a local step; only the two opening reasons write the clock, and never a
+        step of a run shadow mode marked would-refuse (enforce would not have run it)."""
+        if reason not in OPENING_REASONS or cooldown_s() <= 0 or (key is not None and key in self._shadow_runs):
             return
+        self.opened_by = reason
         try:
             self._last = float(self.clock())
         except Exception:  # noqa: BLE001 - fail open
