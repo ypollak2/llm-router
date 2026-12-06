@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import types
 
 import pytest
 
@@ -39,62 +40,94 @@ def _payload(system="sys", tools=None, msgs=()):
 def test_fingerprint_is_exact_not_normalised():
     a = pg.fingerprint_payload(_payload(system="x-anthropic-billing-header: cch=a;\nhello", msgs=["q" * 400]))
     b = pg.fingerprint_payload(_payload(system="x-anthropic-billing-header: cch=b;\nhello", msgs=["q" * 400]))
-    assert a[0][0] == b[0][0] and a[0][1] != b[0][1]          # tools unit equal, system message differs: not normalised
+    assert a[0][:2] == b[0][:2] and a[0][2] != b[0][2]          # head and tools equal, system message differs: not normalised
 
 
 def test_resident_common_prefix_and_refusal_leaves_it_untouched():
     st = pg.runner(URL)
     a = _payload(msgs=["a" * 4000])
-    st.enter()
-    st.dispatch(a, 10)                                                  # empty runner: admitted, resident = a
-    st.exit(now=0.0)
+    tk = st.enter()
+    st.dispatch(tk, a, 10)                                              # empty runner: admitted, resident = a
+    st.exit(tk, now=0.0)
     assert st.resident == pg.fingerprint_payload(a)
     grown = _payload(msgs=["a" * 4000, "tail" * 20])
-    st.enter()
-    f = st.dispatch(grown, 500, now=1.0)                               # same conversation: only the tail is uncached
+    tk = st.enter()
+    f = st.dispatch(tk, grown, 500, now=1.0)                            # same conversation: only the tail is uncached
     assert f["prefill_est"] < 100 and f["prefill_total_est"] > 1000
-    st.exit(now=1.0)
-    other = _payload(msgs=["b" * 4000])
+    st.exit(tk, now=1.0)
     before = st.resident
-    st.enter()
+    tk = st.enter()
     with pytest.raises(pg.PrefillRefused) as ei:
-        st.dispatch(other, 500, now=2.0)
-    st.exit(now=2.0)
-    assert ei.value.fields["prefill_est"] > 500 and st.resident == before
+        st.dispatch(tk, _payload(msgs=["b" * 4000]), 500, now=2.0)
+    st.exit(tk, now=2.0)
+    assert ei.value.fields["prefill_est"] > 500 and st.resident == before and not tk.dispatched
+
+
+def test_model_or_window_change_reads_as_fully_uncached():
+    st = pg.runner(URL)
+    base = dict(_payload(msgs=["a" * 4000]), options={"num_ctx": 8192})
+    tk = st.enter()
+    st.dispatch(tk, base, 10)
+    st.exit(tk, now=0.0)
+    for changed in (dict(base, model="other"), dict(base, options={"num_ctx": 4096})):
+        tk = st.enter()
+        with pytest.raises(pg.PrefillRefused) as ei:
+            st.dispatch(tk, changed, 500, now=1.0)
+        st.exit(tk, now=1.0)
+        assert ei.value.fields["prefill_est"] == ei.value.fields["prefill_total_est"]
 
 
 def test_limit_zero_computes_and_records_nothing():
     st = pg.runner(URL)
-    st.enter()
-    assert st.dispatch(_payload(msgs=["a" * 4000]), 0) is None and st.resident is None
+    tk = st.enter()
+    assert st.dispatch(tk, _payload(msgs=["a" * 4000]), 0) is None and st.resident is None and not tk.dispatched
 
 
 def test_background_dispatch_records_but_never_refuses():
     st = pg.runner(URL)
-    st.enter()
-    st.dispatch(_payload(msgs=["a" * 4000]), 10, now=0.0)
-    st.exit(now=0.0)
-    st.enter()
-    assert st.dispatch(_payload(msgs=["b" * 4000]), 10, refuse=False, now=1.0)["prefill_est"] > 10
+    tk = st.enter()
+    st.dispatch(tk, _payload(msgs=["a" * 4000]), 10, now=0.0)
+    st.exit(tk, now=0.0)
+    tk = st.enter()
+    assert st.dispatch(tk, _payload(msgs=["b" * 4000]), 10, refuse=False, now=1.0)["prefill_est"] > 10
     assert st.resident == pg.fingerprint_payload(_payload(msgs=["b" * 4000]))
 
 
-def test_idle_admit_only_when_nothing_else_in_flight_and_idle_time_elapsed():
+def test_startup_two_requests_in_flight_only_one_goes_cold():
     st = pg.runner(URL)
-    st.enter()
-    st.dispatch(_payload(msgs=["a" * 4000]), 10, now=0.0)
-    st.exit(now=100.0)
-    cold = _payload(msgs=["b" * 4000])
-    late = 100.0 + pg.IDLE_S + 1
-    st.enter()                                                          # 50 s after the last finish: not idle
+    first, second = st.enter(), st.enter()                              # both queued before the runner has a prefix
     with pytest.raises(pg.PrefillRefused):
-        st.dispatch(cold, 500, now=150.0)
-    st.inflight = 2                                                     # another request in flight: not idle even if late
-    with pytest.raises(pg.PrefillRefused):
-        st.dispatch(cold, 500, now=late)
-    st.inflight = 1                                                     # alone and idle long enough: admitted
-    assert st.dispatch(cold, 500, now=late)["prefill_est"] > 500
-    assert st.resident == pg.fingerprint_payload(cold)
+        st.dispatch(first, _payload(msgs=["a" * 4000]), 500, now=0.0)   # a request is queued behind it: not idle
+    st.exit(first, now=0.0)
+    assert st.last_done is None                                         # the refusal moved no idle clock
+    assert st.dispatch(second, _payload(msgs=["b" * 4000]), 500, now=0.0)["prefill_est"] > 500   # now alone: admitted
+    st.exit(second, now=0.0)
+
+
+def test_refusals_do_not_move_the_idle_clock_so_a_cold_request_is_eventually_admitted(monkeypatch):
+    """Through the real backend, refusal and exit lifecycle, on a fake clock."""
+    _limit(monkeypatch, 500)
+    clock = [1000.0]
+    monkeypatch.setattr(pg, "time", types.SimpleNamespace(monotonic=lambda: clock[0]))
+
+    async def go(text, at):
+        clock[0] = at
+        c = CapClient()
+        try:
+            await _be(c).complete(_body(text * 3000), 30.0)
+        except pg.PrefillRefused:
+            return "refused", c
+        return "sent", c
+
+    async def run():
+        assert (await go("a ", 1000.0))[0] == "sent"                    # startup: admitted, runner works until t=1000
+        for dt in (60.0, 120.0, pg.IDLE_S - 1):                         # cold requests, spaced under IDLE_S apart
+            assert (await go("b ", 1000.0 + dt))[0] == "refused"
+        assert pg.runner(URL).last_done == 1000.0                       # refusals never moved it
+        verdict, c = await go("b ", 1000.0 + pg.IDLE_S)                 # IDLE_S since the runner last worked
+        assert verdict == "sent" and len(c.payloads) == 1
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("raw,model,want", [
@@ -162,25 +195,7 @@ def test_failed_dispatch_still_updates_the_resident_fingerprint(monkeypatch):
     assert pg.runner(URL).inflight == 0
 
 
-def test_two_concurrent_large_requests_second_is_checked_against_the_first_after_the_slot(monkeypatch):
-    _limit(monkeypatch, 500)
-
-    async def run():
-        hold = asyncio.Event()
-        ca, cb = CapClient(hold=hold), CapClient()
-        ta = asyncio.create_task(_be(ca).complete(_body("a " * 3000), 30.0))
-        await ca.started.wait()                                          # A is dispatched and in flight
-        with pytest.raises(pg.PrefillRefused) as ei:
-            await _be(cb).complete(_body("b " * 3000), 30.0)             # B arrives while A holds the runner
-        assert cb.payloads == [] and ei.value.fields["prefill_est"] > 500
-        hold.set()
-        await ta
-        assert pg.runner(URL).inflight == 0
-
-    asyncio.run(run())
-
-
-def test_refusal_with_the_queue_on_releases_the_slot(monkeypatch, tmp_path):
+def _queue_on(monkeypatch, tmp_path):
     for k, v in (("HOME", tmp_path / "h"), ("LLM_ROUTER_LOCAL_GATE_DIR", tmp_path / "gate"),
                  ("LLM_ROUTER_LOCAL_SLOTS", "1"), ("LLM_ROUTER_LOCAL_QUEUE", "1")):
         monkeypatch.setenv(k, str(v))
@@ -188,17 +203,71 @@ def test_refusal_with_the_queue_on_releases_the_slot(monkeypatch, tmp_path):
 
     g._FS_CACHE.clear()
     monkeypatch.setattr(g, "_fstype_for", lambda p: "apfs")
+    return g
+
+
+def test_queued_second_request_is_checked_after_it_acquires_the_slot_against_the_first(monkeypatch, tmp_path):
+    g = _queue_on(monkeypatch, tmp_path)
     _limit(monkeypatch, 500)
 
     async def run():
-        c0 = CapClient()
-        await _be(c0).complete(_body("a " * 3000), 30.0)                 # resident = a, last_done = now
+        hold = asyncio.Event()
+        ca, cb = CapClient(hold=hold), CapClient()
+        ta = asyncio.create_task(_be(ca).complete(_body("a " * 3000), 30.0))
+        await ca.started.wait()                                          # A holds the only slot, mid-stream
+        tb = asyncio.create_task(_be(cb).complete(_body("b " * 3000), 30.0))
+        await asyncio.sleep(0.3)
+        assert not tb.done() and cb.payloads == []                       # B is queued on the slot, not yet checked
+        assert pg.runner(URL).inflight == 2
+        a_fp = pg.runner(URL).resident
+        hold.set()                                                       # A finishes, releases the slot
+        await ta
+        with pytest.raises(pg.PrefillRefused) as ei:                     # B acquires it and is judged against A
+            await tb
+        assert cb.payloads == [] and ei.value.fields["prefill_est"] > 500
+        assert pg.runner(URL).resident == a_fp and pg.runner(URL).inflight == 0
+        assert not any(a._valid for a in list(g._LIVE.values()))        # the refusal released the slot
+
+    asyncio.run(run())
+
+
+def test_startup_two_concurrent_requests_through_the_queue_send_exactly_one(monkeypatch, tmp_path):
+    _queue_on(monkeypatch, tmp_path)
+    _limit(monkeypatch, 500)
+
+    async def run():
+        ca, cb = CapClient(), CapClient()
+        res = await asyncio.gather(_be(ca).complete(_body("a " * 3000), 30.0),
+                                   _be(cb).complete(_body("b " * 3000), 30.0), return_exceptions=True)
+        assert len(ca.payloads) + len(cb.payloads) == 1
+        assert sum(isinstance(r, pg.PrefillRefused) for r in res) == 1
+
+    asyncio.run(run())
+
+
+def test_probe_after_a_conversation_makes_its_next_large_step_refused(monkeypatch):
+    _limit(monkeypatch, 500)
+
+    async def run():
+        a = _body("a " * 3000)
+        await _be(CapClient()).complete(a, 30.0)                         # A resident
+        before = pg.runner(URL).resident
+        ok, _why = await _be(CapClient()).probe(5.0)                     # the health probe sends "ok" to the runner
+        assert ok and pg.runner(URL).resident != before
+        with pytest.raises(pg.PrefillRefused):                           # A's next step is cold now
+            await _be(CapClient()).complete(_body("a " * 3000, "next"), 30.0)
+
+    asyncio.run(run())
+
+
+def test_warm_up_replaces_the_resident_prefix_too(monkeypatch):
+    _limit(monkeypatch, 500)
+
+    async def run():
+        await _be(CapClient()).complete(_body("a " * 3000), 30.0)
+        await _be(CapClient()).warm_up(5.0)
         with pytest.raises(pg.PrefillRefused):
-            await _be(CapClient()).complete(_body("b " * 3000), 30.0)
-        assert not any(a._valid for a in list(g._LIVE.values()))        # the slot was released before raising
-        c2 = CapClient()
-        await _be(c2).complete(_body("a " * 3000, "more"), 30.0)        # the slot is usable again; same conversation
-        assert len(c2.payloads) == 1
+            await _be(CapClient()).complete(_body("a " * 3000, "next"), 30.0)
 
     asyncio.run(run())
 
@@ -291,7 +360,17 @@ def test_a_refusal_does_not_mark_the_classifier_turn_failed(tmp_path, monkeypatc
         b["tools"] = [t for t in b["tools"] if t["name"] != "Agent"]
         return b
 
-    for name, backend, expect in (("refused", Refusing(), 0), ("failed", failing(), 1)):   # "failed" proves detection
+    def real_refusing():
+        """A real OllamaBackend (fake HTTP client) whose runner holds another prompt: the gate itself refuses."""
+        monkeypatch.setenv("LLM_ROUTER_LOCAL_MAX_PREFILL_TOKENS", "1")
+        st = pg.runner(URL)
+        tk = st.enter()
+        st.dispatch(tk, _payload(msgs=["other conversation " * 300]), 1)
+        st.exit(tk)
+        return Q._backend(VaryingClient())
+
+    for name, backend, expect in (("refused", Refusing(), 0), ("real", real_refusing(), 0),
+                                  ("failed", failing(), 1)):   # "failed" proves detection
         marks.clear()
         (tmp_path / name).mkdir()
         e = Env(tmp_path / name)
@@ -303,5 +382,5 @@ def test_a_refusal_does_not_mark_the_classifier_turn_failed(tmp_path, monkeypatc
         flip = e.rows()[-1]
         assert flip["cls_applied"] is True and flip["decision"] == "fallback", flip.get("local_mode")
         assert len(marks) == expect, (name, marks)
-        if name == "refused":
-            assert flip["reason"] == "cache_miss_prefill" and flip["prefill_est"] == 9
+        if name != "failed":
+            assert flip["reason"] == "cache_miss_prefill" and flip["prefill_est"] > 0

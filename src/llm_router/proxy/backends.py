@@ -364,14 +364,14 @@ class OllamaBackend:
     async def complete(self, body: dict, timeout_s: float,
                        priority: str = "interactive") -> tuple[dict | None, str | None, dict]:
         st = prefill_gate.runner(self.base_url)
-        st.enter()  # in flight from here (queued included): the idle rule and the cache-aware check read it
+        tk = st.enter()  # in flight from here (queued included): the idle rule and the cache-aware check read it
         try:
-            return await self._complete(body, timeout_s, priority, st)
+            return await self._complete(body, timeout_s, priority, st, tk)
         finally:
-            st.exit()
+            st.exit(tk)
 
     async def _complete(self, body: dict, timeout_s: float, priority: str,
-                        st) -> tuple[dict | None, str | None, dict]:
+                        st, tk) -> tuple[dict | None, str | None, dict]:
         t_entry = time.monotonic()
         await self._guard("proxy.OllamaBackend.complete")
 
@@ -407,7 +407,7 @@ class OllamaBackend:
             # Cache-aware admission, while holding the slot: judged against the prefix the runner really holds.
             # Only interactive steps are refused (a background warm-up exists to load a prefix); all update it.
             limit = prefill_gate.max_prefill_tokens(self.model)
-            prefill_fields = st.dispatch(payload, limit, refuse=priority == "interactive")
+            prefill_fields = st.dispatch(tk, payload, limit, refuse=priority == "interactive")
         except BaseException:
             if adm is not None:
                 adm.release()
@@ -493,13 +493,19 @@ class OllamaBackend:
                    "options": {"num_ctx": self.num_ctx, "num_predict": 1}}
         if self.keep_alive is not None:
             payload["keep_alive"] = self.keep_alive
-        adm, http_timeout_s = await self._admit("proxy.warm_up", "background", timeout_s)
+        st = prefill_gate.runner(self.base_url)
+        tk = st.enter()
         try:
-            r = await self.client.post(self.base_url + "/api/chat", json=payload, timeout=http_timeout_s)
-            r.raise_for_status()
+            adm, http_timeout_s = await self._admit("proxy.warm_up", "background", timeout_s)
+            try:
+                st.dispatch(tk, payload, prefill_gate.max_prefill_tokens(self.model), refuse=False)  # the runner now holds "ok"
+                r = await self.client.post(self.base_url + "/api/chat", json=payload, timeout=http_timeout_s)
+                r.raise_for_status()
+            finally:
+                if adm is not None:
+                    adm.release()
         finally:
-            if adm is not None:
-                adm.release()
+            st.exit(tk)
         return round(loop.time() - t0, 2)
 
 
@@ -512,6 +518,14 @@ class OllamaBackend:
         P13: deliberately NOT admitted to the local queue. A probe that raised ``LocalQueueTimeout``
         behind a long interactive stream would count as a failed probe and keep a healthy backend's
         breaker open; it is one token and not a user turn, so it bypasses the line."""
+        st = prefill_gate.runner(self.base_url)
+        tk = st.enter()  # a probe is a prompt too: it replaces the runner's resident prefix
+        try:
+            return await self._probe(timeout_s, st, tk)
+        finally:
+            st.exit(tk)
+
+    async def _probe(self, timeout_s: float, st, tk) -> tuple[bool, str]:
         await self._guard("proxy.OllamaBackend.probe")
         payload = {"model": self.model, "messages": [{"role": "user", "content": "ok"}],
                    "stream": True, "think": False,
@@ -519,6 +533,7 @@ class OllamaBackend:
         if self.keep_alive is not None:
             payload["keep_alive"] = self.keep_alive
         objs: list[dict] = []
+        st.dispatch(tk, payload, prefill_gate.max_prefill_tokens(self.model), refuse=False)
         async with self.client.stream("POST", self.base_url + "/api/chat", json=payload,
                                       timeout=timeout_s) as resp:
             if resp.status_code >= 400:
