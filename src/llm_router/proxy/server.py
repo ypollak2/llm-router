@@ -116,6 +116,8 @@ from llm_router.proxy.loop_guard import (
 )
 from llm_router.proxy import local_alarm, obs_fields
 from llm_router.proxy.prefill_gate import REASON_CACHE_MISS_PREFILL
+from llm_router.proxy import lane_cooldown
+from llm_router.proxy.lane_cooldown import REASON_LOCAL_COOLDOWN
 from llm_router.proxy.cache_cost import ReadOnlyStickiness, Stickiness, conversation_key
 from llm_router.proxy.steps import (
     STEP_CLASSES, classify_text, has_client_tools, is_first_call, is_thread_continue, newest_human_text, session_id_of,
@@ -882,6 +884,20 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
                 start_cap = _w
         except Exception:  # noqa: BLE001 - fail open: the full-budget wait
             start_cap = None
+        if lane_cooldown.cooldown_s() > 0 and guard.served_count(guard_key) == 0:
+            # C3 run START only: a local step failed (budget_exceeded / local_queue_timeout) within the window.
+            try:
+                cd_left = lane_cooldown.LANE.left_s()
+            except Exception:  # noqa: BLE001 - fail open
+                cd_left = 0.0
+            if cd_left > 0:
+                if lane_cooldown.enforcing():
+                    guard.reset(guard_key)
+                    row.update(decision=ledger.DECISION_FALLBACK, reason=REASON_LOCAL_COOLDOWN,
+                               detail=f"cooldown:{cd_left:.0f}s left", cooldown_left_s=round(cd_left, 1),
+                               added_latency_s=round(time.monotonic() - t0, 3))
+                    return None
+                row.update(cooldown_would_refuse=True, cooldown_left_s=round(cd_left, 1))  # shadow: log only
         try:
             from llm_router import capability_filter
             needs = capability_filter.needs_from_anthropic_body(body) if capability_filter.enabled() else None
@@ -1075,6 +1091,7 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
             err, reason = f"payload nested too deeply to process ({type(exc).__name__})", local_mode.REASON_PROMPT_UNMEASURABLE  # ESTREC-1: no count exists; Claude serves it
         except Exception as exc:  # noqa: BLE001 - any backend failure is a counted fallback
             err, reason = f"{type(exc).__name__}: {exc}", "backend_error"
+        lane_cooldown.LANE.note(reason)
         if backend_t0 is not None:
             _bo = backend_outcome or (err, reason, time.monotonic() - backend_t0)
             tripped = health.record(choice["model"], *_bo, _box=stream_progress)
@@ -1511,7 +1528,7 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
             message = await try_serve(body, row, pinfix_key=key if treatment else None)
             attempted = row.pop("_pinfix_attempted", False)
             r1_reject = row.pop("_r1_reject", False)
-            if message is None and pinned is None and row.get("reason") in (REASON_MIN_MSGS, REASON_MODEL_SKIP, REASON_CACHE_MISS_PREFILL, REASON_LOCAL_BUSY):
+            if message is None and pinned is None and row.get("reason") in (REASON_MIN_MSGS, REASON_MODEL_SKIP, REASON_CACHE_MISS_PREFILL, REASON_LOCAL_BUSY, REASON_LOCAL_COOLDOWN):
                 # Admission refusal on a conversation this call just pinned local: undo that pin (it went to Claude,
                 # and the next step is a run start again). Marked seen so it is not read as started_elsewhere.
                 lm.clear_pin(key)
@@ -1551,7 +1568,7 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
                     row["pin_skipped"] = "cache_block_cap"  # same ledger field as the control arm
                 elif row.get("reason") == REASON_MAIN_STEP_CAP:
                     row["pin_skipped"] = "main_step_cap"
-                elif row.get("reason") in (REASON_MIN_MSGS, REASON_MODEL_SKIP, REASON_CACHE_MISS_PREFILL, REASON_LOCAL_BUSY):
+                elif row.get("reason") in (REASON_MIN_MSGS, REASON_MODEL_SKIP, REASON_CACHE_MISS_PREFILL, REASON_LOCAL_BUSY, REASON_LOCAL_COOLDOWN):
                     row["pin_skipped"] = row["reason"]
                 if cause is not None:
                     lm.set_pin(key, local_mode.PIN_CLAUDE, local_mode.REASON_PINNED_STICKY)
@@ -1562,7 +1579,7 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
                 row["pin_skipped"] = "cache_block_cap"  # a hand-off for the prompt cache, not a local failure
             elif row.get("reason") == REASON_MAIN_STEP_CAP:
                 row["pin_skipped"] = "main_step_cap"  # D-640 hand-off, not a local failure
-            elif row.get("reason") in (REASON_MIN_MSGS, REASON_MODEL_SKIP, REASON_CACHE_MISS_PREFILL, REASON_LOCAL_BUSY):
+            elif row.get("reason") in (REASON_MIN_MSGS, REASON_MODEL_SKIP, REASON_CACHE_MISS_PREFILL, REASON_LOCAL_BUSY, REASON_LOCAL_COOLDOWN):
                 row["pin_skipped"] = row["reason"]  # admission refusal, not a local failure
             elif (loop_guard_cap_no_pin_on() and row.get("reason") == REASON_LOOP_GUARD
                     and row.get("loop_guard_trigger") == TRIGGER_CAP):
