@@ -1,21 +1,29 @@
 """Cache-aware admission (flag ``LLM_ROUTER_LOCAL_MAX_PREFILL_TOKENS``): refuse a local step that would re-prefill
 too much of its prompt.
 
-WHY. Measured 2026-12-06 on the live runner log (``local-ollama.err.log``): the local model runs on Ollama's MLX engine
-with parallel=1 and ONE prefix cache, prefilling about 700-800 tokens/s. Steps are 56-108k tokens, of which the
-system+tools prefix (~24k) is shared by every conversation. When two conversations alternate, each switch re-prefills
-60-87k tokens (``prefix_cache.go ... msg="cache hit" total=108483 matched=23908 left=84575``): 80-115 s per step,
-queue timeouts and budget fallbacks. The same conversation again leaves ~160 tokens: 1-3 s.
+WHY. On 2026-12-06 the live runner log (``local-ollama.err.log``) showed the local model on Ollama's MLX engine with
+parallel=1 and ONE prefix cache. When two conversations alternate, each switch re-prefills most of a 56-108k token
+prompt (``prefix_cache.go ... msg="cache hit" total=108483 matched=23908 left=84575``) at a prefill speed far below
+the step budget's needs, ending in queue timeouts and budget fallbacks. The same conversation again leaves very few
+tokens to prefill.
 
-MODEL OF THE CACHE. The proxy remembers the fingerprints of the last ``LLM_ROUTER_LOCAL_PREFILL_LRU`` (default 2)
-requests it SERVED: one hash per unit (system text without the varying billing line, tools, each message;
-``cache_control`` ignored) plus the cumulative token estimate. A new step's uncached tokens = its total estimate minus
-the largest estimated common prefix with any remembered request. Over the threshold: the step goes to Claude with reason
-``cache_miss_prefill`` and no pin (a later step of the same conversation may be cheap once it is cached).
+MODEL OF THE CACHE. The runner holds ONE resident prefix: the prompt of the last request dispatched to it. This module
+keeps its fingerprint per runner URL: one hash per unit of the EXACT payload sent to ``/api/chat`` (tools, then each
+message; after trim, context injection and translation, nothing normalised away) plus cumulative token estimates. A
+step's uncached tokens = its estimate minus the estimate of the longest common prefix of units with the resident one.
+The resident fingerprint is set when a request is dispatched, whatever its outcome (served, validation failure,
+timeout): the runner loaded that prefix either way.
 
-NOT A FAILURE, NOT A DEADLOCK. Unknown is not cold: with nothing served in the last ``FRESH_S`` seconds (proxy just
-started, or the runner idle) nobody else owns the cache, so the step is admitted; otherwise a refused conversation
-could never be served and never populate the model. Estimates only (tokens/4-ish); per-process state; fails open.
+WHERE. ``OllamaBackend.complete`` calls ``RunnerState.dispatch`` after it holds the local queue slot (if the queue is
+on) and before the HTTP call. The check and the resident update are one synchronous step, so concurrent steps are
+serialised by it: the second is judged against what the first just made resident. Over the threshold the slot is
+released and ``PrefillRefused`` is raised; the proxy falls back to Claude with reason ``cache_miss_prefill``, no pin.
+A refusal changes nothing resident.
+
+STARVATION RULE. A cold prompt is admitted when the runner is idle: no other request of this process in flight or
+queued, and the last one finished at least ``IDLE_S`` seconds ago (or none yet). Without it a refused conversation
+could never start. Cost: one long prefill on an idle runner. Activity of other processes sharing the runner is not
+seen. Estimates only; the state is per process.
 """
 from __future__ import annotations
 
@@ -24,20 +32,26 @@ import json
 import os
 import threading
 import time
-from collections import OrderedDict
 
 REASON_CACHE_MISS_PREFILL = "cache_miss_prefill"
 #: Default threshold for a model flagged slow-prefill in SLOW_PREFILL. Owner decision 2026-12-06.
 SLOW_PREFILL_DEFAULT_TOKENS = 15000
-DEFAULT_LRU = 2
-#: A remembered request older than this no longer counts as a competing cache owner (seconds).
-FRESH_S = 180.0
+#: Seconds since the last request finished before the runner counts as idle (and a cold prompt is admitted).
+IDLE_S = 180.0
 
-#: Models whose prefill is slow enough that a cold prompt cannot be served inside the step budget. Bare name with
-#: tag; matched with warm.model_matches after dropping a provider prefix.
-#: qwen4:latest: ~700-800 prompt tokens/s on Ollama's MLX engine, parallel=1, prefix cache (measured 2026-12-06 from
-#: the live runner log ~/.llm-router/logs/local-ollama.err.log, steps of 56-108k tokens re-prefilling 60-87k).
+#: Models whose prefill is too slow for a cold long prompt to fit the step budget. Bare name with tag; matched with
+#: warm.model_matches after dropping a provider prefix.
+#: qwen4:latest: Ollama MLX engine, parallel=1, one prefix cache; steps of 56-108k tokens re-prefilled most of the
+#: prompt on a conversation switch (live runner log ~/.llm-router/logs/local-ollama.err.log, 2026-12-06).
 SLOW_PREFILL: frozenset[str] = frozenset({"qwen4:latest"})
+
+
+class PrefillRefused(Exception):
+    """The step would re-prefill too much; raised by the backend before any HTTP call. ``fields`` are ledger fields."""
+
+    def __init__(self, fields: dict) -> None:
+        super().__init__(f"{REASON_CACHE_MISS_PREFILL}:{fields.get('prefill_est')}>{fields.get('prefill_max')}")
+        self.fields = fields
 
 
 def _int(raw, default: int) -> int:
@@ -67,21 +81,11 @@ def max_prefill_tokens(model=None) -> int:
     return _int(raw, 0)
 
 
-def _strip_cache_control(obj):
-    if isinstance(obj, dict):
-        return {k: _strip_cache_control(v) for k, v in obj.items() if k != "cache_control"}
-    if isinstance(obj, list):
-        return [_strip_cache_control(v) for v in obj]
-    return obj
-
-
-def fingerprint(body: dict) -> tuple[tuple[str, ...], tuple[int, ...]]:
-    """(unit hashes, cumulative token estimates) of an Anthropic request body: system, tools, each message."""
+def fingerprint_payload(payload: dict) -> tuple[tuple[str, ...], tuple[int, ...]]:
+    """(unit hashes, cumulative token estimates) of the exact Ollama ``/api/chat`` payload: tools, then each message."""
     from llm_router.local_context_guard import estimate_payload_tokens
-    from llm_router.proxy.history_layout import _system_text
 
-    units = [_system_text(body.get("system")), _strip_cache_control(body.get("tools") or [])]
-    units += [_strip_cache_control(m) for m in body.get("messages") or []]
+    units = [payload.get("tools") or []] + list(payload.get("messages") or [])
     hashes, cum, total = [], [], 0
     for u in units:
         raw = json.dumps(u, sort_keys=True, separators=(",", ":"), default=str)
@@ -91,65 +95,60 @@ def fingerprint(body: dict) -> tuple[tuple[str, ...], tuple[int, ...]]:
     return tuple(hashes), tuple(cum)
 
 
-class PrefillCache:
-    """The last few served requests' fingerprints (LRU). Thread-safe, per process."""
+class RunnerState:
+    """What this process knows about one runner: the resident prefix, requests in flight, when it last went quiet."""
 
-    def __init__(self, size: int | None = None) -> None:
-        self._size = size
-        self._entries: OrderedDict[int, tuple[tuple[str, ...], tuple[int, ...], float]] = OrderedDict()
-        self._seq = 0
+    def __init__(self) -> None:
         self._lock = threading.Lock()
+        self.resident: tuple[tuple[str, ...], tuple[int, ...]] | None = None
+        self.inflight = 0
+        self.last_done: float | None = None
 
-    def size(self) -> int:
-        return max(1, self._size if self._size is not None else _int(os.environ.get("LLM_ROUTER_LOCAL_PREFILL_LRU"), DEFAULT_LRU))
-
-    def uncached_tokens(self, fp, now: float | None = None) -> tuple[int, bool]:
-        """(estimated tokens the runner would prefill, whether any fresh entry exists). With no fresh entry the
-        full estimate is returned and the flag is False: the caller treats that as unknown, not cold."""
-        hashes, cum = fp
-        total = cum[-1] if cum else 0
-        t = time.monotonic() if now is None else now
-        best, fresh = 0, False
+    def enter(self) -> None:
         with self._lock:
-            entries = list(self._entries.values())
-        for h, c, ts in entries:
-            if t - ts > FRESH_S:
-                continue
-            fresh = True
-            k = 0
-            for a, b in zip(h, hashes):
-                if a != b:
-                    break
-                k += 1
-            if k:
-                best = max(best, c[k - 1])
-        return max(0, total - best), fresh
+            self.inflight += 1
 
-    def note_served(self, fp, now: float | None = None) -> None:
-        """Remember a served request; an older entry that is a prefix of it (same conversation) is replaced."""
-        hashes, cum = fp
-        if not hashes:
-            return
-        t = time.monotonic() if now is None else now
+    def exit(self, now: float | None = None) -> None:
         with self._lock:
-            for key, (h, _c, _ts) in list(self._entries.items()):
-                if len(h) <= len(hashes) and hashes[:len(h)] == h:
-                    del self._entries[key]
-            self._seq += 1
-            self._entries[self._seq] = (hashes, cum, t)
-            while len(self._entries) > self.size():
-                self._entries.popitem(last=False)
+            self.inflight = max(0, self.inflight - 1)
+            self.last_done = time.monotonic() if now is None else now
 
-
-def admit(cache: PrefillCache, body: dict, model) -> tuple[bool, dict | None, tuple | None]:
-    """(admit, ledger fields or None when the gate is off/failed, fingerprint to record once served)."""
-    try:
-        limit = max_prefill_tokens(model)
+    def dispatch(self, payload: dict, limit: int, *, refuse: bool = True, now: float | None = None) -> dict | None:
+        """Called by a request that has entered (``enter``) and holds the slot, just before it sends. Sets the
+        resident prefix to this request's. Returns ledger fields (None when ``limit`` is 0: nothing is computed or
+        recorded). With ``refuse`` False (a background warm-up) it only records. Raises PrefillRefused, leaving the resident prefix untouched, when the uncached part exceeds
+        ``limit`` and the runner is not idle."""
         if limit <= 0:
-            return True, None, None
-        fp = fingerprint(body)
-        est, fresh = cache.uncached_tokens(fp)
-        fields = {"prefill_est": est, "prefill_max": limit, "prefill_total_est": fp[1][-1] if fp[1] else 0}
-        return (not fresh or est <= limit), fields, fp
-    except Exception:  # noqa: BLE001 - a gate that cannot measure admits (today's behaviour)
-        return True, None, None
+            return None
+        fp = fingerprint_payload(payload)
+        t = time.monotonic() if now is None else now
+        with self._lock:
+            res = self.resident
+            best = 0
+            if res is not None:
+                k = 0
+                for a, b in zip(res[0], fp[0]):
+                    if a != b:
+                        break
+                    k += 1
+                best = res[1][k - 1] if k else 0
+            total = fp[1][-1] if fp[1] else 0
+            est = max(0, total - best)
+            idle = (res is None or (self.inflight <= 1 and (self.last_done is None or t - self.last_done >= IDLE_S)))
+            fields = {"prefill_est": est, "prefill_max": limit, "prefill_total_est": total}
+            if refuse and est > limit and not idle:
+                raise PrefillRefused(fields)
+            self.resident = fp
+            return fields
+
+
+_RUNNERS: dict[str, RunnerState] = {}
+_RUNNERS_LOCK = threading.Lock()
+
+
+def runner(base_url: str) -> RunnerState:
+    with _RUNNERS_LOCK:
+        st = _RUNNERS.get(base_url)
+        if st is None:
+            st = _RUNNERS[base_url] = RunnerState()
+        return st

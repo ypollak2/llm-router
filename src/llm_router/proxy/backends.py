@@ -56,7 +56,7 @@ from typing import Callable, Protocol
 
 from llm_router import local_models
 from llm_router.local_context_guard import DEFAULT_RESERVED_OUTPUT_TOKENS, check_overflow, check_truncated, effective_window, estimate_payload_tokens
-from llm_router.proxy import history_layout, prefix_hash
+from llm_router.proxy import history_layout, prefill_gate, prefix_hash
 from llm_router.proxy.backend_health import mark_request_sent, mark_response_progress
 from llm_router.proxy.steps import STEP_CONTINUATION, non_system, prev_tools
 from llm_router.proxy.translate import from_ollama, to_ollama
@@ -363,6 +363,15 @@ class OllamaBackend:
 
     async def complete(self, body: dict, timeout_s: float,
                        priority: str = "interactive") -> tuple[dict | None, str | None, dict]:
+        st = prefill_gate.runner(self.base_url)
+        st.enter()  # in flight from here (queued included): the idle rule and the cache-aware check read it
+        try:
+            return await self._complete(body, timeout_s, priority, st)
+        finally:
+            st.exit()
+
+    async def _complete(self, body: dict, timeout_s: float, priority: str,
+                        st) -> tuple[dict | None, str | None, dict]:
         t_entry = time.monotonic()
         await self._guard("proxy.OllamaBackend.complete")
 
@@ -394,8 +403,19 @@ class OllamaBackend:
         loop = asyncio.get_running_loop()
         q0 = loop.time()
         adm, http_timeout_s = await self._admit("proxy.complete", priority, timeout_s, t_entry)
+        try:
+            # Cache-aware admission, while holding the slot: judged against the prefix the runner really holds.
+            # Only interactive steps are refused (a background warm-up exists to load a prefix); all update it.
+            limit = prefill_gate.max_prefill_tokens(self.model)
+            prefill_fields = st.dispatch(payload, limit, refuse=priority == "interactive")
+        except BaseException:
+            if adm is not None:
+                adm.release()
+            raise
         t0 = loop.time()  # first_token_s is model latency: the queue wait is reported apart
         queue = {"queue_wait_ms": int((t0 - q0) * 1000)} if adm is not None else {}
+        if prefill_fields is not None:
+            queue["prefill"] = prefill_fields  # popped by the proxy into flat ledger fields
         hedge_s = self.hedge_s if (adm is None or self.hedge_s is None) else min(self.hedge_s, http_timeout_s)
         # When the queue wait shrank the hedge, its expiry is the step budget running out, not a slow model.
         hedge_clamped = hedge_s != self.hedge_s
