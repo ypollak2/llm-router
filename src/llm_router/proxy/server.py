@@ -2432,6 +2432,7 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
                     alarm_box[0] = local_alarm.LocalAlarm()
                 alarm = alarm_box[0]
                 alarm.note_step(obs_fields.is_candidate(row), served is not None and row.get("reason") is None)
+                alarm.note_local_state(bool(lm.disabled))
                 if alarm.due():
                     quality_open = not (await lm_breaker.allows(None))[0]
                     alarm.maybe_evaluate(Path(lm.kill_path), health.open_for(cfg.model), quality_open)

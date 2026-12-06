@@ -1312,3 +1312,60 @@ serving and logs `llm-router proxy: local-agent ENABLED after N s (preflight pas
 fast path. One
 line per run goes to `~/.llm-router/logs/local-ollama-preload.log`. Setup writes the preload job's file
 but does not start it; uninstall removes both jobs.
+
+### Keeping the local model resident (`setup-local --ensure`, optional LaunchAgent)
+
+`llm-router setup-local --ensure` is idempotent and is an opt-in CLI flag (no env flag). If the profile's model is already
+in :11435 `/api/ps` it prints `already_resident` and does nothing. Otherwise it loads that one model (`keep_alive -1`, the
+profile's `num_ctx`) only when all of these hold; else it prints `skipped_<reason>` and exits 0:
+
+- `~/.llm-router/local_agent_kill` does not exist (`kill_switch`): an operator stop is respected.
+- No other model is resident on :11435 (`other_model_resident`).
+- Every peer server (:11434, `QUALITY_GATE_PEER_OLLAMA_URLS`) answers `/api/ps` (`peer_unreadable`: an unreadable peer
+  fails closed), none holds any model, of any size (`peer_resident`: one model on the machine, ever), and the same peer-memory rule as `--preload` (`GPU_MEMORY_FRACTION` in `src/llm_router/local_ollama.py`) also passes
+  (`peer_conflict`).
+- The memory guard (`ensure_fits`), run in refuse mode so nothing is ever unloaded, passes (`memory`).
+
+The other skips are `not_set_up`, `cloud_only` and `server_down`. A load that did not take, or an exception, exits 1. It never
+restarts the proxy, never kills a process and appends one line per non-trivial run to
+`~/.llm-router/logs/local-ollama-preload.log`. Its plist needs no `EnvironmentVariables`: the model and window come from
+`local_profile.json`, and the guard mode is forced inside the command.
+
+Recovery of the proxy after a load: only a proxy in combined mode (local serving with tier fallback) that started with
+the model absent re-runs its preflight on a timer (`local_recover_interval_s`) and re-enables local serving by itself. A proxy not in that mode keeps
+local serving off until it is restarted (`setup-local --preload` restarts it; `--ensure` does not).
+
+With `LLM_ROUTER_LOCAL_ALARM=1`, `model_down` is raised when local serving stays disabled for 300 s (the model was not
+resident at proxy start or at a later recovery check) and the kill-switch file is absent (the `kill_switch` alarm owns
+that case). Limitation: a model that disappears while the proxy runs (Ollama restart, eviction) does not set
+"disabled", because the proxy checks residency only at start; Ollama reloads it on the next request, and a reload that
+keeps failing is reported by the existing `backend_breaker` alarm, not by `model_down`. Statusline: `LOCAL DOWN
+model_down <min>m`.
+
+To run it every 2 minutes, save as `~/Library/LaunchAgents/com.llm_router.local-ollama-ensure.plist`
+(replace `PY` with the live venv python and `HOME` with the home directory):
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>com.llm_router.local-ollama-ensure</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>PY</string><string>-m</string><string>llm_router.cli</string>
+        <string>setup-local</string><string>--ensure</string>
+    </array>
+    <key>RunAtLoad</key><true/>
+    <key>StartInterval</key><integer>120</integer>
+    <key>StandardOutPath</key><string>HOME/.llm-router/logs/local-ollama-ensure.out.log</string>
+    <key>StandardErrorPath</key><string>HOME/.llm-router/logs/local-ollama-ensure.err.log</string>
+</dict>
+</plist>
+```
+
+Install (a new, not yet loaded job): `plutil -lint <plist> && launchctl load <plist>`. Verify: `launchctl print
+gui/$(id -u)/com.llm_router.local-ollama-ensure | grep -E "state|runs|last exit"`, then `tail
+~/.llm-router/logs/local-ollama-ensure.out.log` (expect `already_resident`). Remove: `launchctl unload
+<plist>`. To stop the model on purpose, `touch ~/.llm-router/local_agent_kill`
+first: the job will not reload it while the kill-switch file exists.
