@@ -1065,7 +1065,7 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
             err, backend_t0 = str(exc), None
             if isinstance(exc, LocalQueueBusy):   # C2: a run start's capped wait; tested before its parent LocalQueueTimeout
                 reason, err = REASON_LOCAL_BUSY, "queue_busy"
-                row.update(queue_max_wait_s=start_cap, queue_waited_ms=int((time.monotonic() - _t_try) * 1000))
+                row.update(queue_max_wait_s=start_cap, queue_waited_ms=int(getattr(exc, "waited_s", 0.0) * 1000))   # the queue wait, not the whole try
             else:
                 reason = "local_queue_timeout" if isinstance(exc, LocalQueueTimeout) else "memory_budget"
         except (Unmeasurable, RecursionError) as exc:

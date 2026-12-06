@@ -37,7 +37,8 @@ def test_flag_reader(monkeypatch, raw, want):
 # ---- backend: the capped wait --------------------------------------------------------------------------------
 
 @pytest.mark.timing
-def test_busy_slot_with_cap_raises_busy_within_cap_and_leaks_nothing(gate_env, monkeypatch):
+@pytest.mark.usefixtures("gate_env")
+def test_busy_slot_with_cap_raises_busy_within_cap_and_leaks_nothing(monkeypatch):
     monkeypatch.setenv("LLM_ROUTER_LOCAL_QUEUE", "on")
     holder = g.admit(URL, time.monotonic() + 1.0)
     c = FakeClient()
@@ -46,6 +47,7 @@ def test_busy_slot_with_cap_raises_busy_within_cap_and_leaks_nothing(gate_env, m
         asyncio.run(_backend(c).complete(BODY, 30.0, max_wait_s=0.3))
     took = time.monotonic() - t0
     assert 0.25 <= took < 2.0, took          # ~W, not the 30 s budget
+    assert 0.25 <= ei.value.waited_s < 2.0   # the exception carries the queue wait for the ledger
     assert isinstance(ei.value, LocalQueueTimeout) and ei.value.kind == "local_busy"
     assert c.timeouts == []                   # nothing was sent to the runner
     holder.release()
@@ -53,7 +55,8 @@ def test_busy_slot_with_cap_raises_busy_within_cap_and_leaks_nothing(gate_env, m
     assert not _held()
 
 
-def test_cap_larger_than_budget_is_the_old_timeout(gate_env, monkeypatch):
+@pytest.mark.usefixtures("gate_env")
+def test_cap_larger_than_budget_is_the_old_timeout(monkeypatch):
     monkeypatch.setenv("LLM_ROUTER_LOCAL_QUEUE", "on")
     holder = g.admit(URL, time.monotonic() + 1.0)
     with pytest.raises(LocalQueueTimeout) as ei:
@@ -62,7 +65,8 @@ def test_cap_larger_than_budget_is_the_old_timeout(gate_env, monkeypatch):
     holder.release()
 
 
-def test_free_slot_with_cap_serves_and_adds_no_fields(gate_env, monkeypatch):
+@pytest.mark.usefixtures("gate_env")
+def test_free_slot_with_cap_serves_and_adds_no_fields(monkeypatch):
     monkeypatch.setenv("LLM_ROUTER_LOCAL_QUEUE", "on")
     c = FakeClient()
     msg, err, usage = asyncio.run(_backend(c).complete(BODY, 30.0, max_wait_s=5.0))
@@ -70,8 +74,19 @@ def test_free_slot_with_cap_serves_and_adds_no_fields(gate_env, monkeypatch):
     assert not _held()
 
 
+@pytest.mark.usefixtures("gate_env")
+def test_cap_is_inert_when_the_queue_flag_is_off(monkeypatch):
+    monkeypatch.delenv("LLM_ROUTER_LOCAL_QUEUE", raising=False)
+    holder = g.admit(URL, time.monotonic() + 1.0)   # a held slot that the off path never consults
+    c = FakeClient()
+    msg, err, _u = asyncio.run(_backend(c).complete(BODY, 30.0, max_wait_s=0.1))
+    assert err is None and msg is not None and c.timeouts == [30.0]
+    holder.release()
+
+
 @pytest.mark.timing
-def test_no_cap_busy_slot_still_waits_for_the_budget(gate_env, monkeypatch):
+@pytest.mark.usefixtures("gate_env")
+def test_no_cap_busy_slot_still_waits_for_the_budget(monkeypatch):
     monkeypatch.setenv("LLM_ROUTER_LOCAL_QUEUE", "on")
     holder = g.admit(URL, time.monotonic() + 1.5)
     t0 = time.monotonic()
@@ -161,3 +176,38 @@ async def test_flag_off_busy_slot_is_unchanged(env, monkeypatch):
         assert backend.caps == [None]          # complete() called exactly as before: no new kwarg
         assert env.rows()[-1]["decision"] == "served"
         assert "queue_max_wait_s" not in env.rows()[-1]
+
+
+async def test_forced_local_step_ignores_the_cap(env, monkeypatch):
+    backend, app = _app(env, monkeypatch, 30)
+    backend.busy = True
+    body = _first_call()
+    body["messages"][0]["content"] = [{"type": "text", "text": "local: list the files"}]
+    await _post(app, body)
+    assert backend.caps == [None]              # no cap passed: the user's `local:` step waits its budget
+    row = env.rows()[-1]
+    assert row["local_mode"].get("forced") is True and row["reason"] != "local_busy"
+
+
+@pytest.mark.timing
+@pytest.mark.usefixtures("gate_env")
+async def test_real_ollama_backend_admit_path_through_the_proxy(env, monkeypatch):
+    """Only HTTP is faked: server.py must forward max_wait_s, OllamaBackend._admit must apply it, and the busy slot
+    must come back as a local_busy ledger row whose queue_waited_ms is the queue wait."""
+    from llm_router import session_kind   # gate_env moved HOME after the autouse fixture wrote the overrides file
+    path = session_kind.overrides_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{}")
+    monkeypatch.setenv("LLM_ROUTER_LOCAL_QUEUE", "on")
+    monkeypatch.setenv(FLAG, "0.3")
+    holder = g.admit(URL, time.monotonic() + 5.0)
+    client = FakeClient()
+    app = env.app(_backend(client), loop_max_consecutive=100)
+    t0 = time.monotonic()
+    await _post(app, _first_call())
+    took = time.monotonic() - t0
+    holder.release()
+    (row,) = env.rows()
+    assert (row["decision"], row["reason"], row["detail"]) == ("fallback", "local_busy", "queue_busy")
+    assert row["queue_max_wait_s"] == 0.3 and 250 <= row["queue_waited_ms"] < 2000
+    assert took < 3.0 and client.timeouts == []   # Claude answered; the runner was never called

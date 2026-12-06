@@ -342,7 +342,8 @@ class OllamaBackend:
 
         ``max_wait_s`` (a run START only, see ``local_queue_start_max_wait_s``) caps the wait for the slot at that
         many seconds from now when that is sooner than the budget deadline; a wait that ends at the cap raises
-        ``LocalQueueBusy`` (a ``LocalQueueTimeout``) instead. None (the default) is today's behaviour."""
+        ``LocalQueueBusy`` (a ``LocalQueueTimeout``) instead. None (the default) is today's behaviour. With
+        LLM_ROUTER_LOCAL_QUEUE off the cap is inert: no gate call is made, so nothing can be busy."""
         from llm_router.toolkit import local_gate
         if not local_gate.queue_enabled():
             return None, timeout_s
@@ -355,13 +356,16 @@ class OllamaBackend:
         gate_deadline, capped = deadline, False
         if max_wait_s is not None and max_wait_s > 0 and time.monotonic() + max_wait_s < deadline:
             gate_deadline, capped = time.monotonic() + max_wait_s, True
+        t_queue = time.monotonic()
         try:
             adm = await local_gate.aadmit(self.base_url, gate_deadline, caller=caller, priority=priority)
         except local_gate.LocalQueueTimeout as exc:
             if not capped:
                 raise
-            raise local_gate.LocalQueueBusy(
-                f"local_busy: no slot on {self.base_url} within the {max_wait_s:g}s run-start cap", self.base_url) from exc
+            busy = local_gate.LocalQueueBusy(
+                f"local_busy: no slot on {self.base_url} within the {max_wait_s:g}s run-start cap", self.base_url)
+            busy.waited_s = time.monotonic() - t_queue   # the queue wait only, for the ledger field queue_waited_ms
+            raise busy from exc
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             adm.release()
