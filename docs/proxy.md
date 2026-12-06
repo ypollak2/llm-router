@@ -1364,8 +1364,8 @@ To run it every 2 minutes, save as `~/Library/LaunchAgents/com.llm_router.local-
 </plist>
 ```
 
-Install: `plutil -lint <plist> && launchctl bootstrap gui/$(id -u) <plist>`. Verify: `launchctl print
+Install (a new, not yet loaded job): `plutil -lint <plist> && launchctl load <plist>`. Verify: `launchctl print
 gui/$(id -u)/com.llm_router.local-ollama-ensure | grep -E "state|runs|last exit"`, then `tail
-~/.llm-router/logs/local-ollama-ensure.out.log` (expect `already_resident`). Remove: `launchctl bootout
-gui/$(id -u)/com.llm_router.local-ollama-ensure`. To stop the model on purpose, `touch ~/.llm-router/local_agent_kill`
+~/.llm-router/logs/local-ollama-ensure.out.log` (expect `already_resident`). Remove: `launchctl unload
+<plist>`. To stop the model on purpose, `touch ~/.llm-router/local_agent_kill`
 first: the job will not reload it while the kill-switch file exists.
