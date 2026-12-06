@@ -9,7 +9,6 @@ import json
 
 import pytest
 
-from llm_router.proxy import backends as pb
 from llm_router.proxy import prefill_gate as pg
 from tests import test_p13_backend_queue as Q
 from tests import test_proxy_local_mode as T
@@ -46,7 +45,9 @@ def test_fingerprint_is_exact_not_normalised():
 def test_resident_common_prefix_and_refusal_leaves_it_untouched():
     st = pg.runner(URL)
     a = _payload(msgs=["a" * 4000])
-    st.enter(); st.dispatch(a, 10); st.exit(now=0.0)                    # empty runner: admitted, resident = a
+    st.enter()
+    st.dispatch(a, 10)                                                  # empty runner: admitted, resident = a
+    st.exit(now=0.0)
     assert st.resident == pg.fingerprint_payload(a)
     grown = _payload(msgs=["a" * 4000, "tail" * 20])
     st.enter()
@@ -70,7 +71,9 @@ def test_limit_zero_computes_and_records_nothing():
 
 def test_background_dispatch_records_but_never_refuses():
     st = pg.runner(URL)
-    st.enter(); st.dispatch(_payload(msgs=["a" * 4000]), 10, now=0.0); st.exit(now=0.0)
+    st.enter()
+    st.dispatch(_payload(msgs=["a" * 4000]), 10, now=0.0)
+    st.exit(now=0.0)
     st.enter()
     assert st.dispatch(_payload(msgs=["b" * 4000]), 10, refuse=False, now=1.0)["prefill_est"] > 10
     assert st.resident == pg.fingerprint_payload(_payload(msgs=["b" * 4000]))
@@ -78,7 +81,9 @@ def test_background_dispatch_records_but_never_refuses():
 
 def test_idle_admit_only_when_nothing_else_in_flight_and_idle_time_elapsed():
     st = pg.runner(URL)
-    st.enter(); st.dispatch(_payload(msgs=["a" * 4000]), 10, now=0.0); st.exit(now=100.0)
+    st.enter()
+    st.dispatch(_payload(msgs=["a" * 4000]), 10, now=0.0)
+    st.exit(now=100.0)
     cold = _payload(msgs=["b" * 4000])
     late = 100.0 + pg.IDLE_S + 1
     st.enter()                                                          # 50 s after the last finish: not idle
