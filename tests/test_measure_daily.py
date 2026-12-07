@@ -196,3 +196,60 @@ def test_failed_append_write_is_a_one_line_error(home, capsys, monkeypatch):
     code = measure.cmd_measure(["--daily", "2026-11-01", "--append"])
     err = capsys.readouterr().err
     assert code == 2 and "Traceback" not in err and len(err.strip().splitlines()) == 1
+
+
+def _excl_rows(next_sid, **next_kw):
+    # One conversation: a Claude prefix, a local run, then the next Claude call, which re-writes the whole
+    # context (a toll for the ledger; for v2 a toll as well). ``next_sid`` / ``next_kw`` pick the next
+    # call's session / kind so it can fall into an excluded session.
+    base = datetime(2026, 11, 1, 12, tzinfo=timezone.utc).timestamp()
+    return [
+        _llm_row(base, "forwarded", usage=_u(read=40_000, write_1h=1_000)),
+        _llm_row(base + 10, "served", served_by="local", est_prompt_tokens=10_000,
+                 backend_usage={"output_tokens": 100}),
+        {**_llm_row(base + 60, "forwarded", usage=_u(read=0, write_1h=41_000)), "session_id": next_sid, **next_kw},
+    ]
+
+
+def _compute(tmp_path, monkeypatch, rows, exclude=None):
+    monkeypatch.setenv("LLM_ROUTER_HOME", str(tmp_path))
+    (tmp_path / "proxy_calls.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    day = datetime(2026, 11, 1, tzinfo=timezone.utc).date()
+    return measure.compute(day, exclude_file=exclude)
+
+
+def test_v2_sees_the_same_filtered_rows_as_the_ledger_call(tmp_path, monkeypatch):
+    # Control: nothing excluded, the next call (same conversation) is in the data: both estimators charge it.
+    rec = _compute(tmp_path, monkeypatch, _excl_rows("sx"))
+    assert rec["toll_usd"] > 0 and rec["v2"]["toll_usd"] > 0 and rec["v2"]["steps"] == 1
+    # The next call is in a session listed by --exclude-sessions: removed from ctx for BOTH, so neither
+    # the ledger toll nor the v2 deduction sees it (the run has no next call).
+    ex = tmp_path / "ex.txt"
+    ex.write_text("sx\n")
+    rec = _compute(tmp_path, monkeypatch, _excl_rows("sx"), exclude=str(ex))
+    assert rec["toll_usd"] == 0.0 and rec["v2"]["toll_usd"] == 0.0 and rec["v2"]["takeover_usd"] == 0.0
+    assert rec["rows"] == 2 and rec["v2"]["steps"] == 1 and rec["v2"]["convs"] == 1
+    # The next call is a research-kind row: out of both.
+    rec = _compute(tmp_path, monkeypatch, _excl_rows("sx", session_kind="research"))
+    assert rec["toll_usd"] == 0.0 and rec["v2"]["toll_usd"] == 0.0 and rec["rows"] == 2
+    # The next call is in a session_kind_overrides.json session (non-organic): out of both.
+    (tmp_path / "session_kind_overrides.json").write_text(json.dumps({"sx": {"kind": "harness"}}))
+    rec = _compute(tmp_path, monkeypatch, _excl_rows("sx"))
+    assert rec["toll_usd"] == 0.0 and rec["v2"]["toll_usd"] == 0.0 and rec["rows"] == 2
+    # The LOCAL step itself in an excluded session: priced by neither.
+    ex.write_text("sx\n")
+    rows = _excl_rows("sx")
+    rows[1]["session_id"] = "sx"
+    rec = _compute(tmp_path, monkeypatch, rows, exclude=str(ex))
+    assert rec["runs"] == 0 and rec["v2"]["steps"] == 0
+
+
+def test_v2_day_rows_are_the_filtered_rows(tmp_path, monkeypatch):
+    # an excluded session's rows are in neither the day's counts nor the v2 ``only`` set
+    ex = tmp_path / "ex.txt"
+    ex.write_text("sx\n")
+    rows = _excl_rows("s9") + [_llm_row(datetime(2026, 11, 1, 12, tzinfo=timezone.utc).timestamp() + 5, "served",
+                                        served_by="local", est_prompt_tokens=10_000,
+                                        backend_usage={"output_tokens": 100}) | {"session_id": "sx", "conv": "z"}]
+    rec = _compute(tmp_path, monkeypatch, rows, exclude=str(ex))
+    assert rec["rows"] == 3 and rec["v2"]["convs"] == 1 and rec["v2"]["steps"] == 1

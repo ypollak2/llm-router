@@ -113,15 +113,19 @@ def test_takeover_premium_on_a_cold_run():
 
 
 def test_wasted_steps_credit_zero_when_claude_continues_from_before_them():
+    # Strictly greater: the takeover premium already prices the re-write of the context the takeover
+    # call CONTAINS, so only a step whose messages are beyond it (Claude discarded the output) wastes.
     steps = [local(0, n=10), local(20, n=12, appended=True), local(40, n=14, appended=True)]
-    take = claude(60, create=0, n_msgs=13)                   # 13 <= 14 only: the last step was discarded
+    take = claude(60, create=0, n_msgs=13)                   # 14 > 13 only: the last step was discarded
     r = est([*steps, take])
     assert r["wasted_steps"] == 1
     last = est(steps)["per_conv"][0]["gross_usd"] - est(steps[:2])["per_conv"][0]["gross_usd"]
     assert r["wasted_usd"] == pytest.approx(last, abs=1e-12) and last > 0
     assert r["net_usd"] == pytest.approx(r["gross_usd"] - last, abs=1e-12)
-    # 11 <= 12 and 11 <= 14: two steps wasted
+    # 11 < 12 and 11 < 14: two steps wasted
     assert est([*steps, claude(60, n_msgs=11)])["wasted_steps"] == 2
+    # equal n_msgs: the takeover call's context contains that step, so the premium prices it, nothing wasted
+    assert est([*steps, claude(60, n_msgs=14)])["wasted_steps"] == 0
     # a takeover row with no n_msgs cannot be checked: unknown, nothing deducted
     assert est([*steps, claude(60)])["wasted_steps"] == 0
 
@@ -262,3 +266,89 @@ def test_empty_input_and_unvalidated_label():
     assert "claude_repair_work_after_local_output" in r["not_modelled"]
     # calibrated values (savings-v2 audit calib/CALIB.md, organic rows, A/B sessions excluded)
     assert (savings_v2.K_IN, savings_v2.K_OUT, savings_v2.F_FIRST) == (1.41, 1.33, 0.15)
+
+
+
+def _raw_local(ts, conv, n, **kw):
+    row = {"ts": ts, "conv": conv, "session_id": "s-" + conv, "decision": "served", "requested_model": SONNET,
+           "est_prompt_tokens": 10_000, "n_msgs": n, "backend_usage": {"output_tokens": 100}}
+    row.update(kw)
+    return row
+
+
+def test_day_sums_count_every_deduction_exactly_once():
+    # savings_rollup.summarize stores v2_net per day and the footer sums days. A deduction belongs to the
+    # day of the Claude row that incurs it, a step's gross to the step's day, so the day estimates must add
+    # up to one estimate over both days: nothing counted twice, nothing dropped.
+    from datetime import datetime, timezone
+
+    from llm_router import savings_rollup as sr
+
+    d1 = datetime(2026, 11, 1, 12, tzinfo=timezone.utc).timestamp()
+    mid = datetime(2026, 11, 2, tzinfo=timezone.utc).timestamp()
+    rows = [
+        # conv a: cold run of two steps on day 1, takeover on day 2 that wrote 30000 and sits at n_msgs=11,
+        # so step 2 (n_msgs 12) is wasted: premium + wasted both land on day 2, gross on day 1
+        _raw_local(d1, "a", 10),
+        _raw_local(d1 + 30, "a", 12, appended_only=True),
+        claude(mid + 60 - T0, conv="a", create=30_000, n_msgs=11),
+        # conv b: the run straddles midnight (step on each side), takeover on day 2
+        _raw_local(mid - 30, "b", 5),
+        _raw_local(mid + 30, "b", 7, appended_only=True),
+        claude(mid + 120 - T0, conv="b", create=10_000, n_msgs=6),
+        # conv c: mid-conversation run, prefix + step on day 1, re-write toll on day 2
+        claude(d1 + 5 - T0, conv="c", read=40_000, create=1_000),
+        _raw_local(d1 + 10, "c", 4),
+        claude(mid + 200 - T0, conv="c", create=41_000),
+    ]
+    rows1 = [r for r in rows if r["ts"] < mid]
+    rows2 = [r for r in rows if r["ts"] >= mid]
+    whole = savings_v2.estimate(rows, k_in=1.0, k_out=1.0, f_first=0.0)  # test constants, as above
+    assert whole["takeover_usd"] > 0 and whole["toll_usd"] > 0 and whole["wasted_usd"] > 0
+    kw = dict(k_in=1.0, k_out=1.0, f_first=0.0)
+    s1 = savings_v2.estimate(rows, only={id(r) for r in rows1}, **kw)
+    s2 = savings_v2.estimate(rows, only={id(r) for r in rows2}, **kw)
+    for k in ("gross_usd", "takeover_usd", "toll_usd", "wasted_usd", "net_usd", "steps", "wasted_steps"):
+        assert s1[k] + s2[k] == pytest.approx(whole[k], abs=1e-12), k
+    # the rollup's per-day figure is the same estimate over the day's rows with its neighbour as context
+    # (the rollup uses the production constants, so the sum is compared against a same-constant whole)
+    r1, r2 = sr.summarize(rows1, (), (), rows2), sr.summarize(rows2, (), rows1, ())
+    prod = savings_v2.estimate(rows)
+    assert r1["v2_net"] + r2["v2_net"] == pytest.approx(prod["net_usd"], abs=1e-5)
+    assert r1["v2_steps"] + r2["v2_steps"] == prod["steps"]
+
+
+def test_missing_or_non_numeric_ts_is_an_unknown_prefix_not_the_same_instant():
+    # A local step after a local predecessor with no usable ts: the counterfactual gap cannot be
+    # computed, so no cache read is claimed and the step is counted in unknown_prefix_steps — never
+    # read as "same instant" (which would have claimed a full read).
+    no_ts = {"conv": "c", "session_id": "s-c", "decision": "served", "requested_model": SONNET,
+             "est_prompt_tokens": 10_000, "n_msgs": 4, "appended_only": True,
+             "backend_usage": {"output_tokens": 100}}
+    for ts in ("absent", None, "12345", True):
+        if ts == "absent":
+            prev = dict(no_ts)
+        else:
+            prev = dict(no_ts, ts=ts)
+        nxt = local(0, size=10_000, out=100, appended=True)
+        r = est([prev, nxt])
+        assert r["unknown_prefix_steps"] == 1, (ts, r["unknown_prefix_steps"])
+        assert r["tokens"]["cache_read"] == 0 and r["tokens"]["cache_write"] == 20_000, ts
+    # a no-ts row sorts first; the step after it (appended_only) claims no read from it, while the step
+    # after THAT one still reads its predecessor normally
+    bad = dict(no_ts, ts="nonsense")
+    a = local(0, size=8_000, appended=True)
+    b = local(30, size=10_000, out=100, appended=True)
+    r = est([a, bad, b])
+    assert r["steps"] == 3 and r["unknown_prefix_steps"] == 1
+    assert r["tokens"]["cache_read"] == 8_000 and r["tokens"]["cache_write"] == 20_000
+
+
+def test_step_after_a_local_without_ts_claims_no_read_even_when_it_precedes_it_in_ts():
+    # The no-ts row sorts first (key 0), so ts order alone would price the next step's read from it;
+    # the unknown prefix must still hold: no read claimed, counted in unknown_prefix_steps.
+    no_ts = {"conv": "c", "session_id": "s-c", "decision": "served", "requested_model": SONNET,
+             "est_prompt_tokens": 10_000, "appended_only": True, "backend_usage": {"output_tokens": 100}}
+    after = local(100, size=8_000, appended=True)     # sorts after the no-ts row
+    r = est([after, no_ts])
+    assert r["unknown_prefix_steps"] == 1 and r["tokens"]["cache_read"] == 0

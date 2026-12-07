@@ -42,9 +42,10 @@ Deductions (per run of consecutive local steps; the Claude row that incurs it mu
   ``min(cache_creation of that row, T of the run's last known-size step) x (write - read)`` at the
   row's served / requested model; 1-hour write rate when the row wrote more 1h than 5m, as
   ``ledger._rewrite_toll`` chooses.
-* (b) wasted steps: the takeover row's ``n_msgs`` is at most a local step's ``n_msgs``, so Claude
-  continued from before that step and discarded its output: the step's credit is 0 (its cost is
-  subtracted back; counted in ``wasted_steps``). Needs ``n_msgs`` on both rows; the proxy writes it
+* (b) wasted steps: the takeover row's ``n_msgs`` is strictly less than a local step's ``n_msgs``,
+  so Claude continued from before that step and discarded its output: the step's credit is 0 (its
+  cost is subtracted back; counted in ``wasted_steps``). Equal ``n_msgs``: the takeover call's context
+  contains the step, so the premium (a) already prices its re-write and nothing is wasted. Needs ``n_msgs`` on both rows; the proxy writes it
   only for rows that reached the local backend, so a plain forwarded takeover cannot be checked and
   nothing is deducted (unknown, not zero waste). Applied to the next Claude row of any run.
 * (c) a run WITH a Claude prefix (mid-conversation): ``ledger._rewrite_toll(prefix, nxt)``, imported,
@@ -58,6 +59,17 @@ re-edits). No per-step signal exists; it shows up only in a paired A/B. So ``net
 upper-bound style estimate and may still be positive for work that cost more overall. Local
 trajectories also take about twice the steps of Claude ones; not corrected (would need fitting on
 the validation population). Net = gross - takeover - toll - wasted, never clamped.
+
+A run whose conversation ends locally has no next Claude call, so it gets no deduction at all; on live
+data a large share of runs end this way, which is one reason ``net_usd`` leans high. Repair work by
+Claude after a local step is not modelled. A row with a missing or non-numeric ``ts`` has an unknown
+prefix (no cache read claimed, counted in ``unknown_prefix_steps``), never "the same instant".
+
+Day attribution (the rollup stores ``v2_net`` per day and the footer sums days): a local step's gross
+belongs to the day of the step's row; a deduction (premium, toll, wasted) to the day of the Claude row
+that incurs it. A wasted step's would-be credit is deducted on the takeover row's day, its gross stayed
+on the step's day; summed over adjacent days nothing is counted twice or dropped
+(tests/test_savings_v2.py::test_day_sums_count_every_deduction_exactly_once).
 """
 
 from __future__ import annotations
@@ -81,8 +93,8 @@ K_OUT = 1.33   # Claude output tokens per local output token
 # 2026-11-24..12-07 (64% of first calls read nothing; the share comes from a few large rows).
 F_FIRST = 0.15  # share of a conversation's first step the Claude cache would already hold
 
-# May become "PASS" only together with docs/measurements/savings-v2-validation-20261208.json (a later
-# commit adds that file and the test that ties this constant to its verdict).
+# Tied to docs/measurements/savings-v2-validation-20261208.json by tests/test_savings_v2_validation_artifact.py:
+# the constant must equal that file's verdict, so it can become "PASS" only by a new artifact that says so.
 VALIDATION = "FAIL"  # docs/measurements/savings-v2-validation-20261208.json (D-OFF1: 1.47x the measured saving)
 
 NOT_MODELLED = ("claude_repair_work_after_local_output",)
@@ -307,7 +319,7 @@ def estimate(rows: Iterable[dict], *, only: "set[int] | None" = None, k_in: floa
                 if nm is not None:
                     for s in run:
                         sm = _num(s.row.get("n_msgs"))
-                        if s.cost is not None and sm is not None and nm <= sm:
+                        if s.cost is not None and sm is not None and sm > nm:
                             c["wasted_steps"] += 1
                             c["_wasted_usd"] += s.cost
         if touched:
