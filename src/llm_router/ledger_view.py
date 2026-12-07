@@ -998,6 +998,8 @@ def combined_saved(bounds: Bounds, *, db_path=None, proxy_path=None, rollup_path
         "B": {"usd": pp["b_net"], "n": pp["b_steps"], "runs": pp["b_runs"], "excluded": pp["b_unpriced"],
               "late_old_rows": pp.get("late_old_rows", 0),
               "since": pp["first_day"]},
+        # savings v2 (per-step estimate) for the same window; printed ONLY while savings_v2.VALIDATION == "PASS"
+        "V2": {"usd": pp.get("v2_net"), "n": pp.get("v2_steps"), "excluded": pp.get("v2_unpriced")},
         "C": {"usd": pp["c_usd"], "n": pp["c_rewritten"], "excluded": pp["c_unpriced"],
               "since": pp["first_day"]},
         "C_parts": c_parts,
@@ -1063,22 +1065,31 @@ def footer_legacy() -> bool:
 def honest_footer(parts: dict) -> dict | None:
     """The honest reading of :func:`combined_saved`'s ``parts``, never a sum (owner decision 2026-12-07).
 
-    Local work is B (proxy local-served steps/runs, net of the re-cache toll): money is shown only
-    when B is known (the proxy part is available) and > 0; B <= 0 is ``net n/a``, B unknown is None
-    (never 0). Helper calls are A's count and are never money. Tier (C) is a counterfactual
-    estimate (``proxy.ledger.tier_stats``: "every dollar figure is an ESTIMATE"), so it is carried
-    apart and labelled as such, only when > 0. ``None`` when ``parts`` is not a combined_saved dict."""
+    Local work is B (proxy local-served steps/runs). A local dollar figure is shown ONLY while
+    ``proxy.savings_v2.VALIDATION == "PASS"`` (read at call time), and then it is the v2 per-step net of
+    the same window (``parts["V2"]``), not B's one-call credit; otherwise ``local_net_usd`` is None (the
+    step and run counts stay) and ``local_validated`` is False. With PASS, money is shown only when the
+    v2 net is known and > 0; <= 0 is ``net n/a``, unknown is None (never 0). Helper calls are A's count
+    and are never money. Tier (C) is a counterfactual estimate (``proxy.ledger.tier_stats``: "every
+    dollar figure is an ESTIMATE"), so it is carried apart and labelled as such, only when > 0.
+    ``None`` when ``parts`` is not a combined_saved dict."""
     try:
+        from llm_router.proxy import savings_v2
+
         a, b, c = parts["A"], parts["B"], parts["C"]
         up = bool(parts.get("proxy_available"))
-        bv = b.get("usd") if up else None
-        if up and int(b["runs"]) == 0 and int(b["n"]) > 0:
-            bv = None       # steps served but no run priced: the net is unknown (n/a), not 0
+        validated = savings_v2.VALIDATION == "PASS"
+        v2 = parts.get("V2") if isinstance(parts.get("V2"), dict) else {}
+        bv = v2.get("usd") if (up and validated) else None
+        v2_n = v2.get("n")
+        if up and validated and isinstance(v2_n, int) and v2_n == 0 and int(b["n"]) > 0:
+            bv = None       # steps served but none priced by v2: the net is unknown (n/a), not 0
         cv = c.get("usd") if up else None
         return {
             "window": str(parts["window"]),
             "local_steps": int(b["n"]) if up else None,
             "local_runs": int(b["runs"]) if up else None,
+            "local_validated": validated,
             "local_net_usd": float(bv) if isinstance(bv, (int, float)) else None,
             "local_money": isinstance(bv, (int, float)) and bv > 0,
             "helper_calls": int(a["n"]),
@@ -1102,7 +1113,8 @@ def render_honest(foot: dict, *, short: bool = False) -> str:
     if foot["local_steps"] is None:
         local = f"Local {w}: n/a ({foot['na_reason']})"
     else:
-        money = (f"~${v:,.2f} net (est.)" if v >= 0.005 else "<$0.01 net (est.)") if foot["local_money"] else "net n/a"
+        money = (f"~${v:,.2f} net (est.)" if v >= 0.005 else "<$0.01 net (est.)") if foot["local_money"] else (
+            "net n/a" if foot.get("local_validated", True) else "net n/a (v2 unvalidated)")
         local = f"Local {w}: {foot['local_steps']:,} steps served, {foot['local_runs']:,} runs priced · {money}"
     out = f"{local} · helper calls {foot['helper_calls']:,} (not savings)"
     if foot["tier_est_usd"] is not None:

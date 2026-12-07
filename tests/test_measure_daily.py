@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 import pytest
 
 from llm_router.commands import measure
+from llm_router.proxy import savings_v2
 
 D1 = datetime(2026, 11, 1, 12, tzinfo=timezone.utc).timestamp()
 D2 = D1 + 86400
@@ -64,6 +65,60 @@ def test_text_line(home, capsys):
     _, out = _run(capsys, "2026-11-01")
     assert out.startswith("2026-11-01 (UTC, full day): real traffic 5 proxy calls")
     assert "ledger net saving" in out and "toll" in out
+
+
+def test_v2_line_follows_the_ledger_line_and_is_labelled_unvalidated(home, capsys):
+    code, out = _run(capsys, "2026-11-01")
+    lines = out.strip().splitlines()
+    assert code == 0 and len(lines) == 2
+    assert lines[0].startswith("2026-11-01 (UTC, full day): real traffic")
+    v2 = lines[1]
+    assert v2.startswith("2026-11-01 v2: Claude-equivalent tokens "), v2
+    assert " over " in v2 and " local steps in " in v2 and " convs" in v2
+    assert "gross $" in v2 and "net $" in v2
+    assert "UNVALIDATED" in v2
+
+
+def test_v2_line_labelled_validated_when_pass(home, capsys, monkeypatch):
+    from llm_router.proxy import savings_v2
+    monkeypatch.setattr(savings_v2, "VALIDATION", "PASS")
+    code, out = _run(capsys, "2026-11-01")
+    lines = out.strip().splitlines()
+    assert code == 0 and len(lines) == 2
+    assert lines[1].endswith("[validated]"), lines[1]
+
+
+V2_KEYS = {"convs", "steps", "tokens", "gross_usd", "takeover_usd", "toll_usd", "wasted_usd",
+           "net_usd", "per_conv", "validation", "not_modelled", "constants", "unpriced_steps"}
+
+
+def test_v2_key_in_json_output(home, capsys):
+    code, out = _run(capsys, "2026-11-01", "--json")
+    rec = json.loads(out)
+    assert code == 0
+    assert "v2" in rec
+    v2 = rec["v2"]
+    assert V2_KEYS <= v2.keys()
+    assert "validation" in v2 and "per_conv" in v2
+    assert v2["validation"] == savings_v2.VALIDATION
+
+
+def test_v2_totals_in_append_record_without_per_conv(home, capsys):
+    _run(capsys, "2026-11-01", "--append")
+    rec = json.loads((home / measure.RECORDS_FILENAME).read_text().splitlines()[0])
+    assert "v2" in rec
+    assert "per_conv" not in rec["v2"]
+    assert {"net_usd", "gross_usd", "steps", "tokens"} <= rec["v2"].keys()
+
+
+def test_json_keeps_every_existing_key(home, capsys):
+    code, out = _run(capsys, "2026-11-01", "--json")
+    rec = json.loads(out)
+    assert code == 0
+    old = {"day", "complete", "through", "rows", "local", "local_pct", "sub_calls", "sub_local",
+           "sub_local_pct", "sub_convs", "sub_convs_any_local", "sub_fallbacks", "claude_cost_usd",
+           "net_saving_usd", "runs", "toll_usd", "excluded_unknown_usage"}
+    assert old <= rec.keys()
 
 
 def test_append_once_per_day(home, capsys):

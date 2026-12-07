@@ -18,6 +18,35 @@ from llm_router import paths, session_kind, state_files
 RECORDS_FILENAME = "measure_daily.jsonl"
 _USAGE = ("usage: llm-router measure --daily [YYYY-MM-DD] [--append] "
           "[--exclude-sessions FILE] [--json]")
+#: The v2 label of a day's line / record. Saved as the constant's value at call time, so a record written
+#: while the estimate is unvalidated still says so after the constant moves to "PASS".
+UNVALIDATED_LABEL = "UNVALIDATED estimate — not a measured saving"
+
+
+def _v2(ctx: list[dict], rows: list[dict]) -> dict:
+    """The savings-v2 estimate of the day's rows, over the same ``ctx`` and the same ``only`` as the
+    ledger call above it (research / overridden sessions are already out of ``ctx``; the ±1 day margin is
+    context, ``rows`` are the day's). ``validation`` is the verdict the line carries."""
+    from llm_router.proxy import savings_v2
+
+    est = savings_v2.estimate(ctx, only={id(r) for r in rows})
+    return dict(est, validation=savings_v2.VALIDATION)
+
+
+def _v2_label(validation: str) -> str:
+    return "validated" if validation == "PASS" else UNVALIDATED_LABEL
+
+
+def _v2_line(day: str, est: dict) -> str:
+    tk = est["tokens"]
+    line = (f"{day} v2: Claude-equivalent tokens {int(tk['total']):,} (read {int(tk['cache_read']):,} / "
+            f"write {int(tk['cache_write']):,} / out {int(tk['output']):,}) over {est['steps']} local steps "
+            f"in {est['convs']} convs; gross ${est['gross_usd']:.3f} − takeover ${est['takeover_usd']:.3f} "
+            f"− toll ${est['toll_usd']:.3f} − wasted ${est['wasted_usd']:.3f} = "
+            f"net ${est['net_usd']:.3f} [{_v2_label(est['validation'])}]")
+    extra = [f"{k} {est[k]}" for k in ("unpriced_steps", "unknown_output_steps", "unknown_prefix_steps",
+                                       "excluded_unknown_usage", "excluded_unknown_usage_steps") if est.get(k)]
+    return line + (f" ({', '.join(extra)} unknown/excluded)" if extra else "")
 
 
 def _parse(args: list[str]) -> dict | str:
@@ -108,13 +137,24 @@ def compute(day: date, *, exclude_file: str | None = None, proxy_path=None, now:
         "runs": detail["n"],
         "toll_usd": round(detail["toll_total"], 4),
         "excluded_unknown_usage": detail["excluded_unknown_usage"],
+        "v2": _v2(ctx, rows) if rows else None,
     }
 
 
 def render(rec: dict) -> str:
-    span = "full day" if rec["complete"] else f"rows to {rec['through']}"
+    """The day's line, and for a day with rows one more line after it: the savings-v2 estimate
+    (``proxy.savings_v2``), the per-step counterfactual printed next to the ledger's one-call credit."""
     if not rec["rows"]:
+        span = "full day" if rec["complete"] else f"rows to {rec['through']}"
         return f"{rec['day']} (UTC, {span}): no rows"
+    out = [_day_line(rec)]
+    if rec.get("v2") is not None:
+        out.append(_v2_line(rec["day"], rec["v2"]))
+    return "\n".join(out)
+
+
+def _day_line(rec: dict) -> str:
+    span = "full day" if rec["complete"] else f"rows to {rec['through']}"
 
     def pct(v):
         return "n/a" if v is None else f"{v:.1f}%"
@@ -145,8 +185,11 @@ def _append(rec: dict) -> str:
     path = paths.state_path(RECORDS_FILENAME)
     if rec["day"] in _recorded_days(path):
         return f"already recorded {rec['day']} in {path}"
+    stored = {k: v for k, v in rec.items() if k != "v2"}
+    if rec.get("v2") is not None:      # the v2 totals only: per_conv stays in --json, not in the record
+        stored["v2"] = {k: v for k, v in rec["v2"].items() if k != "per_conv"}
     with state_files.open_private(path, "a", encoding="utf-8") as fh:
-        fh.write(json.dumps(rec, sort_keys=True) + "\n")
+        fh.write(json.dumps(stored, sort_keys=True) + "\n")
     return f"recorded {rec['day']} in {path}"
 
 
