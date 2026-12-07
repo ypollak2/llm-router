@@ -136,7 +136,7 @@ async def test_saved_is_worked_out_from_the_measured_turn_burn(p35):  # noqa: F8
     assert snap.render_line({**UNKNOWN_FIELDS, "saved": fig.to_dict()}).endswith("saved n/a (money figure unavailable)")
     d = snap.refresh(host="claude_code", session_id=SID, now=NOW)    # and no turn off Claude today either: n=0 first
     saved = d["line"].split(" | ")[4]
-    assert d["fields"]["saved"]["value"] is None and saved.startswith("saved ") and "work-hours" not in saved   # n=0: omitted (D-611)
+    assert d["fields"]["saved"]["value"] is None and saved.startswith("Local today") and "work-hours" not in saved   # n=0: omitted (D-611)
     seed_snapshot_extras(p35.home)
     # 2 turns off Claude today x 2.0 pp per turn / 3.0 pp per active hour (hand oracle in test_p35_fixtures)
     assert snap.refresh(host="claude_code", session_id=SID, now=NOW)["fields"]["saved"]["value"] == pytest.approx(4 / 3)

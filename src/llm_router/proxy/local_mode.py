@@ -403,7 +403,10 @@ def exempt_reason(body: dict, session_id: str | None,
     session is listed in ``session_kind_overrides.json`` with a kind other than ``organic`` (the same
     reader the KPI code uses: ``session_kind.override_of``), else ``subagent_thread`` when the request
     carries the proxy's own sub-agent evidence (``steps.is_main_thread`` is False, i.e. no Agent launcher or ``steps.is_subagent_request``: the sub-agent system-prompt
-    markers Claude Code appends to every spawned agent, or a sub-agent-only tool), else None.
+    markers Claude Code appends to every spawned agent, or a sub-agent-only tool), else None. That wide reading
+    (a missing launcher counts) is used only by the ``subagent`` token, where a doubtful call stays on Claude
+    anyway; the ``main`` and ``coordinator_main`` tokens (MAINLABEL-1) ask for ``is_subagent_request`` alone, so
+    a tool-restricted main thread (``claude -p --tools Read,Edit``) is never read as a sub-agent.
 
     ``overrides_problem`` is ``missing`` / ``unreadable`` when the overrides file could not be read as an
     object. That case FAILS CLOSED (coordinator decision): every session is refused with ``exempt_session``,
@@ -426,8 +429,10 @@ def exempt_reason(body: dict, session_id: str | None,
         # (unknown or unreadable evidence counts as main). It reads no overrides file, so it cannot fail closed.
         # A sub-agent call falls through to the checks below. The pin is per thread (cache_cost.conversation_key
         # hashes the thread's first message), so this refusal does not pin a sub-agent's conversation.
+        # MAINLABEL-1: only POSITIVE sub-agent evidence (the markers Claude Code appends to every spawned agent)
+        # lets a call through; a missing Agent launcher does not (a tool-restricted main thread has none).
         try:
-            is_sub = is_subagent_request(body) or is_main_thread(body, parent_main) is False
+            is_sub = is_subagent_request(body)
         except Exception:  # noqa: BLE001
             is_sub = False
         if not is_sub:
@@ -445,12 +450,12 @@ def exempt_reason(body: dict, session_id: str | None,
         if kind is not None and kind != session_kind.KIND_ORGANIC:
             if coord_exempt:
                 return EXEMPT_COORDINATOR, problem
-            # PR-D: coordinator_main exempts the session's MAIN thread only. Same evidence as the sub-agent
-            # branch below; an unknown thread (None) counts as main and stays exempt (fail closed toward Claude).
-            # Known leak (accepted, fails open toward local): a main thread with no Agent/Task launcher in its tools,
-            # or a sub-agent marker in its system prompt, reads as not-main (steps.is_main_thread) and is NOT exempt.
+            # PR-D: coordinator_main exempts the session's MAIN thread only. Positive sub-agent evidence only
+            # (MAINLABEL-1, as the ``main`` branch above); an unknown thread counts as main and stays exempt
+            # (fail closed toward Claude). Before MAINLABEL-1 a main thread with no Agent/Task launcher in its
+            # tools read as not-main here and was NOT exempt (docs/bugs/MAINLABEL-1.md).
             try:
-                is_sub = is_subagent_request(body) or is_main_thread(body, parent_main) is False
+                is_sub = is_subagent_request(body)
             except Exception:  # noqa: BLE001 - unreadable evidence: treat as main, stay on Claude
                 is_sub = False
             if not is_sub:
