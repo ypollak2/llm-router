@@ -83,7 +83,7 @@ F_FIRST = 0.15  # share of a conversation's first step the Claude cache would al
 
 # May become "PASS" only together with docs/measurements/savings-v2-validation-20261208.json (a later
 # commit adds that file and the test that ties this constant to its verdict).
-VALIDATION = "UNVALIDATED"
+VALIDATION = "FAIL"  # docs/measurements/savings-v2-validation-20261208.json (D-OFF1: 1.47x the measured saving)
 
 NOT_MODELLED = ("claude_repair_work_after_local_output",)
 

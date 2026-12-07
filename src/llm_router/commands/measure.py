@@ -34,7 +34,11 @@ def _v2(ctx: list[dict], rows: list[dict]) -> dict:
 
 
 def _v2_label(validation: str) -> str:
-    return "validated" if validation == "PASS" else UNVALIDATED_LABEL
+    if validation == "PASS":
+        return "validated"
+    if validation == "FAIL":  # docs/measurements/savings-v2-validation-20261208.json
+        return UNVALIDATED_LABEL + " (validation FAIL: over-states the measured A/B saving)"
+    return UNVALIDATED_LABEL
 
 
 def _v2_line(day: str, est: dict) -> str:

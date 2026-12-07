@@ -76,7 +76,7 @@ def test_v2_line_follows_the_ledger_line_and_is_labelled_unvalidated(home, capsy
     assert v2.startswith("2026-11-01 v2: Claude-equivalent tokens "), v2
     assert " over " in v2 and " local steps in " in v2 and " convs" in v2
     assert "gross $" in v2 and "net $" in v2
-    assert "UNVALIDATED" in v2
+    assert "UNVALIDATED" in v2 and "validation FAIL" in v2
 
 
 def test_v2_line_labelled_validated_when_pass(home, capsys, monkeypatch):

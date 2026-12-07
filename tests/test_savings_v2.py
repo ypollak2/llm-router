@@ -258,7 +258,7 @@ def test_per_conv_totals_sum_to_totals():
 def test_empty_input_and_unvalidated_label():
     r = est([])
     assert (r["convs"], r["steps"], r["net_usd"]) == (0, 0, 0.0)
-    assert r["validation"] == savings_v2.VALIDATION == "UNVALIDATED"
+    assert r["validation"] == savings_v2.VALIDATION == "FAIL"  # tied to the artifact by test_savings_v2_validation_artifact
     assert "claude_repair_work_after_local_output" in r["not_modelled"]
     # calibrated values (savings-v2 audit calib/CALIB.md, organic rows, A/B sessions excluded)
     assert (savings_v2.K_IN, savings_v2.K_OUT, savings_v2.F_FIRST) == (1.41, 1.33, 0.15)
