@@ -96,3 +96,48 @@ def test_open_day_is_not_appended(home, capsys):
 def test_bad_args(home, capsys):
     assert measure.cmd_measure(["--daily", "nope"]) == 2
     assert measure.cmd_measure(["2026-11-01"]) == 2
+
+
+def _u(read=0, write_1h=0):
+    return {"cache_read_input_tokens": read, "cache_creation_input_tokens": write_1h,
+            "cache_creation": {"ephemeral_1h_input_tokens": write_1h, "ephemeral_5m_input_tokens": 0}}
+
+
+def _llm_row(ts, decision, **kw):
+    return {"ts": ts, "session_id": "s9", "conv": "c9", "decision": decision, "is_main_thread": True,
+            "requested_model": "claude-sonnet-5", **kw}
+
+
+def test_toll_of_a_run_whose_next_call_is_after_the_day_end(tmp_path, monkeypatch, capsys):
+    # D-627: the run starts at 23:59Z, its re-cache next call is at 00:01Z the next day. The run belongs to
+    # the day it starts in and carries the toll of that next call; the counts stay restricted to the day.
+    monkeypatch.setenv("LLM_ROUTER_HOME", str(tmp_path))
+    day_end = datetime(2026, 11, 2, tzinfo=timezone.utc).timestamp()
+    rows = [
+        _llm_row(day_end - 600, "forwarded", usage=_u(write_1h=10_000)),
+        _llm_row(day_end - 60, "served", served_by="local", step_class="continuation",
+                 backend_usage={"output_tokens": 10}),
+        _llm_row(day_end + 60, "forwarded", usage=_u(read=4_000, write_1h=6_000)),
+    ]
+    (tmp_path / "proxy_calls.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    code, out = _run(capsys, "2026-11-01", "--json")
+    rec = json.loads(out)
+    assert code == 0 and rec["runs"] == 1
+    assert rec["toll_usd"] > 0
+    assert (rec["rows"], rec["local"]) == (2, 1)  # the 00:01Z call is not in the day
+
+
+def test_non_utf8_exclude_file_is_a_one_line_error(home, capsys):
+    (home / "ex.txt").write_bytes(b"\xff\xfe\x00bad\n")
+    code = measure.cmd_measure(["--daily", "2026-11-01", "--exclude-sessions", str(home / "ex.txt")])
+    err = capsys.readouterr().err
+    assert code == 2 and "Traceback" not in err and len(err.strip().splitlines()) == 1
+
+
+def test_failed_append_write_is_a_one_line_error(home, capsys, monkeypatch):
+    def boom(*a, **k):
+        raise PermissionError(13, "denied")
+    monkeypatch.setattr(measure.state_files, "open_private", boom)
+    code = measure.cmd_measure(["--daily", "2026-11-01", "--append"])
+    err = capsys.readouterr().err
+    assert code == 2 and "Traceback" not in err and len(err.strip().splitlines()) == 1

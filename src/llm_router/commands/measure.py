@@ -68,10 +68,13 @@ def compute(day: date, *, exclude_file: str | None = None, proxy_path=None, now:
     start = datetime(day.year, day.month, day.day, tzinfo=timezone.utc).timestamp()
     end = start + 86400
     now_ts = time.time() if now is None else now
-    bounds = ledger_view.Bounds(str(day), str(day), start, end)
+    # D-627: a run is priced in the day it starts in, with its prefix and its next (re-cache) call read from
+    # the neighbouring day: load a day of margin each side; the counts below use the day's rows alone.
+    bounds = ledger_view.Bounds(str(day), str(day), start - 86400, end + 86400)
     excl = _excluded_sessions(exclude_file)
-    rows = [r for r in ledger_view._proxy_rows(bounds, proxy_path)
-            if r["ts"] < end and r.get("session_id") not in excl and r.get("session_kind") != "research"]
+    ctx = [r for r in ledger_view._proxy_rows(bounds, proxy_path)
+           if r.get("session_id") not in excl and r.get("session_kind") != "research"]
+    rows = [r for r in ctx if start <= r["ts"] < end]
     local = [r for r in rows if r.get("served_by") == "local"]
     sub = [r for r in rows if r.get("is_main_thread") is False]
     sub_local = [r for r in sub if r.get("served_by") == "local"]
@@ -83,8 +86,9 @@ def compute(day: date, *, exclude_file: str | None = None, proxy_path=None, now:
         if r.get("decision") == "fallback":
             key = str(r.get("reason"))
             fallbacks[key] = fallbacks.get(key, 0) + 1
-    detail = ledger._net_avoided_detail(rows) if rows else {"total": 0.0, "n": 0, "toll_total": 0.0,
-                                                             "excluded_unknown_usage": 0}
+    own = {id(r) for r in rows}
+    detail = (ledger._net_avoided_detail(ctx, only=own) if rows
+              else {"total": 0.0, "n": 0, "toll_total": 0.0, "excluded_unknown_usage": 0})
     upto = min(end, now_ts)
     return {
         "day": str(day),
@@ -157,7 +161,7 @@ def cmd_measure(args: list[str]) -> int:
     day = opts["day"] or datetime.now(timezone.utc).date()
     try:
         rec = compute(day, exclude_file=opts["exclude"])
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         print(f"llm-router measure: cannot read exclude file: {exc}", file=sys.stderr)
         return 2
     note = None
@@ -168,7 +172,11 @@ def cmd_measure(args: list[str]) -> int:
         elif not rec["complete"]:
             note, code = f"nothing appended: {rec['day']} is not over yet (UTC)", 2
         else:
-            note = _append(rec)
+            try:
+                note = _append(rec)
+            except OSError as exc:
+                print(f"llm-router measure: cannot write {RECORDS_FILENAME}: {exc}", file=sys.stderr)
+                return 2
     if opts["json"]:
         print(json.dumps(dict(rec, **({"append": note} if note else {})), sort_keys=True))
     else:
