@@ -331,26 +331,93 @@ def context_window_limit(window: int | None) -> int | str:
     return window if isinstance(window, int) and not isinstance(window, bool) and window > 0 else UNKNOWN
 
 
+_DEFAULT_OLLAMA_URL = "http://localhost:11434"
+
+
+def _norm_endpoint(url: str) -> str:
+    """One spelling of an Ollama endpoint, so ``localhost`` / ``127.0.0.1`` / a trailing slash compare equal."""
+    from urllib.parse import urlsplit
+
+    text = (url or "").strip().rstrip("/")
+    try:
+        parts = urlsplit(text)
+    except ValueError:
+        return text
+    try:
+        hostname, explicit_port = parts.hostname, parts.port   # ValueError: "http://h:abc", port > 65535
+    except ValueError:
+        return text
+    host = "127.0.0.1" if hostname in ("localhost", "::1") else (hostname or "")
+    port = explicit_port or (443 if parts.scheme == "https" else 80)
+    return f"{parts.scheme}://{host}:{port}" if host else text
+
+
+def _main_endpoint(env: dict, default_base: str) -> str:
+    """The server of THE local model (``LLM_ROUTER_LOCAL_MODEL_URL``, validated), or ``""`` when unset, invalid,
+    or the same server as ``default_base``. The map's capability facts for a model must come from the server
+    that SERVES it (the proxy sends the one big model there), not from the default daemon, which may hold an
+    older copy of the same tag that reports other capabilities (2026-12-07: ``completion`` only vs
+    ``completion, tools, thinking`` for one tag, so every sub-agent step read "lacks tools")."""
+    raw = str(env.get("LLM_ROUTER_LOCAL_MODEL_URL") or "").strip()
+    if not raw:
+        return ""
+    try:
+        from llm_router.config import validate_ollama_url
+
+        url = validate_ollama_url(raw).rstrip("/")
+    except Exception:  # noqa: BLE001 - an unreadable setting means no separate server
+        return ""
+    return "" if not url or _norm_endpoint(url) == _norm_endpoint(default_base) else url
+
+
+def _bare_model(name: str) -> str:
+    return str(name).removeprefix("ollama_chat/").removeprefix("ollama/")
+
+
 def _ollama_rows(inp: MapInputs, now: float) -> list[dict]:
     from llm_router import local_models
 
     base = (inp.ollama_url or inp.env.get("OLLAMA_URL") or inp.env.get("OLLAMA_API_BASE")
-            or "http://localhost:11434").rstrip("/")
+            or _DEFAULT_OLLAMA_URL).rstrip("/")
+    main = _main_endpoint(inp.env, base)
     tags = inp.http_get(f"{base}/api/tags")
-    if not isinstance(tags, dict) or "models" not in tags:
+    tags_ok = isinstance(tags, dict) and "models" in tags
+    main_tags = inp.http_get(f"{main}/api/tags") if main else None
+    main_ok = isinstance(main_tags, dict) and "models" in main_tags
+    if not tags_ok and not main_ok:
         seat = getattr(inp.seats, "ollama", None)
         status = seat.status if seat is not None and seat.status == "installed_not_connected" else "absent"
         why = seat.reason if status == "installed_not_connected" else f"Ollama not reachable at {base}"
         return [_row("ollama", "local", "ollama", status=status, reason=why,
                      privacy=privacy_class("ollama/-", base))]
+    # (model entry, the server it is served from). A tag the main server holds is served by it, whatever the
+    # default daemon also lists. With the main server configured but down, the one configured main model is
+    # still served from there: its facts are unknown, never the default daemon's.
+    entries: list[tuple[dict, str]] = []
+    on_main: set[str] = set()
+    if main_ok:
+        for m in main_tags.get("models") or []:
+            entries.append((m, main))
+            on_main.add(str(m.get("name")))
+    configured = _bare_model(str(inp.env.get("LLM_ROUTER_LOCAL_MODEL") or "")) if main else ""
+    if tags_ok:
+        for m in tags.get("models") or []:
+            name = str(m.get("name"))
+            if name in on_main:
+                continue
+            if main and not main_ok and configured and _bare_model(name) == configured:
+                entries.append((m, main))
+            else:
+                entries.append((m, base))
     rows = []
     seen: set[str] = set()
-    for m in tags.get("models") or []:
+    for m, served in entries:
         name = m.get("name")
         if not name or name in seen:   # /api/tags can list a name twice
             continue
         seen.add(name)
-        show = inp.http_post(f"{base}/api/show", {"model": name})
+        unreachable = served == main and not main_ok
+        show = {} if unreachable else inp.http_post(f"{served}/api/show", {"model": name})
         show = show if isinstance(show, dict) else {}
         reported = show.get("capabilities")
         caps: list[str] = []
@@ -366,7 +433,9 @@ def _ollama_rows(inp: MapInputs, now: float) -> list[dict]:
             caps.insert(0, "generate")
         for r in sorted(declared - {"generate"}):
             caps.append(r)
-        if serves_generate:
+        if unreachable:
+            reason = f"configured server {served} not reachable; capabilities unknown"
+        elif serves_generate:
             reason = "listed by /api/tags"
         elif "generate" not in declared:
             reason = f"declared role {sorted(declared)} in local_models.ROLES; not a generate model"
@@ -377,12 +446,15 @@ def _ollama_rows(inp: MapInputs, now: float) -> list[dict]:
         rows.append(_row(
             f"ollama/{name}", "local", f"ollama/{name}",
             status="connected", reason=reason,
-            privacy=privacy_class(f"ollama/{name}", base),
+            privacy=privacy_class(f"ollama/{name}", served),
             marginal_cost={"value": 0.0, "label": "local; electricity not counted"},
             capabilities=caps,
             # D-159: True only when /api/show reported a capabilities list. Without it the
             # list above is just ``generate``, which says nothing about tools or vision.
             capabilities_reported=known,
+            # The server the capability facts above were read from. A reader whose configured server for
+            # this model differs treats the facts as unknown (map_reader._index_caps).
+            endpoint=served,
             digest=m.get("digest"),
             limits={
                 "num_ctx": local_models.num_ctx(name),

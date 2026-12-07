@@ -1,0 +1,1 @@
+`llm-router doctor` has a "Local agent" section: the local model's tools capability and reachability at its configured server, `num_ctx` against the typical sub-agent first call (Ollama silently drops whole leading messages of a prompt over `num_ctx`), the kill switch file, and the effective `LLM_ROUTER_LOCAL_EXEMPT` and `LLM_ROUTER_LOCAL_SKIP_MODELS`.

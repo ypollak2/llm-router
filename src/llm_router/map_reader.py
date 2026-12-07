@@ -66,13 +66,47 @@ def _expresses_order(policy: object) -> bool:
     return isinstance(policy, str) and policy != "balanced" and policy in known_policies()
 
 
-def _index_caps(r: dict, caps_id: dict, caps_prov: dict, window: dict) -> None:
+def _main_endpoint_env() -> str:
+    """The normalised ``LLM_ROUTER_LOCAL_MODEL_URL`` ("" when unset): env only, no heavy imports on the hook path."""
+    import os
+
+    raw = os.environ.get("LLM_ROUTER_LOCAL_MODEL_URL", "").strip()
+    if "://" not in raw:   # unset, or malformed (no scheme): the writer and the runtime ignore it too
+        return ""
+    from llm_router import resource_map
+
+    return resource_map._norm_endpoint(raw)
+
+
+def _endpoint_matches(r: dict, main_ep: str) -> bool:
+    """True unless a local row's capability facts were read from another server than the one that serves its
+    model now. Only a configured ``LLM_ROUTER_LOCAL_MODEL_URL`` (``main_ep``, normalised, resolved once per
+    load) moves a model off the default daemon, so with none set every row matches: the writer and reader
+    would otherwise disagree on what "the default" is (OLLAMA_URL vs OLLAMA_BASE_URL). With one set, a row
+    matches only when its ``endpoint`` (the server the map writer probed) is that server; a row with no
+    ``endpoint`` (written before the field existed) or any other server reads as unknown, and unknown never
+    excludes a model. Any doubt answers False, never True."""
+    if not main_ep:
+        return True
+    try:
+        from llm_router import resource_map
+
+        written = r.get("endpoint")
+        return isinstance(written, str) and bool(written) and resource_map._norm_endpoint(written) == main_ep
+    except Exception:
+        return False
+
+
+def _index_caps(r: dict, caps_id: dict, caps_prov: dict, window: dict, main_ep: str | None = None) -> None:
     """Capability facts of one connected row, known values only (never raises)."""
     try:
         # API rows list only ``generate``, and a local row whose Ollama reported no
         # capabilities list (``capabilities_reported`` not True) lists nothing either:
-        # both say nothing of tools or vision, so they stay unknown.
-        if r.get("kind") != "api" and (r.get("kind") != "local" or r.get("capabilities_reported") is True):
+        # both say nothing of tools or vision, so they stay unknown. A local row probed at another
+        # server than the one serving the model now is unknown too (``_endpoint_matches``).
+        if r.get("kind") != "api" and (r.get("kind") != "local" or (
+                r.get("capabilities_reported") is True and _endpoint_matches(
+                r, _main_endpoint_env() if main_ep is None else main_ep))):
             caps = r.get("capabilities")
             if isinstance(caps, list) and caps:
                 pair = ("tools" in caps, "vision" in caps)
@@ -97,6 +131,7 @@ def _index(data: dict) -> MapView:
     caps_id: dict[str, tuple[bool, bool]] = {}
     caps_prov: dict[str, tuple[bool, bool]] = {}
     window: dict[str, int] = {}
+    main_ep = _main_endpoint_env()
     for r in data["resources"]:
         prov = _provider(r["chain_id"])
         known.add(prov)
@@ -104,7 +139,7 @@ def _index(data: dict) -> MapView:
             continue
         connected.add(prov)
         kinds.add(r["kind"])
-        _index_caps(r, caps_id, caps_prov, window)
+        _index_caps(r, caps_id, caps_prov, window, main_ep)
         p = r.get("effective_priority")
         if isinstance(p, int):
             by_id[r["chain_id"]] = p

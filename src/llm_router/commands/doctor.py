@@ -1105,6 +1105,147 @@ def _local_ollama_section(issues: list[str], *, fetch=None, probe_fn=None, port_
         print(f"    {_dim(f'local-routing check unavailable: {exc}')}")
 
 
+#: Fallback for "typical sub-agent first-call prompt" (estimated tokens) when the ledger holds too few rows to
+#: measure it. Rounded median of ``est_prompt_tokens`` over 847 ``step_class=subagent_first`` rows of the proxy
+#: ledger (``~/.llm-router/proxy_calls.jsonl``, rows 2026-11-16 .. 2026-12-07; p10 11,049, p90 43,775).
+#: A sub-agent's first call carries the whole system prompt, the tool schemas and the brief, so it is the
+#: smallest prompt a sub-agent run starts with and the one an under-sized ``num_ctx`` cuts first.
+TYPICAL_SUBAGENT_FIRST_TOKENS = 42_000
+#: Fewer ledger rows than this: the constant above is used instead of a median.
+_MIN_LEDGER_ROWS_FOR_MEDIAN = 20
+
+
+def _typical_subagent_first_tokens(ledger_rows: list[dict]) -> tuple[int, str]:
+    """``(tokens, source)``: the median ``est_prompt_tokens`` of the ledger's ``subagent_first`` rows when at
+    least ``_MIN_LEDGER_ROWS_FOR_MEDIAN`` carry one, else :data:`TYPICAL_SUBAGENT_FIRST_TOKENS`."""
+    import statistics
+
+    vals = [r["est_prompt_tokens"] for r in ledger_rows
+            if r.get("step_class") == "subagent_first" and isinstance(r.get("est_prompt_tokens"), int)
+            and not isinstance(r.get("est_prompt_tokens"), bool)]
+    if len(vals) >= _MIN_LEDGER_ROWS_FOR_MEDIAN:
+        return int(statistics.median(vals)), f"median of {len(vals)} subagent_first ledger rows"
+    return TYPICAL_SUBAGENT_FIRST_TOKENS, f"reference constant (ledger has {len(vals)} subagent_first rows)"
+
+
+def _local_agent_checks(*, get=None, post=None, ledger_rows=None) -> list[tuple[str, str, str]]:
+    """``(level, name, detail)`` rows for the local-agent proxy, level in ok / warn / fail / info. Every probe
+    is injectable (``get(url) -> dict | None``, ``post(url, body) -> dict | None``) so a test never opens a
+    socket. The model and its server are the ones the router itself resolves: ``get_local_model`` and
+    ``url_for_model`` (``LLM_ROUTER_LOCAL_MODEL`` / ``LLM_ROUTER_LOCAL_MODEL_URL`` or the machine profile)."""
+    from llm_router import local_models, resource_map
+    from llm_router.proxy import local_mode, loop_guard
+    from llm_router.toolkit.adapters.ollama import get_local_model, url_for_model
+    from llm_router.warm import model_matches
+
+    get = get or resource_map._http_get  # noqa: SLF001 - the map's own loopback probe, no second HTTP sink
+    post = post or resource_map._http_post  # noqa: SLF001
+    out: list[tuple[str, str, str]] = []
+    model = get_local_model()
+    if not model:
+        out.append(("info", "local model", "none configured (LLM_ROUTER_LOCAL_MODEL unset, no machine profile)"))
+    else:
+        bare = model.removeprefix("ollama_chat/").removeprefix("ollama/")
+        endpoint = url_for_model(bare).rstrip("/")
+        tags = get(f"{endpoint}/api/tags")
+        reachable = isinstance(tags, dict) and "models" in tags
+        out.append(("ok" if reachable else "fail", f"local endpoint answers: {endpoint}",
+                    "GET /api/tags answered" if reachable else "no answer; the proxy cannot serve a local step"))
+        if reachable:
+            names = [str(m.get("name")) for m in tags.get("models") or [] if isinstance(m, dict)]
+            if not any(model_matches(bare, n) for n in names):
+                out.append(("fail", f"{bare} installed at {endpoint}", f"not in /api/tags ({len(names)} model(s) listed)"))
+            else:
+                show = post(f"{endpoint}/api/show", {"model": bare})
+                caps = show.get("capabilities") if isinstance(show, dict) else None
+                if not isinstance(caps, list):
+                    out.append(("warn", f"{bare} has the tools capability at {endpoint}",
+                                "/api/show reported no capabilities list: unknown"))
+                elif "tools" in caps:
+                    out.append(("ok", f"{bare} has the tools capability at {endpoint}", f"capabilities {sorted(caps)}"))
+                else:
+                    out.append(("fail", f"{bare} has the tools capability at {endpoint}",
+                                f"capabilities {sorted(caps)}: no tool calls can be served here"))
+            def _ps(url: str) -> dict:
+                data = get(url)
+                if not isinstance(data, dict):
+                    raise OSError("no answer")
+                return data
+            ctx, note = local_mode.resident_context(endpoint, f"ollama/{bare}", _ps)
+            rows = ledger_rows
+            if rows is None:
+                try:
+                    from llm_router.proxy import ledger as _ledger
+                    rows = _ledger.read_rows(days=3)
+                except Exception:  # noqa: BLE001 - doctor must still finish; the constant answers
+                    rows = []
+            typical, source = _typical_subagent_first_tokens(rows)
+            need = typical + local_mode.LOCAL_NUM_PREDICT
+            window, what = (ctx, "resident num_ctx") if ctx is not None else (
+                local_models.num_ctx(bare), f"requested num_ctx (not resident: {note})")
+            detail = f"{what} {window}; typical sub-agent first call ~{typical} est tokens ({source}) + {local_mode.LOCAL_NUM_PREDICT} reply"
+            if window < need:
+                out.append(("warn", "num_ctx fits a sub-agent first call",
+                            detail + ". Ollama /v1 silently drops whole leading messages of a prompt over num_ctx "
+                                     "(HTTP 200, no error); raise the window (llm-router setup-local)"))
+            else:
+                out.append(("ok", "num_ctx fits a sub-agent first call", detail))
+    kill = local_mode.kill_switch_path()
+    out.append(("warn" if kill.exists() else "ok", "local-agent kill switch",
+                f"ENGAGED: {kill} exists, every step goes to Anthropic until it is removed" if kill.exists()
+                else f"not engaged ({kill} absent)"))
+    effective, _c, _s, invalid = local_mode.exempt_policy()
+    out.append(("info", f"{local_mode.EXEMPT_POLICY_ENV} (effective)",
+                effective + (f"; invalid value {invalid!r}, default applied" if invalid else "")))
+    skip = loop_guard.local_skip_models()
+    out.append(("info", "LLM_ROUTER_LOCAL_SKIP_MODELS (effective)",
+                ", ".join(skip) if skip else "none (no requested model is refused a local start)"))
+    return out
+
+
+def _local_agent_section(issues: list[str], *, get=None, post=None, ledger_rows=None, proxy_argv=None) -> None:
+    """Prints :func:`_local_agent_checks`; a ``fail`` row is an issue only when the local-agent serve mode is in
+    use: ``LLM_ROUTER_PROXY_LOCAL_AGENT_MODE`` (the default of the proxy's ``--serve``) or ``--serve local-agent``
+    in the LOADED proxy job's arguments (what setup-local installs; ``proxy_argv`` overrides the lookup in tests).
+    Otherwise it prints as a warning, since a configured local model nobody serves through the proxy is not a
+    broken install."""
+    try:
+        from llm_router.proxy import local_mode
+
+        try:
+            serving = local_mode.parse_serve_mode(
+                os.environ.get("LLM_ROUTER_PROXY_LOCAL_AGENT_MODE")) == local_mode.SERVE_LOCAL_AGENT
+        except ValueError:
+            serving = False
+        if not serving:
+            try:
+                import platform
+
+                from llm_router.commands import setup_local
+
+                argv = proxy_argv
+                if argv is None:
+                    argv, _why = setup_local._loaded_proxy_argv(platform.system(), subprocess.run)
+                serving = bool(argv) and setup_local._last_wins(argv)[0] == "local-agent"
+            except Exception:  # noqa: BLE001 - unknown job state reads as "not serving" (warnings, not issues)
+                serving = False
+        for level, name, detail in _local_agent_checks(get=get, post=post, ledger_rows=ledger_rows):
+            line = f"{name}  ({detail})"
+            if level == "fail" and not serving:
+                level, line = "warn", f"{line}; local-agent serve mode is not in use"
+            if level == "ok":
+                print(_ok(line))
+            elif level == "warn":
+                print(_warn(line))
+            elif level == "fail":
+                print(_fail(line))
+                issues.append(f"local agent: {name}: {detail}")
+            else:
+                print(f"    {_dim(line)}")
+    except Exception as exc:  # noqa: BLE001 - doctor must still finish
+        print(f"    {_dim(f'local-agent check unavailable: {exc}')}")
+
+
 def _run_doctor(host: Optional[str] = None) -> tuple[int, list[str]]:
     """Comprehensive health check — verify every component is wired up.
 
@@ -1797,6 +1938,10 @@ def _run_doctor(host: Optional[str] = None) -> tuple[int, list[str]]:
     print()
     print(_bold("  Local routing (llm-router setup-local)"))
     _local_ollama_section(issues)
+
+    print()
+    print(_bold("  Local agent (proxy --serve local-agent)"))
+    _local_agent_section(issues)
 
     print()
     print(_bold("  Daily KPI scheduler"))
