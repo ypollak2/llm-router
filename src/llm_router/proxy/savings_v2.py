@@ -68,10 +68,18 @@ from llm_router import pricing
 from llm_router.proxy import ledger
 from llm_router.proxy.loop_guard import REASON_LOOP_GUARD
 
-# Set by the calibration commit (calib/CALIB.md in the savings-v2 audit); tests pass explicit values.
-K_IN = 1.0    # Claude request tokens per estimated local prompt token
-K_OUT = 1.0   # Claude output tokens per local output token
-F_FIRST = 0.0  # share of a conversation's first step the Claude cache would already hold
+# Calibrated 2026-12-07 on ORGANIC proxy rows and sub-agent transcripts only; every session of the two
+# validation A/Bs (offload 2026-12-07: 42 sessions; mainthread 2026-12-07: 67 sessions) and research /
+# overridden sessions excluded. Source: calib/calib.py + calib/CALIB.md in the savings-v2 audit directory.
+# Ratio of sums over Claude-served sub-agent rows carrying a size estimate; N=751 rows (about 10 sessions:
+# selection bias possible), window 2026-12-01..12-07, row IQR 1.31-1.46.
+K_IN = 1.41    # Claude request tokens per estimated local prompt token
+# qwen chars/token 2.67 over Claude chars/token 2.01; N=2,586 local and 2,133 Claude sub-agent messages,
+# window 2026-11-24..12-07 (12-01..12-07 alone: 1.29).
+K_OUT = 1.33   # Claude output tokens per local output token
+# Token-weighted cache_read share of Claude-served first sub-agent calls; N=156 calls / 30 sessions, window
+# 2026-11-24..12-07 (64% of first calls read nothing; the share comes from a few large rows).
+F_FIRST = 0.15  # share of a conversation's first step the Claude cache would already hold
 
 # May become "PASS" only together with docs/measurements/savings-v2-validation-20261208.json (a later
 # commit adds that file and the test that ties this constant to its verdict).

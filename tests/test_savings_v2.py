@@ -260,4 +260,5 @@ def test_empty_input_and_unvalidated_label():
     assert (r["convs"], r["steps"], r["net_usd"]) == (0, 0, 0.0)
     assert r["validation"] == savings_v2.VALIDATION == "UNVALIDATED"
     assert "claude_repair_work_after_local_output" in r["not_modelled"]
-    assert (savings_v2.K_IN, savings_v2.K_OUT, savings_v2.F_FIRST) == (1.0, 1.0, 0.0)
+    # calibrated values (savings-v2 audit calib/CALIB.md, organic rows, A/B sessions excluded)
+    assert (savings_v2.K_IN, savings_v2.K_OUT, savings_v2.F_FIRST) == (1.41, 1.33, 0.15)
