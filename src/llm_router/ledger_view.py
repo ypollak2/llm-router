@@ -1065,25 +1065,35 @@ def footer_legacy() -> bool:
 def honest_footer(parts: dict) -> dict | None:
     """The honest reading of :func:`combined_saved`'s ``parts``, never a sum (owner decision 2026-12-07).
 
-    Local work is B (proxy local-served steps/runs). A local dollar figure is shown ONLY while
-    ``proxy.savings_v2.VALIDATION == "PASS"`` (read at call time), and then it is the v2 per-step net of
-    the same window (``parts["V2"]``), not B's one-call credit; otherwise ``local_net_usd`` is None (the
-    step and run counts stay) and ``local_validated`` is False. With PASS, money is shown only when the
-    v2 net is known and > 0; <= 0 is ``net n/a``, unknown is None (never 0). Helper calls are A's count
-    and are never money. Tier (C) is a counterfactual estimate (``proxy.ledger.tier_stats``: "every
-    dollar figure is an ESTIMATE"), so it is carried apart and labelled as such, only when > 0.
-    ``None`` when ``parts`` is not a combined_saved dict."""
+    Local work is B (proxy local-served steps/runs). Two keys carry money, and they are never confused:
+    ``local_net_usd`` / ``local_money`` are the VALIDATED figure, and only while
+    ``proxy.savings_v2.VALIDATION == "PASS"`` (read at call time) do they hold the v2 per-step net of the
+    same window (``parts["V2"]``), not B's one-call credit (otherwise None: the step and run counts stay,
+    ``local_validated`` False; with PASS, money only when that net is known and > 0, <= 0 is ``net n/a``,
+    unknown is None, never 0). ``local_upper_usd`` is the UPPER BOUND (owner decision D-SV2-1,
+    2026-12-07T22:30:45Z: "treat v2 as an UPPER BOUND and show it", because the validation says the
+    estimate over-states): the same v2 net, but under a FAIL verdict and only when it is known (v2 priced
+    a step, so its 0 is not a rollup sum's 0) and > 0. The render prints the bound NEXT TO B's ledger
+    floor — ``ledger_floor_usd``, which may be negative, or 0 when nothing is priced — and never as a
+    "saved" figure. Helper calls are A's count and are never money. Tier (C) is a counterfactual estimate
+    (``proxy.ledger.tier_stats``: "every dollar figure is an ESTIMATE"), so it is carried apart and
+    labelled as such, only when > 0. ``None`` when ``parts`` is not a combined_saved dict."""
     try:
         from llm_router.proxy import savings_v2
 
         a, b, c = parts["A"], parts["B"], parts["C"]
         up = bool(parts.get("proxy_available"))
         validated = savings_v2.VALIDATION == "PASS"
+        failed = savings_v2.VALIDATION == "FAIL"
         v2 = parts.get("V2") if isinstance(parts.get("V2"), dict) else {}
         bv = v2.get("usd") if (up and validated) else None
         v2_n = v2.get("n")
         if up and validated and isinstance(v2_n, int) and v2_n == 0 and int(b["n"]) > 0:
             bv = None       # steps served but none priced by v2: the net is unknown (n/a), not 0
+        ub = None
+        if up and failed and isinstance(v2_n, int) and v2_n > 0 and isinstance(v2.get("usd"), (int, float)) \
+                and not isinstance(v2.get("usd"), bool) and v2["usd"] > 0:
+            ub = float(v2["usd"])   # a bound only when v2 priced a step and its net is a real positive figure
         cv = c.get("usd") if up else None
         return {
             "window": str(parts["window"]),
@@ -1092,6 +1102,8 @@ def honest_footer(parts: dict) -> dict | None:
             "local_validated": validated,
             "local_net_usd": float(bv) if isinstance(bv, (int, float)) else None,
             "local_money": isinstance(bv, (int, float)) and bv > 0,
+            "local_upper_usd": ub,
+            "ledger_floor_usd": float(b["usd"]) if up and isinstance(b["usd"], (int, float)) else None,
             "helper_calls": int(a["n"]),
             "tier_est_usd": float(cv) if isinstance(cv, (int, float)) and cv > 0 else None,
             "tier_n": int(c["n"]) if up else None,
@@ -1101,20 +1113,51 @@ def honest_footer(parts: dict) -> dict | None:
         return None
 
 
+#: The status-line short form of the upper bound (``<= $X``), hard cap so it never overruns a field.
+SHORT_UPPER_BUDGET = 30
+
+
+def _upper_text(v: float) -> str:
+    """``<= $X.XX``, shortened to :data:`SHORT_UPPER_BUDGET` characters (the 30 d figure is the long one,
+    and ``~`` is a prefix: ``~$1,234.56`` is 10 characters, so ``$X.XX`` always keeps ``~$X.XX``)."""
+    s = f"<= ${v:,.2f}"
+    return s if len(s) <= SHORT_UPPER_BUDGET else f"<= ~${v:,.0f}"[:SHORT_UPPER_BUDGET]
+
+
+def _money_text(v: float) -> str:
+    """``-$1.09`` / ``~$1.09`` / ``~$0.00``: a floor is printed with its sign (never ``$-1.09``), and a
+    figure under a cent is rounded, never clamped to $0.00."""
+    if -0.005 < v < 0.005:
+        return "~$0.00"
+    return (f"~${v:,.2f}" if v >= 0 else f"-${abs(v):,.2f}")
+
+
 def render_honest(foot: dict, *, short: bool = False) -> str:
     """Text of :func:`honest_footer`: ``Local today: 53 steps served, 38 runs priced · ~$1.09 net (est.) · helper
-    calls 4 (not savings)``; ``short`` is ``~$X net est. 30d`` (or ``30d net n/a``)."""
+    calls 4 (not savings)``; ``short`` is ``~$X net est. 30d`` (or ``30d net n/a``).
+
+    A FAIL verdict adds the ledger floor and the v2 upper bound (D-SV2-1) and never a validated figure:
+    ``Local today: 12 steps served, 9 runs priced · ledger floor ~$0.00 · up to ~$7.77 (upper bound, v2)``;
+    ``short`` is ``<= $Y local · v2 · <window>``."""
     w = foot["window"]
     v = foot["local_net_usd"]
+    ub = foot.get("local_upper_usd")
     if short:
+        if ub is not None:
+            return f"{_upper_text(float(ub))} local · v2 · {w}"
         if foot["local_money"]:
             return f"~${v:,.2f} net est. {w}" if v >= 0.005 else f"<$0.01 net est. {w}"
         return f"{w} net n/a" if foot["local_steps"] is not None else f"{w} n/a ({foot['na_reason']})"
     if foot["local_steps"] is None:
         local = f"Local {w}: n/a ({foot['na_reason']})"
     else:
-        money = (f"~${v:,.2f} net (est.)" if v >= 0.005 else "<$0.01 net (est.)") if foot["local_money"] else (
-            "net n/a" if foot.get("local_validated", True) else "net n/a (v2 unvalidated)")
+        if ub is not None:
+            f_ = foot.get("ledger_floor_usd")
+            floor = f"ledger floor {_money_text(float(f_))}" if f_ is not None else "ledger floor n/a"
+            money = f"{floor} · up to ~${float(ub):,.2f} (upper bound, v2)"
+        else:
+            money = (f"~${v:,.2f} net (est.)" if v >= 0.005 else "<$0.01 net (est.)") if foot["local_money"] else (
+                "net n/a" if foot.get("local_validated", True) else "net n/a (v2 unvalidated)")
         local = f"Local {w}: {foot['local_steps']:,} steps served, {foot['local_runs']:,} runs priced · {money}"
     out = f"{local} · helper calls {foot['helper_calls']:,} (not savings)"
     if foot["tier_est_usd"] is not None:

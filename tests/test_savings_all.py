@@ -555,7 +555,7 @@ def test_render_line_and_money_segment_print_the_same_number(env, monkeypatch):
 
 def test_unvalidated_v2_prints_no_local_money_on_either_surface(env, monkeypatch):
     from llm_router.proxy import savings_v2
-    assert savings_v2.VALIDATION != "PASS"
+    monkeypatch.setattr(savings_v2, "VALIDATION", "UNVALIDATED")   # not FAIL: FAIL shows an upper bound
     state = _state(env)
     monkeypatch.setenv("LLM_ROUTER_HOME", state)
     seg = ss.money_segment(state, NOW)
@@ -563,6 +563,26 @@ def test_unvalidated_v2_prints_no_local_money_on_either_surface(env, monkeypatch
     assert "money" not in seg and "money_n" not in seg and seg["helper_n"]
     assert "net n/a (v2 unvalidated)" in field["text"] and "net (est.)" not in field["text"]
     assert "steps served" in field["text"]                                    # the step counts stay
+
+
+def test_fail_v2_prints_the_upper_bound_beside_the_floor_on_both_surfaces(env, monkeypatch):
+    """D-SV2-1: the FAIL verdict prints the v2 net as an UPPER BOUND next to the ledger floor, on the
+    status line and on the savings field, and never as "saved". Both figures come from the rollup's stored
+    per-day sums (the money path never re-reads proxy rows), so ``money_floor`` is B's stored net."""
+    from llm_router.proxy import savings_v2
+    monkeypatch.setattr(savings_v2, "VALIDATION", "FAIL")
+    state = _state(env)
+    monkeypatch.setenv("LLM_ROUTER_HOME", state)
+    seg = ss.money_segment(state, NOW)
+    field = snap.money_field(NOW)
+    _, parts = lv.combined_saved(lv.resolve("today", now=NOW), db_path=env["db"], proxy_path=env["ledger"],
+                                 rollup_path=env["rollup"])
+    foot = lv.honest_footer(parts)
+    assert seg["money"] == f"{lv._upper_text(foot['local_upper_usd'])} local (upper bd)"
+    assert seg["money_floor"] == lv._money_text(parts["B"]["usd"])   # the floor is B's stored net
+    assert "ledger floor" in field["text"] and "(upper bound, v2)" in field["text"], field["text"]
+    assert "saved" not in field["text"].replace("not savings", "")
+    assert "saved" not in seg["money"]
 
 
 def test_validated_money_is_the_v2_net_of_the_window_rows(env, monkeypatch):

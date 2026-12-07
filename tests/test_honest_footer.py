@@ -89,12 +89,57 @@ def test_steps_served_but_no_run_priced_is_na_not_zero(validated):
     assert "10 steps served, 0 runs priced" in t and "net n/a" in t
 
 
-def test_unvalidated_shows_no_local_money_even_when_b_is_positive():
-    assert savings_v2.VALIDATION != "PASS"
+@pytest.fixture
+def failed(monkeypatch):
+    monkeypatch.setattr(savings_v2, "VALIDATION", "FAIL")
+
+
+def test_fail_shows_the_upper_bound_beside_the_ledger_floor(failed):
+    """D-SV2-1: a FAIL verdict is not "no figure". The v2 net is shown as an upper bound NEXT TO the
+    ledger floor; ``local_net_usd`` / ``local_money`` stay None so no surface can read the bound as a
+    validated local net, and the word "saved" is never a bare claim (the tier label "not savings" is)."""
+    p = _parts(b_usd=1.09, c_usd=0.4, v2_usd=7.77)
+    f = lv.honest_footer(p)
+    assert f["local_upper_usd"] == 7.77
+    assert f["local_money"] is False and f["local_net_usd"] is None and f["local_validated"] is False
+    assert f["local_steps"] == 10 and f["local_runs"] == 5          # the counts stay
+    t = lv.render_saved(_fig(p), p)
+    assert "10 steps served, 5 runs priced" in t
+    assert "ledger floor ~$1.09" in t and "up to ~$7.77 (upper bound, v2)" in t   # the bound beside B
+    assert "saved" not in t.replace("not savings", "") and "net (est.)" not in t
+    assert lv.render_saved(_fig(p), p, short=True) == "<= $7.77 local · v2 · today"
+
+
+def test_fail_with_a_positive_ledger_floor_shows_both_figures(failed):
+    p = _parts(b_usd=1.09, c_usd=0.0, v2_usd=7.77, v2_n=10)   # v2_n=None keeps the helper default (b_n)
+    t = lv.render_saved(_fig(p), p)
+    assert "ledger floor ~$1.09" in t and "up to ~$7.77 (upper bound, v2)" in t
+    assert "saved" not in t.replace("not savings", "")
+
+
+def test_fail_with_a_negative_ledger_floor_still_shows_the_bound(failed):
+    p = _parts(b_usd=-0.3, c_usd=0.4, v2_usd=7.77)
+    t = lv.render_saved(_fig(p), p)
+    assert "up to ~$7.77 (upper bound, v2)" in t and "ledger floor" in t
+    assert "saved" not in t.replace("not savings", "")
+
+
+def test_fail_with_a_non_positive_v2_net_shows_no_upper_bound_figure(failed):
+    """``v2_usd`` None means UNKNOWN (v2 priced no step: ``v2_n=0``), which must not be read as the 0 of a
+    rollup sum. A real 0.0 or a negative net has no bound to state either."""
+    for v2_usd, v2_n in ((-0.2, None), (0.0, None), (None, 0), (-0.2, 10)):
+        p = _parts(b_usd=1.09, c_usd=0.4, v2_usd=v2_usd, v2_n=v2_n if v2_n is not None else 10)
+        t = lv.render_saved(_fig(p), p)
+        assert "upper bound" not in t, (v2_usd, t)
+        assert "$7.77" not in t and "saved" not in t.replace("not savings", ""), (v2_usd, t)
+
+
+def test_unvalidated_shows_no_local_money_even_when_b_is_positive(monkeypatch):
+    monkeypatch.setattr(savings_v2, "VALIDATION", "UNVALIDATED")
     p = _parts(b_usd=1.09, c_usd=0.4, v2_usd=7.77)
     f = lv.honest_footer(p)
     assert f["local_money"] is False and f["local_net_usd"] is None and f["local_validated"] is False
-    assert f["local_steps"] == 10 and f["local_runs"] == 5          # the counts stay
+    assert f["local_upper_usd"] is None and f["local_steps"] == 10 and f["local_runs"] == 5
     t = lv.render_saved(_fig(p), p)
     assert "10 steps served, 5 runs priced · net n/a (v2 unvalidated)" in t
     assert "1.09" not in t and "7.77" not in t and "net (est.)" not in t
@@ -123,6 +168,16 @@ def test_gate_reads_the_constant_at_call_time(monkeypatch):
     assert lv.honest_footer(p)["local_money"] is False
     monkeypatch.setattr(savings_v2, "VALIDATION", "PASS")
     assert lv.honest_footer(p)["local_money"] is True
+
+
+def test_fail_gate_reads_the_constant_at_call_time(monkeypatch):
+    p = _parts(b_usd=1.09, v2_usd=0.42)
+    monkeypatch.setattr(savings_v2, "VALIDATION", "UNVALIDATED")
+    assert lv.honest_footer(p)["local_upper_usd"] is None
+    monkeypatch.setattr(savings_v2, "VALIDATION", "FAIL")
+    assert lv.honest_footer(p)["local_upper_usd"] == 0.42
+    monkeypatch.setattr(savings_v2, "VALIDATION", "PASS")
+    assert lv.honest_footer(p)["local_upper_usd"] is None
 
 
 def test_missing_v2_part_is_unknown_not_zero(validated):

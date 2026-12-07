@@ -97,6 +97,18 @@ F_FIRST = 0.15  # share of a conversation's first step the Claude cache would al
 # the constant must equal that file's verdict, so it can become "PASS" only by a new artifact that says so.
 VALIDATION = "FAIL"  # docs/measurements/savings-v2-validation-20261208.json (D-OFF1: 1.47x the measured saving)
 
+#: What the ``VALIDATION == "FAIL"`` label has to carry, so the over-estimate is stated wherever a v2
+#: dollar figure appears (owner decision D-SV2-1, 2026-12-07T22:30:45Z: show v2 as an UPPER BOUND next
+#: to the ledger floor, never as "saved"). Every number here is read out of the artifact below, and
+#: ``tests/test_savings_v2_validation_artifact.py`` ties each one to its JSON field: nothing about the
+#: over-estimate can drift here without failing that test.
+VALIDATION_SOURCE = {
+    "ratio_pred_over_measured": 1.47,   # check1_aggregate.ratio_pred_over_measured, rounded to 2 dp
+    "n_pairs": 20,                      # ground_truth.n_pairs
+    "window": "2026-12-07",             # ground_truth.window
+    "artifact": "docs/measurements/savings-v2-validation-20261208.json",
+}
+
 NOT_MODELLED = ("claude_repair_work_after_local_output",)
 
 

@@ -39,6 +39,23 @@ def home(tmp_path, monkeypatch):
     return tmp_path
 
 
+#: A row v2 can actually price: a Claude-served local step with a prompt-size estimate, so the day's
+#: v2 net is a real figure. ``backend_usage.output_tokens`` gives it output cost too.
+PRICED_LOCAL = {"ts": D1, "session_id": "s9", "served_by": "local", "is_main_thread": True,
+                "decision": "served", "requested_model": "claude-sonnet-4-5", "est_prompt_tokens": 1000,
+                "backend_usage": {"output_tokens": 100}}
+
+
+def _priced_ledger(home):
+    """One priceable local step handed back to Claude: v2 has a real positive net, and the ledger a real
+    floor. The ``home`` fixture's own rows carry no size estimate, so v2 prices nothing on them."""
+    rows = [{**PRICED_LOCAL, "conv": "z"},
+            {"ts": D1 + 1, "session_id": "s9", "served_by": "claude", "is_main_thread": True, "conv": "z",
+             "decision": "fallback", "reason": "busy", "anthropic_cost_usd": 0.5, "n_msgs": 3,
+             "usage": {"input_tokens": 100, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}}]
+    (home / "proxy_calls.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+
+
 def _run(capsys, *args):
     code = measure.cmd_measure(["--daily", *args])
     return code, capsys.readouterr().out
@@ -67,7 +84,11 @@ def test_text_line(home, capsys):
     assert "ledger net saving" in out and "toll" in out
 
 
-def test_v2_line_follows_the_ledger_line_and_is_labelled_unvalidated(home, capsys):
+def test_v2_line_shows_the_upper_bound_next_to_the_ledger_floor_when_fail(home, capsys):
+    """D-SV2-1: with the validation at FAIL the v2 net is an UPPER BOUND shown next to the ledger floor,
+    carrying the ratio, its N, its window and the artifact. "saved" appears nowhere in the line.
+"""
+    _priced_ledger(home)
     code, out = _run(capsys, "2026-11-01")
     lines = out.strip().splitlines()
     assert code == 0 and len(lines) == 2
@@ -75,8 +96,32 @@ def test_v2_line_follows_the_ledger_line_and_is_labelled_unvalidated(home, capsy
     v2 = lines[1]
     assert v2.startswith("2026-11-01 v2: Claude-equivalent tokens "), v2
     assert " over " in v2 and " local steps in " in v2 and " convs" in v2
-    assert "gross $" in v2 and "net $" in v2
-    assert "UNVALIDATED" in v2 and "validation FAIL" in v2
+    assert "gross $" in v2, v2
+    src = savings_v2.VALIDATION_SOURCE
+    assert "up to $" in v2 and "(upper bound: v2 over-states the measured saving " in v2, v2
+    assert f"{float(src['ratio_pred_over_measured']):.2f}x" in v2 and f"N={src['n_pairs']} pairs" in v2
+    assert src["window"] in v2 and src["artifact"] in v2, v2
+    floor = json.loads(_run(capsys, "2026-11-01", "--json")[1])["net_saving_usd"]
+    assert f"ledger floor {'-' if floor < 0 else ''}${abs(floor):.3f})" in v2, (floor, v2)
+    assert "saved" not in v2, v2
+
+
+def test_v2_line_of_a_zero_or_negative_net_states_no_bound(home, capsys, monkeypatch):
+    """No positive v2 net means no bound to state: the net stays, and the label says why."""
+    monkeypatch.setattr(savings_v2, "VALIDATION", "FAIL")
+    (home / "proxy_calls.jsonl").write_text(json.dumps(
+        {"ts": D1, "session_id": "s9", "served_by": "local", "is_main_thread": True}) + "\n")
+    code, out = _run(capsys, "2026-11-01")
+    v2 = out.strip().splitlines()[1]
+    assert code == 0 and "up to $" not in v2 and "upper bound:" not in v2, v2
+    assert "net $0.000 [" in v2 and "UNVALIDATED" in v2 and "validation FAIL" in v2, v2
+
+
+def test_unvalidated_verdict_keeps_the_unvalidated_label(home, capsys, monkeypatch):
+    monkeypatch.setattr(savings_v2, "VALIDATION", "UNVALIDATED")
+    code, out = _run(capsys, "2026-11-01")
+    v2 = out.strip().splitlines()[1]
+    assert code == 0 and "UNVALIDATED" in v2 and "upper bound" not in v2, v2
 
 
 def test_v2_line_labelled_validated_when_pass(home, capsys, monkeypatch):
@@ -93,14 +138,28 @@ V2_KEYS = {"convs", "steps", "tokens", "gross_usd", "takeover_usd", "toll_usd", 
 
 
 def test_v2_key_in_json_output(home, capsys):
+    _priced_ledger(home)
     code, out = _run(capsys, "2026-11-01", "--json")
     rec = json.loads(out)
     assert code == 0
     assert "v2" in rec
     v2 = rec["v2"]
-    assert V2_KEYS <= v2.keys()
+    assert V2_KEYS | {"upper_bound"} <= v2.keys()
     assert "validation" in v2 and "per_conv" in v2
     assert v2["validation"] == savings_v2.VALIDATION
+    # a FAIL verdict with a positive net is a printed upper bound, so --json says so without re-deriving it
+    assert v2["upper_bound"] is True
+
+
+def test_v2_upper_bound_flag_is_false_when_pass_or_no_net(home, capsys, monkeypatch):
+    monkeypatch.setattr(savings_v2, "VALIDATION", "PASS")
+    _, out = _run(capsys, "2026-11-01", "--json")
+    assert json.loads(out)["v2"]["upper_bound"] is False
+    _priced_ledger(home)
+    monkeypatch.setattr(savings_v2, "VALIDATION", "FAIL")
+    _, out = _run(capsys, "2026-11-01", "--json")
+    v2 = json.loads(out)["v2"]
+    assert v2["net_usd"] > 0 and v2["upper_bound"] is True
 
 
 def test_v2_totals_in_append_record_without_per_conv(home, capsys):
