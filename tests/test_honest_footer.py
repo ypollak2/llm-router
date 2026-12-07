@@ -107,7 +107,7 @@ def test_fail_shows_the_upper_bound_beside_the_ledger_floor(failed):
     assert "10 steps served, 5 runs priced" in t
     assert "ledger floor ~$1.09" in t and "up to ~$7.77 (upper bound, v2)" in t   # the bound beside B
     assert "saved" not in t.replace("not savings", "") and "net (est.)" not in t
-    assert lv.render_saved(_fig(p), p, short=True) == "<= $7.77 local · v2 · today"
+    assert lv.render_saved(_fig(p), p, short=True) == "<= ~$7.77 local · v2 · today"
 
 
 def test_fail_with_a_positive_ledger_floor_shows_both_figures(failed):
@@ -132,6 +132,48 @@ def test_fail_with_a_non_positive_v2_net_shows_no_upper_bound_figure(failed):
         t = lv.render_saved(_fig(p), p)
         assert "upper bound" not in t, (v2_usd, t)
         assert "$7.77" not in t and "saved" not in t.replace("not savings", ""), (v2_usd, t)
+
+
+#: No footer test states a width of its own. The only visible-width bar in the repo for a status surface is
+#: tests/test_statusline_tick.py's "output <= 200 visible chars in every state"; the FAIL footer is held to it.
+FOOTER_MAX_CHARS = 200
+
+
+def test_fail_footer_stays_within_the_status_surface_width(failed):
+    """The FAIL footer adds the floor and the bound to the counts. Worst case: the longest window label,
+    5-digit counts, a negative floor, a 5-figure bound, helper calls and a tier figure, all at once. Measured
+    190 characters at the time of writing; a label that grows past 200 fails here."""
+    p = _parts(a_usd=0.5, a_n=1234, b_usd=-0.3, b_n=98765, runs=4321, c_usd=0.4, v2_usd=12345.678)
+    p["window"] = "lifetime"
+    t = lv.render_saved(_fig(p), p)
+    want = ("Local lifetime: 98,765 steps served, 4,321 runs priced · ledger floor -$0.30 · "
+            "up to ~$12,345.68 (upper bound, v2) · helper calls 1,234 (not savings) · "
+            "tier ~$0.40 est. (counterfactual, n=2)")
+    assert t == want, t                            # something to check: every label is present
+    assert len(t) <= FOOTER_MAX_CHARS, (len(t), t)
+    assert lv.render_saved(_fig(p), p, short=True) == "<= ~$12,345.68 local · v2 · lifetime"
+
+
+def test_status_line_bound_prints_like_the_footer_two_decimals_with_a_tilde(failed):
+    """Review: the status line printed ``<= $41.5`` style figures while the footer printed ``up to ~$41.53``."""
+    assert lv._upper_text(41.53) == "<= ~$41.53" and lv._upper_text(1234.5) == "<= ~$1,234.50"
+    p = _parts(b_usd=1.09, v2_usd=41.53)
+    assert "up to ~$41.53" in lv.render_saved(_fig(p), p)
+    assert lv.render_saved(_fig(p), p, short=True) == "<= ~$41.53 local · v2 · today"
+    huge = lv._upper_text(1e19)                       # past the budget: scientific, never cut digits
+    assert len(huge) <= lv.SHORT_UPPER_BUDGET and "e+19" in huge, huge
+    assert len(lv._upper_text(123_456_789_012.34)) <= lv.SHORT_UPPER_BUDGET
+
+
+def test_fail_floor_under_half_a_cent_keeps_its_sign(failed):
+    """A ledger loss of a fraction of a cent is not ``~$0.00`` (break-even): it prints ``-<$0.01``."""
+    for floor, want in ((-0.004, "-<$0.01"), (-0.002, "-<$0.01")):
+        p = _parts(b_usd=floor, v2_usd=7.77)
+        t = lv.render_saved(_fig(p), p)
+        assert f"ledger floor {want}" in t and "~$0.00" not in t, (floor, t)
+    # the rounding rule's other sides are unchanged
+    p = _parts(b_usd=0.0, v2_usd=7.77)
+    assert "ledger floor ~$0.00" in lv.render_saved(_fig(p), p)
 
 
 def test_unvalidated_shows_no_local_money_even_when_b_is_positive(monkeypatch):

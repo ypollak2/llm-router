@@ -1113,23 +1113,24 @@ def honest_footer(parts: dict) -> dict | None:
         return None
 
 
-#: The status-line short form of the upper bound (``<= $X``), hard cap so it never overruns a field.
+#: The status-line short form of the upper bound (``<= ~$X.XX``), a cap so it never overruns a field.
 SHORT_UPPER_BUDGET = 30
 
 
 def _upper_text(v: float) -> str:
-    """``<= $X.XX``, shortened to :data:`SHORT_UPPER_BUDGET` characters (the 30 d figure is the long one,
-    and ``~`` is a prefix: ``~$1,234.56`` is 10 characters, so ``$X.XX`` always keeps ``~$X.XX``)."""
-    s = f"<= ${v:,.2f}"
-    return s if len(s) <= SHORT_UPPER_BUDGET else f"<= ~${v:,.0f}"[:SHORT_UPPER_BUDGET]
+    """``<= ~$X.XX``: the same 2 d.p. and ``~`` as the footer's ``up to ~$X.XX``. Over
+    :data:`SHORT_UPPER_BUDGET` characters (a figure past ~$10^18) it falls back to scientific notation,
+    never to cut digits (a cut number would be a smaller, wrong bound)."""
+    s = f"<= ~${v:,.2f}"
+    return s if len(s) <= SHORT_UPPER_BUDGET else f"<= ~${v:.3e}"
 
 
 def _money_text(v: float) -> str:
-    """``-$1.09`` / ``~$1.09`` / ``~$0.00``: a floor is printed with its sign (never ``$-1.09``), and a
-    figure under a cent is rounded, never clamped to $0.00."""
-    if -0.005 < v < 0.005:
-        return "~$0.00"
-    return (f"~${v:,.2f}" if v >= 0 else f"-${abs(v):,.2f}")
+    """``-$1.09`` / ``~$1.09`` / ``~$0.00``: a floor is printed with its sign (never ``$-1.09``). A loss
+    under half a cent keeps its sign as ``-<$0.01`` (never ``~$0.00``, which reads as break-even)."""
+    if v < 0:
+        return "-<$0.01" if v > -0.005 else f"-${abs(v):,.2f}"
+    return "~$0.00" if v < 0.005 else f"~${v:,.2f}"
 
 
 def render_honest(foot: dict, *, short: bool = False) -> str:
@@ -1138,7 +1139,9 @@ def render_honest(foot: dict, *, short: bool = False) -> str:
 
     A FAIL verdict adds the ledger floor and the v2 upper bound (D-SV2-1) and never a validated figure:
     ``Local today: 12 steps served, 9 runs priced · ledger floor ~$0.00 · up to ~$7.77 (upper bound, v2)``;
-    ``short`` is ``<= $Y local · v2 · <window>``."""
+    ``short`` is ``<= ~$Y local · v2 · <window>``. The short slot may flip between a number and ``net n/a``:
+    no bound is shown when the v2 net is <= 0 or unknown (v2 priced no step), only the validated-money /
+    ``net n/a`` forms."""
     w = foot["window"]
     v = foot["local_net_usd"]
     ub = foot.get("local_upper_usd")

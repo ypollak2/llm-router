@@ -56,8 +56,9 @@ def _upper_bound(net_usd: float, floor_usd: float | None) -> str:
     """The upper-bound bracket of a FAIL verdict, with the evidence the number rests on: the ratio the
     validation measured (``savings_v2.VALIDATION_SOURCE``, tied to the artifact by
     tests/test_savings_v2_validation_artifact.py), its N and window, and the day's ledger net printed
-    beside it as the floor. The word "saved" appears in none of it. A caller states the bracket; this
-    only formats the evidence."""
+    beside it as the floor. The figure is never labelled "saved": the only nearby wording is the label's
+    "over-states the measured saving", which says the estimate is too high. A caller states the bracket;
+    this only formats the evidence."""
     from llm_router.proxy import savings_v2
 
     s = savings_v2.VALIDATION_SOURCE
