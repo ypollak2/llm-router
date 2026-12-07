@@ -205,3 +205,14 @@ def test_default_server_from_ollama_url_env_keeps_capabilities_known(servers, tm
     data = rm.build(_inputs("", extra_env={"OLLAMA_URL": only.url}))
     assert _row(data)["endpoint"] == only.url
     assert _view(tmp_path, data).caps_by_id[f"ollama/{MODEL}"][0] is True
+
+
+def test_a_local_model_url_without_a_scheme_is_ignored_by_the_reader(monkeypatch):
+    """The writer and the runtime ignore a scheme-less LLM_ROUTER_LOCAL_MODEL_URL; the reader must too, or every
+    local capability fact would read as unknown."""
+    from llm_router import map_reader
+
+    monkeypatch.setenv("LLM_ROUTER_LOCAL_MODEL_URL", "localhost:11435")
+    assert map_reader._main_endpoint_env() == ""
+    monkeypatch.setenv("LLM_ROUTER_LOCAL_MODEL_URL", "http://localhost:11435")
+    assert map_reader._main_endpoint_env() != ""

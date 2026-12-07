@@ -129,7 +129,7 @@ def test_section_prints_and_collects_failures_as_issues(servers, monkeypatch, ca
     monkeypatch.setenv("LLM_ROUTER_LOCAL_MODEL", MODEL)
     monkeypatch.setenv("LLM_ROUTER_LOCAL_MODEL_URL", configured.url)
     issues: list[str] = []
-    doctor._local_agent_section(issues, ledger_rows=[])
+    doctor._local_agent_section(issues, ledger_rows=[], proxy_argv=[])
     out = capsys.readouterr().out
     assert "tools capability" in out and "kill switch" in out and "LLM_ROUTER_LOCAL_EXEMPT" in out
     assert len(issues) == 1 and "tools capability" in issues[0]
@@ -146,7 +146,21 @@ def test_failures_are_only_warnings_when_serve_mode_is_not_in_use(servers, monke
         else:
             monkeypatch.setenv("LLM_ROUTER_PROXY_LOCAL_AGENT_MODE", mode)
         issues: list[str] = []
-        doctor._local_agent_section(issues, ledger_rows=[])
+        doctor._local_agent_section(issues, ledger_rows=[], proxy_argv=["llm_router.cli", "proxy", "--serve", "off"])
         out = capsys.readouterr().out
         assert "tools capability" in out and "serve mode is not in use" in out
         assert issues == [], mode
+
+
+def test_serve_flag_in_the_loaded_proxy_job_counts_as_serve_mode(servers, monkeypatch, capsys):  # noqa: F811
+    """setup-local turns serve mode on with ``--serve local-agent`` in the proxy job, not with the env variable."""
+    configured = servers(NO_TOOLS)
+    monkeypatch.delenv("LLM_ROUTER_PROXY_LOCAL_AGENT_MODE", raising=False)
+    monkeypatch.setenv("LLM_ROUTER_LOCAL_MODEL", MODEL)
+    monkeypatch.setenv("LLM_ROUTER_LOCAL_MODEL_URL", configured.url)
+    issues: list[str] = []
+    doctor._local_agent_section(issues, ledger_rows=[],
+                                proxy_argv=["llm_router.cli", "proxy", "--serve", "local-agent", "--ollama-url", configured.url])
+    out = capsys.readouterr().out
+    assert "serve mode is not in use" not in out
+    assert len(issues) == 1 and "tools capability" in issues[0]

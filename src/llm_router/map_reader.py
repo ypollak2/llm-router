@@ -71,7 +71,7 @@ def _main_endpoint_env() -> str:
     import os
 
     raw = os.environ.get("LLM_ROUTER_LOCAL_MODEL_URL", "").strip()
-    if not raw:
+    if "://" not in raw:   # unset, or malformed (no scheme): the writer and the runtime ignore it too
         return ""
     from llm_router import resource_map
 

@@ -1203,10 +1203,12 @@ def _local_agent_checks(*, get=None, post=None, ledger_rows=None) -> list[tuple[
     return out
 
 
-def _local_agent_section(issues: list[str], *, get=None, post=None, ledger_rows=None) -> None:
+def _local_agent_section(issues: list[str], *, get=None, post=None, ledger_rows=None, proxy_argv=None) -> None:
     """Prints :func:`_local_agent_checks`; a ``fail`` row is an issue only when the local-agent serve mode is in
-    use (``LLM_ROUTER_PROXY_LOCAL_AGENT_MODE``, the proxy's own setting); otherwise it prints as a warning, since a
-    configured local model nobody serves through the proxy is not a broken install."""
+    use: ``LLM_ROUTER_PROXY_LOCAL_AGENT_MODE`` (the default of the proxy's ``--serve``) or ``--serve local-agent``
+    in the LOADED proxy job's arguments (what setup-local installs; ``proxy_argv`` overrides the lookup in tests).
+    Otherwise it prints as a warning, since a configured local model nobody serves through the proxy is not a
+    broken install."""
     try:
         from llm_router.proxy import local_mode
 
@@ -1215,6 +1217,18 @@ def _local_agent_section(issues: list[str], *, get=None, post=None, ledger_rows=
                 os.environ.get("LLM_ROUTER_PROXY_LOCAL_AGENT_MODE")) == local_mode.SERVE_LOCAL_AGENT
         except ValueError:
             serving = False
+        if not serving:
+            try:
+                import platform
+
+                from llm_router.commands import setup_local
+
+                argv = proxy_argv
+                if argv is None:
+                    argv, _why = setup_local._loaded_proxy_argv(platform.system(), subprocess.run)
+                serving = bool(argv) and setup_local._last_wins(argv)[0] == "local-agent"
+            except Exception:  # noqa: BLE001 - unknown job state reads as "not serving" (warnings, not issues)
+                serving = False
         for level, name, detail in _local_agent_checks(get=get, post=post, ledger_rows=ledger_rows):
             line = f"{name}  ({detail})"
             if level == "fail" and not serving:
