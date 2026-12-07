@@ -107,6 +107,8 @@ class Outcome(str, Enum):
     SUCCESS = "success"      # a local model answered
     FAILED = "failed"        # it was tried and could not
     SKIPPED = "skipped"      # the gate declined to try
+    BYPASSED = "bypassed"    # the hook exited on purpose before the local gate (not a prompt to route)
+    ZERO_CLAUDE = "zero_claude"  # zero-Claude mode decided the turn (edit applied, or a fail-closed block)
     OTHER = "other"          # no terminal line: crashed, truncated, still running
 
 
@@ -118,6 +120,28 @@ _TERMINAL = (
     ("DIRECT FAILED", Outcome.FAILED),
     ("DIRECT SKIP", Outcome.SKIPPED),
 )
+
+# Exits that end the hook before (or instead of) the DIRECT gate, all followed by sys.exit in
+# hooks/auto-route.py or zero_claude_edit.py. Matched at the START of the line only, so text
+# inside a payload cannot match. Exact markers, not a "*_BYPASS" pattern:
+# SELF_REFERENCE_BYPASS_REFUSED, "CONTINUATION: bypass disabled", DIRECT ERROR and every
+# ZERO_CLAUDE_EDIT fallthrough line continue routing and are not outcomes. Before these were
+# listed, every deliberate exit read as unterminated in doctor.
+_EXITS = (
+    ("SYSTEM_NOTIFICATION_BYPASS", Outcome.BYPASSED),
+    ("SUBAGENT_REPORT_BYPASS", Outcome.BYPASSED),
+    ("SELF_REFERENCE_BYPASS \u2014", Outcome.BYPASSED),
+    ("CONTINUATION: bypass to host agent", Outcome.BYPASSED),
+    ("SIDECAR PREEXEC:", Outcome.BYPASSED),     # undone by a later SIDECAR ERROR (see parse_log)
+    ("EXPLICIT_NATIVE", Outcome.BYPASSED),
+    ("EARLY EXIT: direct MCP route", Outcome.BYPASSED),
+    ("CRITICAL PRESSURE: routing to Opus", Outcome.BYPASSED),
+    ("ZERO_CLAUDE_EDIT APPLIED", Outcome.ZERO_CLAUDE),
+    ("ZERO_CLAUDE_EDIT BLOCKED", Outcome.ZERO_CLAUDE),
+    ("ZERO_CLAUDE BLOCKED_EMPTY_PROMPT", Outcome.ZERO_CLAUDE),
+    ("ZERO_CLAUDE BLOCKED_EXTERNAL_FAILURE", Outcome.ZERO_CLAUDE),
+)
+_SIDECAR_MARKER, _SIDECAR_ERROR = "SIDECAR PREEXEC:", "SIDECAR ERROR"
 
 # Annotations — they describe WHY an invocation went the way it did, and are
 # reported alongside rather than as outcomes. Counting a rescue as an outcome would
@@ -140,6 +164,7 @@ _ANNOTATIONS = (
 def parse_log(lines: Iterable[str]) -> dict[str, dict[str, Any]]:
     """One record per invocation, keyed by id. Malformed lines are skipped."""
     records: dict[str, dict[str, Any]] = {}
+    sidecar: set[str] = set()  # ids whose outcome came from SIDECAR PREEXEC
     for raw in lines:
         line = raw.rstrip("\n")
         m = _START_RE.match(line)
@@ -167,6 +192,18 @@ def parse_log(lines: Iterable[str]) -> dict[str, dict[str, Any]]:
                 if rest.startswith(marker) or f"] {marker}" in rest or marker in rest.split(":")[0]:
                     rec["outcome"] = outcome
                     break
+            else:
+                for marker, outcome in _EXITS:
+                    if rest.startswith(marker):
+                        rec["outcome"] = outcome
+                        if marker == _SIDECAR_MARKER:
+                            sidecar.add(iid)
+                        break
+        elif iid in sidecar and rest.startswith(_SIDECAR_ERROR):
+            # The sidecar line is logged before its output is written; an error there falls
+            # through to routing, so the invocation's outcome is still to come.
+            rec["outcome"] = None
+            sidecar.discard(iid)
     return records
 
 
@@ -178,6 +215,7 @@ def summarise(records: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
             continue
         d = days.setdefault(rec["day"], {
             "prompts": 0, "success": 0, "failed": 0, "skipped": 0, "other": 0,
+            "bypassed": 0, "zero_claude": 0,
             "session_rescue": 0, "okf_rescue": 0, "rejected": 0,
             "turns_persisted": 0, "rate": 0.0,
             # Phase 3(a): a draft was PRODUCED and then either relayed or discarded.
