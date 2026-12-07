@@ -303,7 +303,7 @@ def test_history_is_na_until_the_rollup_is_built_then_whole_never_partial(env, m
     b = lv.calendar_bounds(30, now=NOW)
     fig, parts = lv.combined_saved(b, db_path=env["db"], proxy_path=env["ledger"], rollup_path=env["rollup"])
     assert fig.value is None and "rollup building" in fig.na_reason
-    assert lv.render_saved(fig, parts, short=True).startswith("30d n/a (rollup building")
+    assert lv.render_saved(fig, parts, short=True).startswith("30d n/a (rollup building")   # B unknown, not 0
     sr.refresh(ledger=env["ledger"], rollup=env["rollup"], db_path=env["db"], now=NOW, budget_s=0.0, pass_lines=1000)
     assert len(_sums(sr.load(env["rollup"]))) == 1                      # one summary (newest first), then stop
     fig, _ = lv.combined_saved(b, db_path=env["db"], proxy_path=env["ledger"], rollup_path=env["rollup"])
@@ -500,11 +500,12 @@ def _fig(value, n=5, window="7d"):
 
 
 def _parts(a, b, c, window="7d"):
-    return {"window": window, "A": {"usd": a, "n": 4, "runs": 0}, "B": {"usd": b, "n": 53, "runs": 38},
-            "C": {"usd": c, "n": 0}}
+    return {"window": window, "proxy_available": True, "proxy_na_reason": None,
+            "A": {"usd": a, "n": 4, "runs": 0}, "B": {"usd": b, "n": 53, "runs": 38}, "C": {"usd": c, "n": 0}}
 
 
-def test_net_not_positive_prints_na_with_local_and_other_never_zero():
+def test_net_not_positive_prints_na_with_local_and_other_never_zero(monkeypatch):
+    monkeypatch.setenv("LLM_ROUTER_FOOTER_LEGACY", "1")     # the old combined text, kept behind the flag
     text = lv.render_saved(_fig(-9.27), _parts(2.83, -12.41, 0.31))
     assert text == "saved n/a (net <= 0: local -$12.41, other +$3.14, 7d)"
     assert "~$0" not in text and "9.27" not in text
@@ -514,7 +515,8 @@ def test_net_not_positive_prints_na_with_local_and_other_never_zero():
     assert short == "30d n/a (net <= 0: local -$68.34, other +$56.19)"
 
 
-def test_positive_text_has_the_four_counts_and_the_window():
+def test_positive_text_has_the_four_counts_and_the_window(monkeypatch):
+    monkeypatch.setenv("LLM_ROUTER_FOOTER_LEGACY", "1")
     parts = _parts(0.014, 1.08, 0.0, "today")
     assert lv.render_saved(_fig(1.094, 95, "today"), parts) == \
         "saved ~$1.09 est. (n=95: 4 hook/MCP · 53 local steps/38 runs · 0 tier, today)"
@@ -536,8 +538,9 @@ def test_render_line_and_money_segment_print_the_same_number(env, monkeypatch):
     seg = ss.money_segment(state, NOW)
     field = snap.money_field(NOW)
     assert seg["money_win"] == "today" and "money" in seg
-    assert seg["money"].split(" ")[0] in field["text"]                  # the same "~$X.XX"
-    assert f"n={int(seg['money_n']):,}" in field["text"]
+    assert seg["money"].split(" ")[0] in field["text"]                  # the same "~$X.XX" (local net)
+    assert f"{int(seg['money_n']):,} steps" in field["text"] and seg["money_unit"] == "steps"
+    assert f"helper calls {int(seg['helper_n']):,} (not savings)" in field["text"]
     line = snap.render_line({"router": {"model": None, "reason": None, "ts": None},
                              "offload": {"value": None, "n": 0, "window": "today"},
                              "quota": {"claude": {"pct": None, "n": 0, "age_s": None, "window": "5h"},
@@ -601,7 +604,7 @@ def test_savings_history_lists_every_source_with_start_n_and_excluded(env, monke
 
     text = savings_report.render_history(NOW)
     for needle in ("== today ==", "== 7d ==", "== 30d ==", "== since earliest row ==", "A hook/MCP/delegation",
-                   "B proxy local-served", "C proxy tier rewrite", "unpriced/excluded:", "first row:", "combined"):
+                   "B proxy local-served", "C proxy tier rewrite", "unpriced/excluded:", "first row:", "honest footer", "not savings"):
         assert needle in text, needle
 
 

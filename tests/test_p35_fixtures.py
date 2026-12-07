@@ -298,7 +298,8 @@ async def test_statusline_prints_the_five_fields(p35):
     assert quality == f"quality {good / (good + bad):.0%} (n={good + bad} verdicts, 7d)", quality
     hours = TURNS_OFF_CLAUDE_TODAY * PP_PER_TURN / MEDIAN_PP          # 1.33: hand-derived above
     # D-611: the money figure leads, the measured work-hours figure is appended (omitted at n = 0)
-    assert saved.startswith("saved "), saved
+    assert saved.startswith("Local today"), saved
+    assert "helper calls" in saved and "$" not in saved.split(" · ~")[0].split(" · helper")[0].replace("net n/a", ""), saved
     assert saved.endswith(f" · ~{hours:.1f} work-hours (n={TURNS_OFF_CLAUDE_TODAY}, rate n={len(PP_PER_ACTIVE_HOUR)}, "
                           "today)"), saved
     for f in fields[1:]:           # every figure names its n and its window (the router field is a name, not a figure)

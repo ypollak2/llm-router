@@ -1055,13 +1055,74 @@ def _signed(v: float) -> str:
     return f"{'-' if v < 0 else '+'}${abs(v):,.2f}"
 
 
+def footer_legacy() -> bool:
+    """``LLM_ROUTER_FOOTER_LEGACY=1`` restores the old single "saved ~$X est." figure (A + B + C summed)."""
+    return os.environ.get("LLM_ROUTER_FOOTER_LEGACY", "").strip().lower() in ("1", "true", "on", "yes")
+
+
+def honest_footer(parts: dict) -> dict | None:
+    """The honest reading of :func:`combined_saved`'s ``parts``, never a sum (owner decision 2026-12-07).
+
+    Local work is B (proxy local-served steps/runs, net of the re-cache toll): money is shown only
+    when B is known (the proxy part is available) and > 0; B <= 0 is ``net n/a``, B unknown is None
+    (never 0). Helper calls are A's count and are never money. Tier (C) is a counterfactual
+    estimate (``proxy.ledger.tier_stats``: "every dollar figure is an ESTIMATE"), so it is carried
+    apart and labelled as such, only when > 0. ``None`` when ``parts`` is not a combined_saved dict."""
+    try:
+        a, b, c = parts["A"], parts["B"], parts["C"]
+        up = bool(parts.get("proxy_available"))
+        bv = b.get("usd") if up else None
+        if up and int(b["runs"]) == 0 and int(b["n"]) > 0:
+            bv = None       # steps served but no run priced: the net is unknown (n/a), not 0
+        cv = c.get("usd") if up else None
+        return {
+            "window": str(parts["window"]),
+            "local_steps": int(b["n"]) if up else None,
+            "local_runs": int(b["runs"]) if up else None,
+            "local_net_usd": float(bv) if isinstance(bv, (int, float)) else None,
+            "local_money": isinstance(bv, (int, float)) and bv > 0,
+            "helper_calls": int(a["n"]),
+            "tier_est_usd": float(cv) if isinstance(cv, (int, float)) and cv > 0 else None,
+            "tier_n": int(c["n"]) if up else None,
+            "na_reason": None if up else str(parts.get("proxy_na_reason") or "unknown"),
+        }
+    except Exception:  # noqa: BLE001 -- a footer never breaks the line it sits on
+        return None
+
+
+def render_honest(foot: dict, *, short: bool = False) -> str:
+    """Text of :func:`honest_footer`: ``Local today: 53 steps served, 38 runs priced · ~$1.09 net (est.) · helper
+    calls 4 (not savings)``; ``short`` is ``~$X net est. 30d`` (or ``30d net n/a``)."""
+    w = foot["window"]
+    v = foot["local_net_usd"]
+    if short:
+        if foot["local_money"]:
+            return f"~${v:,.2f} net est. {w}" if v >= 0.005 else f"<$0.01 net est. {w}"
+        return f"{w} net n/a" if foot["local_steps"] is not None else f"{w} n/a ({foot['na_reason']})"
+    if foot["local_steps"] is None:
+        local = f"Local {w}: n/a ({foot['na_reason']})"
+    else:
+        money = (f"~${v:,.2f} net (est.)" if v >= 0.005 else "<$0.01 net (est.)") if foot["local_money"] else "net n/a"
+        local = f"Local {w}: {foot['local_steps']:,} steps served, {foot['local_runs']:,} runs priced · {money}"
+    out = f"{local} · helper calls {foot['helper_calls']:,} (not savings)"
+    if foot["tier_est_usd"] is not None:
+        out += f" · tier ~${foot['tier_est_usd']:,.2f} est. (counterfactual, n={foot['tier_n']:,})"
+    return out
+
+
 def render_saved(fig: Figure, parts: dict, *, short: bool = False) -> str:
     """The ONE text of a combined figure (the router line and the money segment both call this).
 
+    Default (honest): :func:`render_honest`, local net money only when realized and > 0, helper calls
+    a count labelled not-savings. ``LLM_ROUTER_FOOTER_LEGACY=1`` restores the combined text:
     positive: ``saved ~$1.09 est. (n=95: 4 hook/MCP · 53 local steps/38 runs · 0 tier, today)``;
     ``short`` is ``~$X est. 30d``. Net <= 0 (D-613): ``saved n/a (net <= 0: local -$X, other +$Y,
     <window>)``, never ``~$0`` and never only the positive part. Proxy part not built: ``n/a`` with
     the reason. No row behind it: ``n/a (n=0, <window>)``."""
+    if not footer_legacy():
+        foot = honest_footer(parts)
+        if foot is not None:
+            return render_honest(foot, short=short)
     w = parts["window"]
     a, b, c = parts["A"], parts["B"], parts["C"]
     if fig.value is None:

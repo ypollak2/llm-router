@@ -212,24 +212,25 @@ def _statusline(six) -> str:
 VERIFIED_TODAY_USD, VERIFIED_TODAY_N = 0.5, 1
 
 
-def test_statusline_money_is_the_today_oracle(six):
-    from llm_router import ledger_view as lv
-
+def test_statusline_money_is_the_today_oracle(six, monkeypatch):
+    monkeypatch.delenv("LLM_ROUTER_FOOTER_LEGACY", raising=False)
     usd, n = _saved_six("today")
     line = _statusline(six)
-    est, est_n = usd - VERIFIED_TODAY_USD, n - VERIFIED_TODAY_N
-    # D-611: the estimate is the combined figure; its n adds the proxy's local-served steps of today (the
-    # fixture's served proxy rows are all ``served`` with no model, so they price $0 and the dollars are unchanged)
-    since = lv.resolve("today", now=NOW).since_ts
-    local_steps = sum(1 for ln in (six.home / "proxy_calls.jsonl").read_text().splitlines()
-                      if (r := json.loads(ln))["decision"] == "served" and since <= r["ts"] <= NOW
-                      and not str(r.get("prefix_outcome") or "").startswith("refused"))
-    assert local_steps >= 1                                  # something to check
-    assert f"~${est:,.2f} est. saved\u00b7today n={est_n + local_steps}" in line, line
+    est_n = n - VERIFIED_TODAY_N
+    # 2026-12-07: helper calls (A) are a count labelled not-savings; the served rows price $0, so B shows no money
+    assert f"helper calls {est_n} (not savings)\u00b7today" in line, line
+    assert "est. saved" not in line and "local net" not in line, line
+    assert "verified saved" not in line, line               # measured part of helper-call figure A: legacy only
+    assert f"~${usd:,.2f} est" not in line, line
+    # the extra row is outside today but inside 24h: a wrong window would print the 24h helper count
+    n24 = _saved_six("24h")[1] - VERIFIED_TODAY_N
+    assert n24 != est_n and f"helper calls {n24} (not savings)" not in line, line
+
+
+def test_statusline_legacy_flag_restores_verified_segment(six, monkeypatch):
+    monkeypatch.setenv("LLM_ROUTER_FOOTER_LEGACY", "1")
+    line = _statusline(six)
     assert f"${VERIFIED_TODAY_USD:,.2f} verified saved\u00b7today n={VERIFIED_TODAY_N}" in line, line
-    assert f"~${usd:,.2f} est" not in line, line            # verified and estimated are never one figure
-    # the extra row is outside today but inside 24h: a wrong money window prints another figure
-    assert f"~${_saved_six('24h')[0] - VERIFIED_TODAY_USD:,.2f} est" not in line, line
 
 
 def test_statusline_mix_is_the_session_oracle(six):
@@ -240,7 +241,8 @@ def test_statusline_mix_is_the_session_oracle(six):
     assert f"{loc}L/{sub}S/0C/{paid}P" in seg and "session ledger rows" in seg, seg
 
 
-def test_statusline_figures_carry_n_and_window(six):
+def test_statusline_figures_carry_n_and_window(six, monkeypatch):
+    monkeypatch.setenv("LLM_ROUTER_FOOTER_LEGACY", "1")     # the $ figure (verified saved) prints only in legacy mode
     line = _statusline(six)
     assert _ungrounded(line, " · ") == [], line
     assert "\u2696" in line and "$" in line, line        # something to check: both figures present
