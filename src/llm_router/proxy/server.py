@@ -116,7 +116,7 @@ from llm_router.proxy.loop_guard import (
 )
 from llm_router.proxy import local_alarm, obs_fields
 from llm_router.proxy.prefill_gate import REASON_CACHE_MISS_PREFILL
-from llm_router.proxy import lane_cooldown
+from llm_router.proxy import lane_cooldown, toll_gate
 from llm_router.proxy.lane_cooldown import REASON_LOCAL_COOLDOWN
 from llm_router.proxy.cache_cost import ReadOnlyStickiness, Stickiness, conversation_key
 from llm_router.proxy.steps import (
@@ -877,6 +877,28 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
                 row.update(decision=ledger.DECISION_FALLBACK, reason=refusal[0], detail=refusal[1],
                            added_latency_s=round(time.monotonic() - t0, 3))
                 return None
+        if guard.served_count(guard_key) == 0 and not (row.get("local_mode") or {}).get("forced"):
+            # Run START only; a `local:` step is the user's and is never refused. Flag off: no call, no row key.
+            try:
+                tg_mode = toll_gate.mode()
+                if tg_mode != "off":
+                    tg_np = local_mode.num_predict_for_step(
+                        row.get("session_kind"), row.get("is_main_thread"), row.get("step_class"),
+                        row.get("est_prompt_tokens"))
+                    # A conversation's first call has no earlier Claude row: the ledger charges no toll ("cold").
+                    tg = toll_gate.decide(body.get("model"), row.get("est_prompt_tokens"), tg_np,
+                                          0.0 if is_first_call(body) else 1.0)
+                    row[toll_gate.ROW_KEY] = {"mode": tg_mode, "decision": tg[0], "saving": tg[1],
+                                              "toll": tg[2], "reason": tg[3]}
+                    if tg_mode == "enforce" and tg[0] == toll_gate.DECISION_SKIP:
+                        guard.reset(guard_key)
+                        row.update(decision=ledger.DECISION_FALLBACK, reason=toll_gate.REASON_TOLL_GATE,
+                                   detail=f"toll_gate:{tg[2]:.4f}>{tg[1]:.4f}",
+                                   added_latency_s=round(time.monotonic() - t0, 3))
+                        return None
+            except Exception as exc:  # noqa: BLE001 - fail open: behave as off, and say so
+                failopen.record("LR-FO-PROXY-TOLL-GATE", exc)
+                row.pop(toll_gate.ROW_KEY, None)
         start_cap = None   # C2: LLM_ROUTER_LOCAL_QUEUE_START_MAX_WAIT_S, a run START only (served_count == 0), never a `local:` step
         try:
             _w = local_queue_start_max_wait_s()
@@ -1536,7 +1558,7 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
             message = await try_serve(body, row, pinfix_key=key if treatment else None)
             attempted = row.pop("_pinfix_attempted", False)
             r1_reject = row.pop("_r1_reject", False)
-            if message is None and pinned is None and row.get("reason") in (REASON_MIN_MSGS, REASON_MODEL_SKIP, REASON_CACHE_MISS_PREFILL, REASON_LOCAL_BUSY, REASON_LOCAL_COOLDOWN):
+            if message is None and pinned is None and row.get("reason") in (REASON_MIN_MSGS, REASON_MODEL_SKIP, REASON_CACHE_MISS_PREFILL, REASON_LOCAL_BUSY, REASON_LOCAL_COOLDOWN, toll_gate.REASON_TOLL_GATE):
                 # Admission refusal on a conversation this call just pinned local: undo that pin (it went to Claude,
                 # and the next step is a run start again). Marked seen so it is not read as started_elsewhere.
                 lm.clear_pin(key)
@@ -1576,7 +1598,7 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
                     row["pin_skipped"] = "cache_block_cap"  # same ledger field as the control arm
                 elif row.get("reason") == REASON_MAIN_STEP_CAP:
                     row["pin_skipped"] = "main_step_cap"
-                elif row.get("reason") in (REASON_MIN_MSGS, REASON_MODEL_SKIP, REASON_CACHE_MISS_PREFILL, REASON_LOCAL_BUSY, REASON_LOCAL_COOLDOWN):
+                elif row.get("reason") in (REASON_MIN_MSGS, REASON_MODEL_SKIP, REASON_CACHE_MISS_PREFILL, REASON_LOCAL_BUSY, REASON_LOCAL_COOLDOWN, toll_gate.REASON_TOLL_GATE):
                     row["pin_skipped"] = row["reason"]
                 if cause is not None:
                     lm.set_pin(key, local_mode.PIN_CLAUDE, local_mode.REASON_PINNED_STICKY)
@@ -1587,7 +1609,7 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
                 row["pin_skipped"] = "cache_block_cap"  # a hand-off for the prompt cache, not a local failure
             elif row.get("reason") == REASON_MAIN_STEP_CAP:
                 row["pin_skipped"] = "main_step_cap"  # D-640 hand-off, not a local failure
-            elif row.get("reason") in (REASON_MIN_MSGS, REASON_MODEL_SKIP, REASON_CACHE_MISS_PREFILL, REASON_LOCAL_BUSY, REASON_LOCAL_COOLDOWN):
+            elif row.get("reason") in (REASON_MIN_MSGS, REASON_MODEL_SKIP, REASON_CACHE_MISS_PREFILL, REASON_LOCAL_BUSY, REASON_LOCAL_COOLDOWN, toll_gate.REASON_TOLL_GATE):
                 row["pin_skipped"] = row["reason"]  # admission refusal, not a local failure
             elif (loop_guard_cap_no_pin_on() and row.get("reason") == REASON_LOOP_GUARD
                     and row.get("loop_guard_trigger") == TRIGGER_CAP):
