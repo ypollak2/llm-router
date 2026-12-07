@@ -334,14 +334,14 @@ _seg_int() {
 
 s_v="" s_written="" s_usage="" s_session_pct="" s_weekly_pct="" s_usage_stale="" s_reset=""
 s_ctx_human="" s_ctx_pct="" s_money="" s_mix_local="" s_mix_paid="" s_proxy_down=""
-s_mix_sub="" s_mix_unc="" s_mix_n="" s_mix_win="" s_money_n="" s_money_win=""
+s_mix_sub="" s_mix_unc="" s_mix_n="" s_mix_win="" s_money_n="" s_money_win="" s_helper_n="" s_money_unit=""
 s_mix_claude="" s_mix_other="" s_mix_cover=""
 s_money_m="" s_money_m_n="" s_snap="" s_snap_at="" s_route=""
 s_health="" s_last="" s_last_stale="" s_last_tok=""
 _seg_load() {
     s_v="" s_written="" s_usage="" s_session_pct="" s_weekly_pct="" s_usage_stale="" s_reset=""
     s_ctx_human="" s_ctx_pct="" s_money="" s_mix_local="" s_mix_paid="" s_proxy_down=""
-    s_mix_sub="" s_mix_unc="" s_mix_n="" s_mix_win="" s_money_n="" s_money_win=""
+    s_mix_sub="" s_mix_unc="" s_mix_n="" s_mix_win="" s_money_n="" s_money_win="" s_helper_n="" s_money_unit=""
     s_mix_claude="" s_mix_other="" s_mix_cover=""
     s_money_m="" s_money_m_n="" s_snap="" s_snap_at="" s_route=""
     s_health="" s_last="" s_last_stale="" s_last_tok=""
@@ -363,6 +363,7 @@ _seg_load() {
             mix_claude) s_mix_claude="$v" ;;     mix_other) s_mix_other="$v" ;;
             mix_cover) s_mix_cover="$v" ;;
             money_n) s_money_n="$v" ;;           money_win) s_money_win="$v" ;;
+            helper_n) s_helper_n="$v" ;;         money_unit) s_money_unit="$v" ;;
             money_m) s_money_m="$v" ;;           money_m_n) s_money_m_n="$v" ;;
             snap_line) s_snap="$v" ;;            snap_at) s_snap_at="$v" ;;
             route_line) s_route="$v" ;;
@@ -384,6 +385,8 @@ _seg_load() {
     _seg_int "$s_mix_cover" 9;   s_mix_cover="$_n"
     _seg_int "$s_money_n" 9;     s_money_n="$_n"
     _seg_int "$s_money_m_n" 9;   s_money_m_n="$_n"
+    _seg_int "$s_helper_n" 9;    s_helper_n="$_n"
+    case "$s_money_unit" in steps|calls) ;; *) s_money_unit="calls" ;; esac
     _seg_int "$s_snap_at" 10;    s_snap_at="$_n"
     # The snapshot line is printed, so it is data to clean: no control characters (an escape in the
     # file must not reach the terminal), at most 400 characters. C0 and DEL, then C1 (U+0080-U+009F,
@@ -494,7 +497,11 @@ fi
 # W8 (D-364): n is CALLS, and says so ("n=36 calls"): a call the router recorded in several tables is
 # counted once (ledger_view.money_window), so the n is no longer rows summed over overlapping tables.
 if [ -n "$s_money" ] && [ -n "$s_money_n" ] && [ -n "$s_money_win" ]; then
-    parts+=("💰 ${_GREEN}${s_money}${_RESET}${_DIM}·${s_money_win} n=${s_money_n} calls${_RESET}")
+    parts+=("💰 ${_GREEN}${s_money}${_RESET}${_DIM}·${s_money_win} n=${s_money_n} ${s_money_unit}${_RESET}")
+fi
+# Owner decision 2026-12-07: helper calls are a count, never money.
+if [ -n "$s_helper_n" ] && [ "$s_helper_n" -gt 0 ] && [ -n "$s_money_win" ]; then
+    parts+=("🔧 ${_DIM}helper calls ${s_helper_n} (not savings)·${s_money_win}${_RESET}")
 fi
 if [ -n "$s_money_m" ] && [ -n "$s_money_m_n" ] && [ -n "$s_money_win" ]; then
     parts+=("💵 ${_GREEN}${s_money_m}${_RESET}${_DIM}·${s_money_win} n=${s_money_m_n} calls${_RESET}")
