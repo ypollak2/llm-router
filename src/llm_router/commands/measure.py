@@ -91,7 +91,12 @@ def _v2_line(day: str, est: dict, floor_usd: float | None = None) -> str:
             f"− toll ${est['toll_usd']:.3f} − wasted ${est['wasted_usd']:.3f} = {money}")
     extra = [f"{k} {est[k]}" for k in ("unpriced_steps", "unknown_output_steps", "unknown_prefix_steps",
                                        "excluded_unknown_usage", "excluded_unknown_usage_steps") if est.get(k)]
-    return line + (f" ({', '.join(extra)} unknown/excluded)" if extra else "")
+    if extra:
+        line += f" ({', '.join(extra)} unknown/excluded)"
+    oos = est.get("out_of_scope_steps", 0)
+    if oos:
+        line += f"; main-thread local steps not priced: {oos}"
+    return line
 
 
 def _parse(args: list[str]) -> dict | str:

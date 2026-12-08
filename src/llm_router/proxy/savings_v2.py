@@ -10,6 +10,23 @@ the real extra cost the hand-back to Claude incurred. It answers "what would thi
 cost on Claude", NOT "was the work worth doing": a delegation policy can create local work and still
 cost more on Claude overall. Only a paired A/B measures that.
 
+Scope: sub-agent conversations only (2026-12-08)
+------------------------------------------------
+Only SUB-AGENT local steps are priced: a step whose own row carries ``is_main_thread is False``
+(:func:`steps.turn_fields`: the call carries the Agent/Task launcher and no sub-agent marker in system
+or tools reads as main thread). A local step whose row says ``True`` (main thread) or has no flag /
+``None`` (a thread continue whose parent the proxy never saw, or a row written before the flag) is out
+of scope: it contributes nothing to dollars or tokens and is counted in ``out_of_scope_steps``
+(``out_of_scope_main_thread`` / ``out_of_scope_unknown_thread``); its row stays cache-state context.
+A run (consecutive local steps) with no sub-agent step carries no deduction (takeover / toll / wasted)
+either; a run holding at least one sub-agent step keeps its deduction whole.
+
+Why: the one validation the estimate ever had (docs/measurements/savings-v2-validation-20261208.json,
+D-OFF1, a PAIRED A/B of whole sub-agent offload, N=20 pairs, window 2026-12-07) measured that
+population. Main-thread / mid-conversation local steps were never in it and earlier audits found
+them net-harmful, so a 30d v2 sum that prices them (at Opus rates, on the live ledger they dominated
+the sum) reports a figure nothing validated covers.
+
 Per conversation (``ledger.conversation_key``), rows in ``ts`` order
 -------------------------------------------------------------------
 Local step: ``decision == served`` and ``reason != loop_guard``, exactly the predicate of
@@ -56,9 +73,10 @@ ledger): its in-scope steps leave the gross too.
 
 NOT MODELLED: repair work Claude does after a local step's output (extra Claude calls, re-reads,
 re-edits). No per-step signal exists; it shows up only in a paired A/B. So ``net_usd`` is an
-upper-bound style estimate and may still be positive for work that cost more overall. Local
-trajectories also take about twice the steps of Claude ones; not corrected (would need fitting on
-the validation population). Net = gross - takeover - toll - wasted, never clamped.
+upper-bound style estimate and may still be positive for work that cost more overall — within the
+sub-agent scope above. Local trajectories also take about twice the steps of Claude ones; not
+corrected (would need fitting on the validation population). Net = gross - takeover - toll - wasted,
+never clamped.
 
 A run whose conversation ends locally has no next Claude call, so it gets no deduction at all; on live
 data a large share of runs end this way, which is one reason ``net_usd`` leans high. Repair work by
@@ -241,7 +259,9 @@ def _blank_conv(conv: str, sid) -> dict:
 
 def estimate(rows: Iterable[dict], *, only: "set[int] | None" = None, k_in: float = K_IN,
              k_out: float = K_OUT, f_first: float = F_FIRST, ttl_s: float = 300.0) -> dict:
-    """Per-step counterfactual estimate over ledger ``rows`` (see the module docstring).
+    """Per-step counterfactual estimate over ledger ``rows`` (see the module docstring, incl. its
+    "Scope" section: only sub-agent conversations are priced; main-thread / unknown-thread local steps
+    land in ``out_of_scope_steps`` and price nothing).
 
     ``only``: ``id()`` of rows. A local step is priced iff its row is in ``only``; a deduction is
     counted iff the Claude row that incurs it is in ``only``; every other row is context only.
@@ -253,8 +273,15 @@ def estimate(rows: Iterable[dict], *, only: "set[int] | None" = None, k_in: floa
     def scope(r: dict) -> bool:
         return only is None or id(r) in only
 
+    # Scope (module docstring, "Scope"): a local step is priced only when its own row says
+    # ``is_main_thread is False``; main-thread and thread-unknown steps are counted, never priced, and a
+    # run with no sub-agent step carries no deduction either.
+    def sub(r: dict) -> bool:
+        return r.get("is_main_thread") is False
+
     tot = {"unpriced_steps": 0, "excluded_unknown_usage": 0, "excluded_unknown_usage_steps": 0,
-           "unknown_output_steps": 0, "unknown_prefix_steps": 0}
+           "unknown_output_steps": 0, "unknown_prefix_steps": 0, "out_of_scope_steps": 0,
+           "out_of_scope_main_thread": 0, "out_of_scope_unknown_thread": 0}
     per_conv: list[dict] = []
 
     for conv, crows in by_conv.items():
@@ -277,7 +304,11 @@ def estimate(rows: Iterable[dict], *, only: "set[int] | None" = None, k_in: floa
             run: list[_Step] = []
             j = i
             while j < n and _is_local(ordered[j]):
-                st = _price_step(ordered[j], prev, prev_step, scope(ordered[j]),
+                if scope(ordered[j]) and not sub(ordered[j]):
+                    tot["out_of_scope_steps"] += 1
+                    tot["out_of_scope_main_thread" if ordered[j].get("is_main_thread") is True
+                        else "out_of_scope_unknown_thread"] += 1
+                st = _price_step(ordered[j], prev, prev_step, scope(ordered[j]) and sub(ordered[j]),
                                  k_in, k_out, f_first, ttl_s)
                 run.append(st)
                 prev, prev_step = ordered[j], st
@@ -285,6 +316,7 @@ def estimate(rows: Iterable[dict], *, only: "set[int] | None" = None, k_in: floa
             nxt = ordered[j] if j < n and _is_claude(ordered[j]) else None
             i = j
             in_scope = [s for s in run if s.scoped]
+            run_sub = any(sub(s.row) for s in run)   # a run with no sub-agent step has no deduction in scope
 
             takeover = toll = None
             excluded = False
@@ -306,7 +338,7 @@ def estimate(rows: Iterable[dict], *, only: "set[int] | None" = None, k_in: floa
                     tot["excluded_unknown_usage_steps"] += len(in_scope)
                 continue
 
-            if in_scope or (nxt is not None and scope(nxt)):
+            if in_scope or (run_sub and nxt is not None and scope(nxt)):
                 touched = True   # an excluded run (above) leaves its conversation out of per_conv
             for s in in_scope:
                 if s.cost is None:
@@ -324,14 +356,15 @@ def estimate(rows: Iterable[dict], *, only: "set[int] | None" = None, k_in: floa
                     c["first_ts"] = t
                 if c["requested_model"] is None:
                     c["requested_model"] = s.row.get("requested_model")
-            if nxt is not None and scope(nxt):
+            if run_sub and nxt is not None and scope(nxt):
                 c["takeover_usd"] += takeover if takeover is not None else 0.0
                 c["toll_usd"] += toll if toll is not None else 0.0
                 nm = _num(nxt.get("n_msgs"))
                 if nm is not None:
                     for s in run:
                         sm = _num(s.row.get("n_msgs"))
-                        if s.cost is not None and sm is not None and sm > nm:
+                        # out-of-scope (main / unknown thread) steps are never priced, never wasted
+                        if sub(s.row) and s.cost is not None and sm is not None and sm > nm:
                             c["wasted_steps"] += 1
                             c["_wasted_usd"] += s.cost
         if touched:
