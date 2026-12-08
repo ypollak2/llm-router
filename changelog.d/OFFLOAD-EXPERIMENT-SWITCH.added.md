@@ -1,0 +1,1 @@
+Proxy: per-task offload experiment switch. `offload_experiment.json` in the state dir (read per request, fail-open) assigns organic tasks to an `on`/`off` arm by a seeded hash; an `off` sub-agent request is forwarded to Claude with reason `exp_off` and no pin, and eligible rows carry `exp_id`, `exp_arm`, `exp_bucket`, `exp_sha`, `exp_arm_src`. Absent file: behaviour unchanged.
