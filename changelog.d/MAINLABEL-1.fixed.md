@@ -1,1 +1,0 @@
-`LLM_ROUTER_LOCAL_EXEMPT=main` and `coordinator_main` now keep a tool-restricted main thread (`claude -p --tools ...`, no Agent launcher) on Claude. Only positive sub-agent evidence (the system-prompt markers or the hand-back tool) marks a call as a sub-agent; a missing launcher no longer does. Ledger labels are unchanged (docs/bugs/MAINLABEL-1.md).
