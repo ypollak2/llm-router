@@ -1139,15 +1139,18 @@ def render_honest(foot: dict, *, short: bool = False) -> str:
 
     A FAIL verdict adds the ledger floor and the v2 upper bound (D-SV2-1) and never a validated figure:
     ``Local today: 12 steps served, 9 runs priced · ledger floor ~$0.00 · up to ~$7.77 (upper bound, v2)``;
-    ``short`` is ``<= ~$Y local · v2 · <window>``. The short slot may flip between a number and ``net n/a``:
-    no bound is shown when the v2 net is <= 0 or unknown (v2 priced no step), only the validated-money /
-    ``net n/a`` forms."""
+    ``short`` is ``<= ~$Y local (upper bd), floor ~$F · <window>`` (the ledger floor keeps its sign, ``n/a``
+    when unknown; the bound is v2 over sub-agent conversations only, savings_v2 "Scope"). The short slot
+    may flip between a number and ``net n/a``: no bound is shown when the v2 net is <= 0 or unknown (v2
+    priced no step), only the validated-money / ``net n/a`` forms."""
     w = foot["window"]
     v = foot["local_net_usd"]
     ub = foot.get("local_upper_usd")
     if short:
         if ub is not None:
-            return f"{_upper_text(float(ub))} local · v2 · {w}"
+            f_ = foot.get("ledger_floor_usd")
+            floor = _money_text(float(f_)) if f_ is not None else "n/a"
+            return f"{_upper_text(float(ub))} local (upper bd), floor {floor} · {w}"
         if foot["local_money"]:
             return f"~${v:,.2f} net est. {w}" if v >= 0.005 else f"<$0.01 net est. {w}"
         return f"{w} net n/a" if foot["local_steps"] is not None else f"{w} n/a ({foot['na_reason']})"

@@ -107,7 +107,19 @@ def test_fail_shows_the_upper_bound_beside_the_ledger_floor(failed):
     assert "10 steps served, 5 runs priced" in t
     assert "ledger floor ~$1.09" in t and "up to ~$7.77 (upper bound, v2)" in t   # the bound beside B
     assert "saved" not in t.replace("not savings", "") and "net (est.)" not in t
-    assert lv.render_saved(_fig(p), p, short=True) == "<= ~$7.77 local · v2 · today"
+    assert lv.render_saved(_fig(p), p, short=True) == "<= ~$7.77 local (upper bd), floor ~$1.09 · today"
+
+
+def test_fail_short_30d_slot_shows_the_ledger_floor_beside_the_bound(failed):
+    """The 30d short slot carries the floor too (owner decision D-SV2-1: bound "next to the ledger floor"),
+    keeping its sign; an unknown floor is n/a, never 0."""
+    for floor, want in ((636.0, "~$636.00"), (-0.3, "-$0.30"), (-0.004, "-<$0.01"), (0.0, "~$0.00")):
+        p = _parts(b_usd=floor, v2_usd=636.23)
+        p["window"] = "30d"
+        assert lv.render_saved(_fig(p), p, short=True) == f"<= ~$636.23 local (upper bd), floor {want} · 30d"
+    p = _parts(b_usd=1.0, v2_usd=636.23)
+    p["window"], p["B"]["usd"] = "30d", None
+    assert lv.render_honest(lv.honest_footer(p), short=True) == "<= ~$636.23 local (upper bd), floor n/a · 30d"
 
 
 def test_fail_with_a_positive_ledger_floor_shows_both_figures(failed):
@@ -151,7 +163,7 @@ def test_fail_footer_stays_within_the_status_surface_width(failed):
             "tier ~$0.40 est. (counterfactual, n=2)")
     assert t == want, t                            # something to check: every label is present
     assert len(t) <= FOOTER_MAX_CHARS, (len(t), t)
-    assert lv.render_saved(_fig(p), p, short=True) == "<= ~$12,345.68 local · v2 · lifetime"
+    assert lv.render_saved(_fig(p), p, short=True) == "<= ~$12,345.68 local (upper bd), floor -$0.30 · lifetime"
 
 
 def test_status_line_bound_prints_like_the_footer_two_decimals_with_a_tilde(failed):
@@ -159,7 +171,7 @@ def test_status_line_bound_prints_like_the_footer_two_decimals_with_a_tilde(fail
     assert lv._upper_text(41.53) == "<= ~$41.53" and lv._upper_text(1234.5) == "<= ~$1,234.50"
     p = _parts(b_usd=1.09, v2_usd=41.53)
     assert "up to ~$41.53" in lv.render_saved(_fig(p), p)
-    assert lv.render_saved(_fig(p), p, short=True) == "<= ~$41.53 local · v2 · today"
+    assert lv.render_saved(_fig(p), p, short=True) == "<= ~$41.53 local (upper bd), floor ~$1.09 · today"
     huge = lv._upper_text(1e19)                       # past the budget: scientific, never cut digits
     assert len(huge) <= lv.SHORT_UPPER_BUDGET and "e+19" in huge, huge
     assert len(lv._upper_text(123_456_789_012.34)) <= lv.SHORT_UPPER_BUDGET

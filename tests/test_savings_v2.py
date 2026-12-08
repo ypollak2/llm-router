@@ -25,9 +25,12 @@ def est(rows, **kw):
     return savings_v2.estimate(rows, **kw)
 
 
-def local(ts, *, conv="c", size=10_000, out=1_000, n=None, appended=None, model=SONNET, **kw):
+def local(ts, *, conv="c", size=10_000, out=1_000, n=None, appended=None, model=SONNET, main=False, **kw):
+    """A local step of a sub-agent conversation by default (``main=False`` -> ``is_main_thread is
+    False``): v2 prices sub-agent conversations only, so a fixture that passes no thread state would be
+    out of scope. ``main=True`` / ``main=None`` make it main-thread / unknown-thread."""
     row = {"ts": T0 + ts, "conv": conv, "session_id": "s-" + conv, "decision": "served",
-           "requested_model": model, "est_prompt_tokens": size, "n_msgs": n,
+           "requested_model": model, "est_prompt_tokens": size, "n_msgs": n, "is_main_thread": main,
            "appended_only": appended, "backend_usage": {"output_tokens": out}}
     row.update(kw)
     return row
@@ -40,7 +43,8 @@ def claude(ts, *, conv="c", read=0, create=0, create_1h=0, inp=2, out=10, model=
                  "cache_creation_input_tokens": create, "cache_creation_1h": create_1h,
                  "cache_creation_5m": create - create_1h}
     row = {"ts": T0 + ts, "conv": conv, "session_id": "s-" + conv, "decision": decision,
-           "reason": reason, "requested_model": model, "served_model": model, "usage": usage}
+           "reason": reason, "requested_model": model, "served_model": model, "usage": usage,
+           "is_main_thread": False}
     row.update(kw)
     return row
 
@@ -271,7 +275,8 @@ def test_empty_input_and_unvalidated_label():
 
 def _raw_local(ts, conv, n, **kw):
     row = {"ts": ts, "conv": conv, "session_id": "s-" + conv, "decision": "served", "requested_model": SONNET,
-           "est_prompt_tokens": 10_000, "n_msgs": n, "backend_usage": {"output_tokens": 100}}
+           "est_prompt_tokens": 10_000, "n_msgs": n, "backend_usage": {"output_tokens": 100},
+           "is_main_thread": False}
     row.update(kw)
     return row
 
@@ -323,7 +328,7 @@ def test_missing_or_non_numeric_ts_is_an_unknown_prefix_not_the_same_instant():
     # computed, so no cache read is claimed and the step is counted in unknown_prefix_steps — never
     # read as "same instant" (which would have claimed a full read).
     no_ts = {"conv": "c", "session_id": "s-c", "decision": "served", "requested_model": SONNET,
-             "est_prompt_tokens": 10_000, "n_msgs": 4, "appended_only": True,
+             "est_prompt_tokens": 10_000, "n_msgs": 4, "appended_only": True, "is_main_thread": False,
              "backend_usage": {"output_tokens": 100}}
     for ts in ("absent", None, "12345", True):
         if ts == "absent":
@@ -344,11 +349,58 @@ def test_missing_or_non_numeric_ts_is_an_unknown_prefix_not_the_same_instant():
     assert r["tokens"]["cache_read"] == 8_000 and r["tokens"]["cache_write"] == 20_000
 
 
+def test_main_thread_and_unknown_thread_local_steps_are_out_of_scope():
+    """D-SV2-2 (2026-12-08): the validation (D-OFF1) covered whole sub-agent offload only, so a local
+    step whose conversation is main-thread (``is_main_thread is True``) or whose thread state is
+    unknown (flag missing / ``None``) is counted and priced nothing -- not in dollars, tokens, takeover,
+    toll or wasted, even with a next Claude row that would incur a deduction."""
+    # main-thread run with a takeover that writes 30000: nothing priced, nothing deducted
+    m = [local(0, conv="m", main=True), local(20, conv="m", main=True, size=20_000, appended=True),
+         claude(40, conv="m", main=True, create=30_000)]
+    r = est(m)
+    assert r["steps"] == 0 and r["convs"] == 0 and r["net_usd"] == 0.0 and r["gross_usd"] == 0.0
+    assert r["tokens"]["total"] == 0.0 and r["takeover_usd"] == 0.0 and r["toll_usd"] == 0.0
+    assert r["out_of_scope_steps"] == 2 and r["out_of_scope_main_thread"] == 2
+    assert r["out_of_scope_unknown_thread"] == 0
+    # unknown thread: flag None, and the flag absent entirely (rows written before TURNFIRST-1)
+    for how in ("none", "absent"):
+        rows = [local(0, conv="u", main=None), local(20, conv="u", main=None, size=20_000, appended=True),
+                claude(40, conv="u", create=30_000)]
+        if how == "absent":
+            for row in rows[:2]:
+                row.pop("is_main_thread")
+        r = est(rows)
+        assert r["steps"] == 0 and r["convs"] == 0 and r["takeover_usd"] == 0.0, how
+        assert r["out_of_scope_steps"] == 2 and r["out_of_scope_unknown_thread"] == 2, how
+        assert r["out_of_scope_main_thread"] == 0, how
+
+
+def test_mixed_conversations_price_only_the_sub_agent_ones():
+    """One ledger, three conversations: the sub-agent run is priced (its takeover too), the main-thread
+    and unknown-thread runs are counted out of scope, and ``only`` counts a deduction exactly when the
+    in-scope Claude row that incurs it is in ``only``."""
+    sub = [local(0, conv="s"), local(20, conv="s", appended=True), claude(40, conv="s", create=9_000)]
+    main = [local(50, conv="m", main=True), claude(60, conv="m", create=9_000)]
+    unk = [local(70, conv="u", main=None), claude(80, conv="u", usage=None)]
+    r = est([*main, *unk, *sub])
+    assert r["steps"] == 2 and r["convs"] == 1 and r["per_conv"][0]["conv"] == "s"
+    assert r["net_usd"] == pytest.approx(r["gross_usd"] - r["takeover_usd"], abs=1e-12)
+    assert r["takeover_usd"] == pytest.approx(9_000 * 2.3e-6, abs=1e-9) and r["toll_usd"] == 0.0
+    assert r["out_of_scope_steps"] == 2 and r["out_of_scope_main_thread"] == 1
+    assert r["out_of_scope_unknown_thread"] == 1   # counted although its next call has unknown usage
+    assert r["excluded_unknown_usage"] == 0   # an out-of-scope run is never "excluded", it is not priced
+    # only: a main-thread step is context for its conversation, never priced even when `only` names it
+    assert est([*main, *sub], only={id(main[0]), id(sub[0])})["out_of_scope_steps"] == 1
+    # and a Claude row of a main-thread conversation carries no deduction
+    assert est(main, only={id(main[1])})["takeover_usd"] == 0.0
+
+
 def test_step_after_a_local_without_ts_claims_no_read_even_when_it_precedes_it_in_ts():
     # The no-ts row sorts first (key 0), so ts order alone would price the next step's read from it;
     # the unknown prefix must still hold: no read claimed, counted in unknown_prefix_steps.
     no_ts = {"conv": "c", "session_id": "s-c", "decision": "served", "requested_model": SONNET,
-             "est_prompt_tokens": 10_000, "appended_only": True, "backend_usage": {"output_tokens": 100}}
+             "est_prompt_tokens": 10_000, "appended_only": True, "is_main_thread": False,
+             "backend_usage": {"output_tokens": 100}}
     after = local(100, size=8_000, appended=True)     # sorts after the no-ts row
     r = est([after, no_ts])
     assert r["unknown_prefix_steps"] == 1 and r["tokens"]["cache_read"] == 0

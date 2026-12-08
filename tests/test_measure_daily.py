@@ -39,9 +39,9 @@ def home(tmp_path, monkeypatch):
     return tmp_path
 
 
-#: A row v2 can actually price: a Claude-served local step with a prompt-size estimate, so the day's
-#: v2 net is a real figure. ``backend_usage.output_tokens`` gives it output cost too.
-PRICED_LOCAL = {"ts": D1, "session_id": "s9", "served_by": "local", "is_main_thread": True,
+#: A row v2 can actually price: a sub-agent (``is_main_thread`` False: v2 prices sub-agent steps only) local
+#: step with a prompt-size estimate, so the day's v2 net is a real figure. ``backend_usage.output_tokens`` gives it output cost too.
+PRICED_LOCAL = {"ts": D1, "session_id": "s9", "served_by": "local", "is_main_thread": False,
                 "decision": "served", "requested_model": "claude-sonnet-4-5", "est_prompt_tokens": 1000,
                 "backend_usage": {"output_tokens": 100}}
 
@@ -50,7 +50,7 @@ def _priced_ledger(home):
     """One priceable local step handed back to Claude: v2 has a real positive net, and the ledger a real
     floor. The ``home`` fixture's own rows carry no size estimate, so v2 prices nothing on them."""
     rows = [{**PRICED_LOCAL, "conv": "z"},
-            {"ts": D1 + 1, "session_id": "s9", "served_by": "claude", "is_main_thread": True, "conv": "z",
+            {"ts": D1 + 1, "session_id": "s9", "served_by": "claude", "is_main_thread": False, "conv": "z",
              "decision": "fallback", "reason": "busy", "anthropic_cost_usd": 0.5, "n_msgs": 3,
              "usage": {"input_tokens": 100, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}}]
     (home / "proxy_calls.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n")
@@ -104,6 +104,25 @@ def test_v2_line_shows_the_upper_bound_next_to_the_ledger_floor_when_fail(home, 
     floor = json.loads(_run(capsys, "2026-11-01", "--json")[1])["net_saving_usd"]
     assert f"ledger floor {'-' if floor < 0 else ''}${abs(floor):.3f})" in v2, (floor, v2)
     assert "saved" not in v2, v2
+
+
+def test_v2_line_counts_main_thread_local_steps_not_priced(home, capsys):
+    """Scope fix: a main-thread local step is priced nothing; the v2 line says how many were left out, and
+    --json carries the count. A day with none prints no suffix."""
+    _priced_ledger(home)
+    main = {**PRICED_LOCAL, "conv": "m", "is_main_thread": True, "ts": D1 + 5}
+    unknown = {**PRICED_LOCAL, "conv": "u", "ts": D1 + 6}
+    unknown.pop("is_main_thread")
+    with (home / "proxy_calls.jsonl").open("a") as fh:
+        fh.write(json.dumps(main) + "\n" + json.dumps(unknown) + "\n")
+    _, out = _run(capsys, "2026-11-01")
+    assert out.strip().splitlines()[1].endswith("; main-thread local steps not priced: 2"), out
+    v2 = json.loads(_run(capsys, "2026-11-01", "--json")[1])["v2"]
+    assert (v2["out_of_scope_steps"], v2["out_of_scope_main_thread"], v2["out_of_scope_unknown_thread"]) == (2, 1, 1)
+    assert v2["steps"] == 1                       # only the sub-agent step is priced
+    _priced_ledger(home)                          # rewritten: sub-agent rows only
+    _, out = _run(capsys, "2026-11-01")
+    assert "not priced" not in out
 
 
 def test_v2_line_of_a_zero_or_negative_net_states_no_bound(home, capsys, monkeypatch):
@@ -218,7 +237,7 @@ def _u(read=0, write_1h=0):
 
 
 def _llm_row(ts, decision, **kw):
-    return {"ts": ts, "session_id": "s9", "conv": "c9", "decision": decision, "is_main_thread": True,
+    return {"ts": ts, "session_id": "s9", "conv": "c9", "decision": decision, "is_main_thread": False,
             "requested_model": "claude-sonnet-5", **kw}
 
 

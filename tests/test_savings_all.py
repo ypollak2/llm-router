@@ -33,7 +33,8 @@ def _day_ts(days_ago: int, hour: float) -> float:
 def _cycle(ts: float, session: str, tag: str, *, steps: int = 2, with_keys: bool = True) -> list[dict]:
     """prefix (forwarded) -> a served run of ``steps`` -> next call (forwarded, re-writes the cache) -> a tier row."""
     def row(dt, **kw):
-        r = {"ts": ts + dt, "session_id": session, "requested_model": "claude-sonnet-5"}
+        # is_main_thread False: savings v2 prices sub-agent steps only (main-thread / unknown ones price nothing)
+        r = {"ts": ts + dt, "session_id": session, "requested_model": "claude-sonnet-5", "is_main_thread": False}
         if with_keys:
             r["trace_id"] = f"{tag}-{dt}"
             r["counterfactual_cost_usd"] = 0.01
@@ -395,7 +396,7 @@ def test_per_day_b_sums_to_the_whole_window_estimator_across_midnight(env):
     assert whole["b_runs"] == 2
     _build(env)
     roll = sr.load(env["rollup"])
-    assert roll["v"] == sr.SCHEMA == 7
+    assert roll["v"] == sr.SCHEMA == 8
     days = [sr.day_of(mid - 5), sr.day_of(mid + 5)]
     assert sum(roll["days"][d]["sum"]["b_runs"] for d in days) == whole["b_runs"]
     assert abs(sum(roll["days"][d]["sum"]["b_net"] for d in days) - whole["b_net"]) < 1e-9
