@@ -155,7 +155,7 @@ def offload_field(actions: list[dict] | None, session_id: str) -> dict:
 
 
 def money_field(now: float) -> dict:
-    """The combined saving (``ledger_view.savings_line``: today plus the 30-day figure) as ``{"text": ...}``.
+    """The combined saving (``ledger_view.savings_line``: today plus the figure since W1, ``V2_BOUND_SINCE``) as ``{"text": ...}``.
     Same function, same paths as the money segment, so the two surfaces print one number."""
     from llm_router import ledger_view as lv
 
@@ -279,7 +279,7 @@ def render_line(f: dict) -> str:
     quality = (_pct("quality", None if ql["rate"] is None else 100 * ql["rate"], ql["n"], ql["window"], "verdicts"))
     fig = lv.Figure.from_dict(f["saved"]) if f["saved"] else None
     work = lv.show(fig, unit="subscription", quantity="work_hours", with_n=True)
-    # D-611/D-614: the saved field is the combined money figure (today + one 30d figure), the same text
+    # D-611/D-614: the saved field is the combined money figure (today + one since-W1 figure, V2_BOUND_SINCE), the same text
     # the money segment prints; work-hours are appended only when measured (n > 0), omitted at n = 0.
     money = (f.get("money") or {}).get("text") or "saved n/a (money figure unavailable)"
     saved = money + (f" · {work}" if work else "")

@@ -158,7 +158,7 @@ def render_savings_report(period: str = "all") -> str:
 
 
 def render_history(now: float | None = None) -> str:
-    """Per-source saving history (D-614): today, 7 d and 30 d (local calendar days, today included) and
+    """Per-source saving history (D-614): today, 7 d and since W1 (``savings_v2.V2_BOUND_SINCE``, replacing 30 d: the v2 bound's validated window) and
     since each source's earliest row, each through ``ledger_view.combined_saved`` (the one figure the status
     line prints). Every source row carries its n, its start date and the rows it excluded as unpriced.
     A window the proxy rollup has not built yet prints ``n/a`` for the proxy sources and the total."""
@@ -169,7 +169,7 @@ def render_history(now: float | None = None) -> str:
     now = _time.time() if now is None else now
     db, proxy = paths.state_path("usage.db"), paths.state_path("proxy_calls.jsonl")
     rollup = paths.state_path("savings_rollup.json")
-    windows = (lv.resolve("today", now=now), lv.calendar_bounds(7, now=now), lv.calendar_bounds(30, now=now),
+    windows = (lv.resolve("today", now=now), lv.calendar_bounds(7, now=now), lv.v2_bound_bounds(now=now),
                lv.resolve("lifetime", now=now))
     legacy = lv.footer_legacy()
     out = ["Savings history (est. USD; each source from its own ledger; A = usage.db hook/MCP/delegation calls, "

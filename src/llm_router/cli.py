@@ -26,7 +26,7 @@ Usage:
     llm-router setup            — interactive wizard: configure providers and API keys
     llm-router init-policy      — interactive wizard: choose or create a routing policy (v7.5.0)
     llm-router status           — show routing status, today's savings, subscription pressure
-    llm-router savings          — per-source saving history: today / 7d / 30d / since each source's first row
+    llm-router savings          — per-source saving history: today / 7d / since 12-07 (W1) / since each source's first row
     llm-router savings-report   — detailed token/cost breakdown (all-time, by model/provider)
     llm-router savings-report --period week  — weekly savings report
     llm-router doctor           — check that everything is wired up correctly

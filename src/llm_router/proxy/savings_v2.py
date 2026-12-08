@@ -127,6 +127,13 @@ VALIDATION_SOURCE = {
     "artifact": "docs/measurements/savings-v2-validation-20261208.json",
 }
 
+#: First local calendar day the v2 UPPER BOUND is shown over (owner decision 2026-12-08). It is the day W1
+#: (sub-agent offload to local) went live (2026-12-07 10:09Z), the population the D-OFF1 validation measured
+#: (VALIDATION_SOURCE above); the 30-day sum before it was dominated by November runs of a different,
+#: unvalidated population. THE one place the date is written: the status-line slot, the footer and the
+#: savings history read it through ``ledger_view.v2_bound_bounds`` (tests/test_v2_bound_since.py pins that).
+V2_BOUND_SINCE = "2026-12-07"
+
 NOT_MODELLED = ("claude_repair_work_after_local_output",)
 
 
