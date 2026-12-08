@@ -959,7 +959,7 @@ def calendar_bounds(days: int, *, now=None) -> Bounds:
 
 
 def v2_bound_bounds(*, now=None) -> Bounds:
-    """The window the v2 upper bound (and the ledger floor printed beside it) covers: from local midnight of
+    """The window the v2 upper bound covers: from local midnight of
     ``savings_v2.V2_BOUND_SINCE`` to now, labelled ``since MM-DD``. The date lives in that one constant."""
     from llm_router import savings_rollup
     from llm_router.proxy import savings_v2
@@ -1097,9 +1097,11 @@ def honest_footer(parts: dict) -> dict | None:
     unknown is None, never 0). ``local_upper_usd`` is the UPPER BOUND (owner decision D-SV2-1,
     2026-12-07T22:30:45Z: "treat v2 as an UPPER BOUND and show it", because the validation says the
     estimate over-states): the same v2 net, but under a FAIL verdict and only when it is known (v2 priced
-    a step, so its 0 is not a rollup sum's 0) and > 0. The render prints the bound NEXT TO B's ledger
-    floor — ``ledger_floor_usd``, which may be negative, or 0 when nothing is priced — and never as a
-    "saved" figure. Helper calls are A's count and are never money. Tier (C) is a counterfactual estimate
+    a step, so its 0 is not a rollup sum's 0) and > 0. The text renders only the bound —
+    ``up to $X.XX (upper bound)``, no floor beside it (owner decision 2026-12-08) — and never as a
+    "saved" figure; the dict still carries B's ledger floor as ``ledger_floor_usd`` (which may be
+    negative, or 0 when nothing is priced) for every JSON reader. Helper calls are A's count and never
+    money. Tier (C) is a counterfactual estimate
     (``proxy.ledger.tier_stats``: "every dollar figure is an ESTIMATE"), so it is carried apart and
     labelled as such, only when > 0. ``None`` when ``parts`` is not a combined_saved dict."""
     try:
@@ -1139,16 +1141,17 @@ def honest_footer(parts: dict) -> dict | None:
         return None
 
 
-#: The status-line short form of the upper bound (``<= ~$X.XX``), a cap so it never overruns a field.
-SHORT_UPPER_BUDGET = 30
+#: The ``up to $X.XX`` figure of the v2 upper bound on every text surface, a cap (owner decision
+#: 2026-12-08) so it never overruns a field.
+UPPER_BUDGET = 32
 
 
 def _upper_text(v: float) -> str:
-    """``<= ~$X.XX``: the same 2 d.p. and ``~`` as the footer's ``up to ~$X.XX``. Over
-    :data:`SHORT_UPPER_BUDGET` characters (a figure past ~$10^18) it falls back to scientific notation,
+    """``up to $X.XX``: 2 d.p., no ``~`` (owner decision 2026-12-08); callers add the
+    ``(upper bound)`` label. Over :data:`UPPER_BUDGET` characters it falls back to scientific notation,
     never to cut digits (a cut number would be a smaller, wrong bound)."""
-    s = f"<= ~${v:,.2f}"
-    return s if len(s) <= SHORT_UPPER_BUDGET else f"<= ~${v:.3e}"
+    s = f"up to ${v:,.2f}"
+    return s if len(s) <= UPPER_BUDGET else f"up to ${v:.3e}"
 
 
 def _money_text(v: float) -> str:
@@ -1163,10 +1166,11 @@ def render_honest(foot: dict, *, short: bool = False) -> str:
     """Text of :func:`honest_footer`: ``Local today: 53 steps served, 38 runs priced · ~$1.09 net (est.) · helper
     calls 4 (not savings)``; ``short`` is ``~$X net est. <window>`` (or ``<window> net n/a``).
 
-    A FAIL verdict adds the ledger floor and the v2 upper bound (D-SV2-1) and never a validated figure:
-    ``Local today: 12 steps served, 9 runs priced · ledger floor ~$0.00 · up to ~$7.77 (upper bound, v2)``;
-    ``short`` is ``<= ~$Y local (upper bd), floor ~$F · <window>`` (the ledger floor keeps its sign, ``n/a``
-    when unknown; the bound is v2 over sub-agent conversations only, savings_v2 "Scope"). The short slot
+    A FAIL verdict adds only the v2 upper bound (D-SV2-1; owner decision 2026-12-08: the ledger floor is
+    gone from the text, ``ledger_floor_usd`` stays in the dict) and never a validated figure:
+    ``Local today: 12 steps served, 9 runs priced · up to $7.77 (upper bound)``;
+    ``short`` is ``up to $Y.YY (upper bound) · <window>`` (same label as the long form; the bound is v2
+    over sub-agent conversations only, savings_v2 "Scope"). The short slot
     may flip between a number and ``net n/a``: no bound is shown when the v2 net is <= 0 or unknown (v2
     priced no step), only the validated-money / ``net n/a`` forms."""
     w = foot["window"]
@@ -1174,12 +1178,9 @@ def render_honest(foot: dict, *, short: bool = False) -> str:
     ub = foot.get("local_upper_usd")
     if short:
         if ub is not None:
-            f_ = foot.get("ledger_floor_usd")
-            floor = _money_text(float(f_)) if f_ is not None else "n/a"
-            return f"{_upper_text(float(ub))} local (upper bd), floor {floor} · {w}"
+            return f"{_upper_text(float(ub))} (upper bound) · {w}"
         if foot.get("bound_predates_w1"):
-            f_ = foot.get("ledger_floor_usd")
-            return f"floor {_money_text(float(f_)) if f_ is not None else 'n/a'}, bound n/a (predates W1) · {w}"
+            return f"bound n/a (predates W1) · {w}"
         if foot["local_money"]:
             return f"~${v:,.2f} net est. {w}" if v >= 0.005 else f"<$0.01 net est. {w}"
         return f"{w} net n/a" if foot["local_steps"] is not None else f"{w} n/a ({foot['na_reason']})"
@@ -1187,13 +1188,9 @@ def render_honest(foot: dict, *, short: bool = False) -> str:
         local = f"Local {w}: n/a ({foot['na_reason']})"
     else:
         if ub is not None:
-            f_ = foot.get("ledger_floor_usd")
-            floor = f"ledger floor {_money_text(float(f_))}" if f_ is not None else "ledger floor n/a"
-            money = f"{floor} · up to ~${float(ub):,.2f} (upper bound, v2)"
+            money = f"{_upper_text(float(ub))} (upper bound)"
         elif foot.get("bound_predates_w1"):
-            f_ = foot.get("ledger_floor_usd")
-            floor = f"ledger floor {_money_text(float(f_))}" if f_ is not None else "ledger floor n/a"
-            money = f"{floor} · bound n/a (window predates W1)"
+            money = "bound n/a (window predates W1)"
         else:
             money = (f"~${v:,.2f} net (est.)" if v >= 0.005 else "<$0.01 net (est.)") if foot["local_money"] else (
                 "net n/a" if foot.get("local_validated", True) else "net n/a (v2 unvalidated)")

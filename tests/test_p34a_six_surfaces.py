@@ -227,10 +227,11 @@ def test_statusline_money_is_the_today_oracle(six, monkeypatch):
     assert n24 != est_n and f"helper calls {n24} (not savings)" not in line, line
 
 
-def test_statusline_prints_the_upper_bound_and_the_floor_never_saved(tmp_path_factory):
-    """D-SV2-1: the shell renders a cached segment carrying the v2 upper bound (``money``) and the ledger
-    floor (``money_floor``) as ``<= ~$X local (upper bd) floor ~$Y``, and never says "saved". The segment
-    is synthetic (written the way the refresher writes it), so this checks the shell's render of it."""
+def test_statusline_prints_the_upper_bound_without_the_floor_never_saved(tmp_path_factory):
+    """D-SV2-1 + owner decision 2026-12-08: the shell renders a cached segment carrying the v2 upper bound
+    (``money``) as ``up to $X (upper bound)`` and does NOT render ``money_floor`` even when a (older)
+    refresher cached it, and never says "saved". The segment is synthetic (written the way the refresher
+    writes it), so this checks the shell's render of it."""
     import os
     import time
 
@@ -239,7 +240,7 @@ def test_statusline_prints_the_upper_bound_and_the_floor_never_saved(tmp_path_fa
     fake = tmp_path_factory.mktemp("fakehome_ub")
     state = fake / ".llm-router"
     state.mkdir()
-    seg = {"v": str(ss.SCHEMA), "written": str(int(time.time())), "money": "<= ~$41.53 local (upper bd)",
+    seg = {"v": str(ss.SCHEMA), "written": str(int(time.time())), "money": "up to $41.53 (upper bound)",
            "money_floor": "-<$0.01", "money_n": "12", "money_unit": "steps", "money_win": "today"}
     ss.write_cache(str(state), "s-ub", seg)
     env = {"HOME": str(fake), "LLM_ROUTER_HOME": str(state), "TZ": TZNAME, "NO_COLOR": "1",
@@ -250,7 +251,8 @@ def test_statusline_prints_the_upper_bound_and_the_floor_never_saved(tmp_path_fa
                        capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr
     line = ANSI.sub("", r.stdout)
-    assert "<= ~$41.53 local (upper bd) floor -<$0.01\u00b7today n=12 steps" in line, line
+    assert "up to $41.53 (upper bound)\u00b7today n=12 steps" in line, line
+    assert "floor" not in line and "-<$0.01" not in line, line
     assert "saved" not in line, line
 
 

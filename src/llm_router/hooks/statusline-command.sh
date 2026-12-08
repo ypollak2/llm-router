@@ -336,14 +336,14 @@ s_v="" s_written="" s_usage="" s_session_pct="" s_weekly_pct="" s_usage_stale=""
 s_ctx_human="" s_ctx_pct="" s_money="" s_mix_local="" s_mix_paid="" s_proxy_down=""
 s_mix_sub="" s_mix_unc="" s_mix_n="" s_mix_win="" s_money_n="" s_money_win="" s_helper_n="" s_money_unit=""
 s_mix_claude="" s_mix_other="" s_mix_cover=""
-s_money_m="" s_money_m_n="" s_snap="" s_snap_at="" s_route="" s_money_floor=""
+s_money_m="" s_money_m_n="" s_snap="" s_snap_at="" s_route=""
 s_health="" s_last="" s_last_stale="" s_last_tok=""
 _seg_load() {
     s_v="" s_written="" s_usage="" s_session_pct="" s_weekly_pct="" s_usage_stale="" s_reset=""
     s_ctx_human="" s_ctx_pct="" s_money="" s_mix_local="" s_mix_paid="" s_proxy_down=""
     s_mix_sub="" s_mix_unc="" s_mix_n="" s_mix_win="" s_money_n="" s_money_win="" s_helper_n="" s_money_unit=""
     s_mix_claude="" s_mix_other="" s_mix_cover=""
-    s_money_m="" s_money_m_n="" s_snap="" s_snap_at="" s_route="" s_money_floor=""
+    s_money_m="" s_money_m_n="" s_snap="" s_snap_at="" s_route=""
     s_health="" s_last="" s_last_stale="" s_last_tok=""
     [ -r "$_seg_file" ] || return 1
     local k v
@@ -365,7 +365,6 @@ _seg_load() {
             money_n) s_money_n="$v" ;;           money_win) s_money_win="$v" ;;
             helper_n) s_helper_n="$v" ;;         money_unit) s_money_unit="$v" ;;
             money_m) s_money_m="$v" ;;           money_m_n) s_money_m_n="$v" ;;
-            money_floor) s_money_floor="$v" ;;
             snap_line) s_snap="$v" ;;            snap_at) s_snap_at="$v" ;;
             route_line) s_route="$v" ;;
         esac
@@ -498,11 +497,9 @@ fi
 # W8 (D-364): n is CALLS, and says so ("n=36 calls"): a call the router recorded in several tables is
 # counted once (ledger_view.money_window), so the n is no longer rows summed over overlapping tables.
 if [ -n "$s_money" ] && [ -n "$s_money_n" ] && [ -n "$s_money_win" ]; then
-    # D-SV2-1: money_floor rides along only on the v2 upper-bound reading (a FAIL validation), printed
-    # beside the bound as the ledger floor. Empty on every other reading, so nothing is appended.
-    _floor=""
-    if [ -n "$s_money_floor" ]; then _floor=" floor ${s_money_floor}"; fi
-    parts+=("💰 ${_GREEN}${s_money}${_RESET}${_DIM}${_floor}·${s_money_win} n=${s_money_n} ${s_money_unit}${_RESET}")
+    # Owner decision 2026-12-08: the status line shows only the v2 upper bound (up to <amount> (upper
+    # bound)), never the ledger floor. An old refresher may still cache money_floor; it is not read here.
+    parts+=("💰 ${_GREEN}${s_money}${_RESET}${_DIM}·${s_money_win} n=${s_money_n} ${s_money_unit}${_RESET}")
 fi
 # Owner decision 2026-12-07: helper calls are a count, never money.
 if [ -n "$s_helper_n" ] && [ "$s_helper_n" -gt 0 ] && [ -n "$s_money_win" ]; then

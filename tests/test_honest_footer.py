@@ -94,45 +94,52 @@ def failed(monkeypatch):
     monkeypatch.setattr(savings_v2, "VALIDATION", "FAIL")
 
 
-def test_fail_shows_the_upper_bound_beside_the_ledger_floor(failed):
-    """D-SV2-1: a FAIL verdict is not "no figure". The v2 net is shown as an upper bound NEXT TO the
-    ledger floor; ``local_net_usd`` / ``local_money`` stay None so no surface can read the bound as a
-    validated local net, and the word "saved" is never a bare claim (the tier label "not savings" is)."""
+def test_fail_shows_only_the_upper_bound_not_the_ledger_floor(failed):
+    """D-SV2-1 + owner decision 2026-12-08: a FAIL verdict is not "no figure". The v2 net is shown as
+    ``up to $X (upper bound)`` and the ledger floor is NOT in the text (it stays in the dict as
+    ``ledger_floor_usd``); ``local_net_usd`` / ``local_money`` stay None so no surface can read the bound
+    as a validated local net, and the word "saved" is never a bare claim (the tier label "not savings" is)."""
     p = _parts(b_usd=1.09, c_usd=0.4, v2_usd=7.77)
     f = lv.honest_footer(p)
     assert f["local_upper_usd"] == 7.77
     assert f["local_money"] is False and f["local_net_usd"] is None and f["local_validated"] is False
     assert f["local_steps"] == 10 and f["local_runs"] == 5          # the counts stay
+    assert f["ledger_floor_usd"] == 1.09                            # the floor stays in the dict (JSON readers)
     t = lv.render_saved(_fig(p), p)
     assert "10 steps served, 5 runs priced" in t
-    assert "ledger floor ~$1.09" in t and "up to ~$7.77 (upper bound, v2)" in t   # the bound beside B
+    assert "up to $7.77 (upper bound)" in t and "floor" not in t and "1.09" not in t
     assert "saved" not in t.replace("not savings", "") and "net (est.)" not in t
-    assert lv.render_saved(_fig(p), p, short=True) == "<= ~$7.77 local (upper bd), floor ~$1.09 · today"
+    short = lv.render_saved(_fig(p), p, short=True)
+    assert short == "up to $7.77 (upper bound) · today" and "floor" not in short
 
 
-def test_fail_short_30d_slot_shows_the_ledger_floor_beside_the_bound(failed):
-    """The 30d short slot carries the floor too (owner decision D-SV2-1: bound "next to the ledger floor"),
-    keeping its sign; an unknown floor is n/a, never 0."""
-    for floor, want in ((636.0, "~$636.00"), (-0.3, "-$0.30"), (-0.004, "-<$0.01"), (0.0, "~$0.00")):
+def test_fail_short_30d_slot_shows_the_bound_whatever_the_floor(failed):
+    """The 30d short slot prints the bound alone: a positive, negative, sub-cent, zero or unknown ledger
+    floor changes nothing in the text (owner decision 2026-12-08) and the dict keeps the floor."""
+    for floor in (636.0, -0.3, -0.004, 0.0):
         p = _parts(b_usd=floor, v2_usd=636.23)
         p["window"] = "30d"
-        assert lv.render_saved(_fig(p), p, short=True) == f"<= ~$636.23 local (upper bd), floor {want} · 30d"
+        assert lv.render_saved(_fig(p), p, short=True) == "up to $636.23 (upper bound) · 30d"
+        assert lv.honest_footer(p)["ledger_floor_usd"] == floor
     p = _parts(b_usd=1.0, v2_usd=636.23)
     p["window"], p["B"]["usd"] = "30d", None
-    assert lv.render_honest(lv.honest_footer(p), short=True) == "<= ~$636.23 local (upper bd), floor n/a · 30d"
+    foot = lv.honest_footer(p)
+    assert lv.render_honest(foot, short=True) == "up to $636.23 (upper bound) · 30d"
+    assert foot["ledger_floor_usd"] is None
 
 
-def test_fail_with_a_positive_ledger_floor_shows_both_figures(failed):
+def test_fail_with_a_positive_ledger_floor_shows_only_the_bound(failed):
     p = _parts(b_usd=1.09, c_usd=0.0, v2_usd=7.77, v2_n=10)   # v2_n=None keeps the helper default (b_n)
     t = lv.render_saved(_fig(p), p)
-    assert "ledger floor ~$1.09" in t and "up to ~$7.77 (upper bound, v2)" in t
+    assert "up to $7.77 (upper bound)" in t and "floor" not in t and "~$1.09" not in t
     assert "saved" not in t.replace("not savings", "")
 
 
 def test_fail_with_a_negative_ledger_floor_still_shows_the_bound(failed):
     p = _parts(b_usd=-0.3, c_usd=0.4, v2_usd=7.77)
     t = lv.render_saved(_fig(p), p)
-    assert "up to ~$7.77 (upper bound, v2)" in t and "ledger floor" in t
+    assert "up to $7.77 (upper bound)" in t and "floor" not in t and "0.30" not in t
+    assert lv.honest_footer(p)["ledger_floor_usd"] == -0.3
     assert "saved" not in t.replace("not savings", "")
 
 
@@ -152,40 +159,43 @@ FOOTER_MAX_CHARS = 200
 
 
 def test_fail_footer_stays_within_the_status_surface_width(failed):
-    """The FAIL footer adds the floor and the bound to the counts. Worst case: the longest window label,
-    5-digit counts, a negative floor, a 5-figure bound, helper calls and a tier figure, all at once. Measured
-    190 characters at the time of writing; a label that grows past 200 fails here."""
+    """The FAIL footer adds the bound to the counts. Worst case: the longest window label, 5-digit counts,
+    a 5-figure bound, helper calls and a tier figure, all at once; a label that grows past 200 fails here."""
     p = _parts(a_usd=0.5, a_n=1234, b_usd=-0.3, b_n=98765, runs=4321, c_usd=0.4, v2_usd=12345.678)
     p["window"] = "lifetime"
     t = lv.render_saved(_fig(p), p)
-    want = ("Local lifetime: 98,765 steps served, 4,321 runs priced · ledger floor -$0.30 · "
-            "up to ~$12,345.68 (upper bound, v2) · helper calls 1,234 (not savings) · "
+    want = ("Local lifetime: 98,765 steps served, 4,321 runs priced · "
+            "up to $12,345.68 (upper bound) · helper calls 1,234 (not savings) · "
             "tier ~$0.40 est. (counterfactual, n=2)")
     assert t == want, t                            # something to check: every label is present
     assert len(t) <= FOOTER_MAX_CHARS, (len(t), t)
-    assert lv.render_saved(_fig(p), p, short=True) == "<= ~$12,345.68 local (upper bd), floor -$0.30 · lifetime"
+    assert lv.render_saved(_fig(p), p, short=True) == "up to $12,345.68 (upper bound) · lifetime"
 
 
-def test_status_line_bound_prints_like_the_footer_two_decimals_with_a_tilde(failed):
-    """Review: the status line printed ``<= $41.5`` style figures while the footer printed ``up to ~$41.53``."""
-    assert lv._upper_text(41.53) == "<= ~$41.53" and lv._upper_text(1234.5) == "<= ~$1,234.50"
+def test_status_line_bound_prints_like_the_footer_two_decimals(failed):
+    """Review: the status line and the footer must print one figure format: ``up to $41.53``."""
+    assert lv._upper_text(41.53) == "up to $41.53" and lv._upper_text(1234.5) == "up to $1,234.50"
     p = _parts(b_usd=1.09, v2_usd=41.53)
-    assert "up to ~$41.53" in lv.render_saved(_fig(p), p)
-    assert lv.render_saved(_fig(p), p, short=True) == "<= ~$41.53 local (upper bd), floor ~$1.09 · today"
-    huge = lv._upper_text(1e19)                       # past the budget: scientific, never cut digits
-    assert len(huge) <= lv.SHORT_UPPER_BUDGET and "e+19" in huge, huge
-    assert len(lv._upper_text(123_456_789_012.34)) <= lv.SHORT_UPPER_BUDGET
+    assert "up to $41.53 (upper bound)" in lv.render_saved(_fig(p), p)
+    assert lv.render_saved(_fig(p), p, short=True) == "up to $41.53 (upper bound) · today"
+    # a realistic 6-figure bound fits the budget as plain digits; past it: scientific, never cut digits
+    assert lv._upper_text(123_456.78) == "up to $123,456.78"
+    assert lv._upper_text(123_456_789_012.34) == "up to $123,456,789,012.34"
+    huge = lv._upper_text(1e19)
+    assert len(huge) <= lv.UPPER_BUDGET and "e+19" in huge, huge
+    assert len(lv._upper_text(1e15)) <= lv.UPPER_BUDGET
 
 
-def test_fail_floor_under_half_a_cent_keeps_its_sign(failed):
-    """A ledger loss of a fraction of a cent is not ``~$0.00`` (break-even): it prints ``-<$0.01``."""
-    for floor, want in ((-0.004, "-<$0.01"), (-0.002, "-<$0.01")):
+def test_fail_floor_of_any_size_is_absent_from_text_and_present_in_the_dict(failed):
+    """The text never prints the ledger floor, whatever its sign or size (owner decision 2026-12-08);
+    ``honest_footer`` keeps ``ledger_floor_usd`` for every JSON reader."""
+    for floor in (-0.004, -0.002, 0.0, 0.003, 12.5, -3.0):
         p = _parts(b_usd=floor, v2_usd=7.77)
-        t = lv.render_saved(_fig(p), p)
-        assert f"ledger floor {want}" in t and "~$0.00" not in t, (floor, t)
-    # the rounding rule's other sides are unchanged
-    p = _parts(b_usd=0.0, v2_usd=7.77)
-    assert "ledger floor ~$0.00" in lv.render_saved(_fig(p), p)
+        foot = lv.honest_footer(p)
+        assert foot["ledger_floor_usd"] == floor and "ledger_floor_usd" in foot
+        for t in (lv.render_saved(_fig(p), p), lv.render_saved(_fig(p), p, short=True)):
+            assert "up to $7.77 (upper bound)" in t and "floor" not in t, (floor, t)
+            assert "-<$0.01" not in t and "~$0.00" not in t, (floor, t)
 
 
 def test_unvalidated_shows_no_local_money_even_when_b_is_positive(monkeypatch):

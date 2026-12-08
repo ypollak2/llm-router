@@ -363,8 +363,9 @@ def money_segment(state: str, now: float | None = None) -> dict[str, str]:
     restores the old ``~$X est. saved``. Each is printed only above the spend floor with its own n;
     ``money_win`` is the window.
 
-    With the v2 validation at FAIL (D-SV2-1) ``money`` is the UPPER BOUND instead — ``<= $X local (upper bd)``
-    — carrying ``money_floor`` (the ledger-B net of the same window, ``n/a`` when nothing is priced). The
+    With the v2 validation at FAIL (D-SV2-1) ``money`` is the UPPER BOUND instead — ``up to $X.XX (upper
+    bound)``; the ledger floor is gone from the status line (owner decision 2026-12-08), it stays in the
+    JSON dict as ``money_floor`` only for JSON readers. The
     bound is not spend-verified, so it is printed whenever v2 priced a step, not only above ``SPEND_FLOOR_USD``."""
     now = time.time() if now is None else now
     if not os.path.isfile(os.path.join(state, "usage.db")):
@@ -392,13 +393,14 @@ def money_segment(state: str, now: float | None = None) -> dict[str, str]:
             # Owner decision 2026-12-07: money is the realized local net (B) only when > 0; helper calls
             # (A) are a count labelled not-savings; tier (C) is a counterfactual estimate, not printed here.
             # Owner decision D-SV2-1 (v2 validation FAIL): the v2 net is an UPPER BOUND, printed as
-            # ``<= $X local (upper bd)`` next to the ledger floor, never as a "saved" figure. Both come from
+            # ``up to $X.XX (upper bound)``, never as a "saved" figure; the ledger floor stays in the dict
+            # only, never in the rendered text (owner decision 2026-12-08). Both figures come from
             # the rollup's stored per-day v2_net / b_net (``foot`` reads ``combined_saved``'s parts), so this
             # path never re-reads proxy rows.
             # Old keys kept for one release: money / money_n / money_win keep their names, money_unit is new.
             ub = foot.get("local_upper_usd")
             if ub is not None and foot["local_steps"]:
-                out["money"] = f"{lv._upper_text(float(ub))} local (upper bd)"
+                out["money"] = f"{lv._upper_text(float(ub))} (upper bound)"
                 floor = foot.get("ledger_floor_usd")
                 out["money_floor"] = lv._money_text(float(floor)) if floor is not None else "n/a"
                 out["money_n"], out["money_unit"] = str(foot["local_steps"]), "steps"
