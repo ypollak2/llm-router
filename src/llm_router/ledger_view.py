@@ -958,6 +958,29 @@ def calendar_bounds(days: int, *, now=None) -> Bounds:
     return Bounds(f"{days}d", f"{days}d", start.timestamp(), until)
 
 
+def v2_bound_bounds(*, now=None) -> Bounds:
+    """The window the v2 upper bound (and the ledger floor printed beside it) covers: from local midnight of
+    ``savings_v2.V2_BOUND_SINCE`` to now, labelled ``since MM-DD``. The date lives in that one constant."""
+    from llm_router import savings_rollup
+    from llm_router.proxy import savings_v2
+
+    since = savings_v2.V2_BOUND_SINCE
+    until = _now_ts(now)
+    return Bounds("since_w1", f"since {since[5:]}", min(savings_rollup.day_start(since), until), until)
+
+
+def _bound_window_ok(bounds: Bounds) -> bool:
+    """False for a multi-day window that reaches back before ``savings_v2.V2_BOUND_SINCE`` (7d, lifetime on
+    the history): its v2 sum would include the unvalidated population, so no upper bound is printed for it.
+    A window of a day or less (today) and any window starting on or after the constant are unaffected."""
+    from llm_router import savings_rollup
+    from llm_router.proxy import savings_v2
+
+    if bounds.since_ts is not None and bounds.until_ts - bounds.since_ts <= 86400.0:
+        return True
+    return bounds.since_ts is not None and bounds.since_ts >= savings_rollup.day_start(savings_v2.V2_BOUND_SINCE)
+
+
 def combined_saved(bounds: Bounds, *, db_path=None, proxy_path=None, rollup_path=None,
                    timeout_s: float = 1.0) -> "tuple[Figure, dict]":
     """THE saving figure: ``usage.db`` money (A, :func:`money_window` ``unverified_usd``) plus the
@@ -999,7 +1022,8 @@ def combined_saved(bounds: Bounds, *, db_path=None, proxy_path=None, rollup_path
               "late_old_rows": pp.get("late_old_rows", 0),
               "since": pp["first_day"]},
         # savings v2 (per-step estimate) for the same window; printed ONLY while savings_v2.VALIDATION == "PASS"
-        "V2": {"usd": pp.get("v2_net"), "n": pp.get("v2_steps"), "excluded": pp.get("v2_unpriced")},
+        "V2": {"usd": pp.get("v2_net"), "n": pp.get("v2_steps"), "excluded": pp.get("v2_unpriced"),
+               "bound_ok": _bound_window_ok(bounds)},
         "C": {"usd": pp["c_usd"], "n": pp["c_rewritten"], "excluded": pp["c_unpriced"],
               "since": pp["first_day"]},
         "C_parts": c_parts,
@@ -1091,8 +1115,9 @@ def honest_footer(parts: dict) -> dict | None:
         if up and validated and isinstance(v2_n, int) and v2_n == 0 and int(b["n"]) > 0:
             bv = None       # steps served but none priced by v2: the net is unknown (n/a), not 0
         ub = None
-        if up and failed and isinstance(v2_n, int) and v2_n > 0 and isinstance(v2.get("usd"), (int, float)) \
-                and not isinstance(v2.get("usd"), bool) and v2["usd"] > 0:
+        in_window = v2.get("bound_ok", True)
+        if up and failed and in_window and isinstance(v2_n, int) and v2_n > 0 \
+                and isinstance(v2.get("usd"), (int, float)) and not isinstance(v2.get("usd"), bool) and v2["usd"] > 0:
             ub = float(v2["usd"])   # a bound only when v2 priced a step and its net is a real positive figure
         cv = c.get("usd") if up else None
         return {
@@ -1103,6 +1128,7 @@ def honest_footer(parts: dict) -> dict | None:
             "local_net_usd": float(bv) if isinstance(bv, (int, float)) else None,
             "local_money": isinstance(bv, (int, float)) and bv > 0,
             "local_upper_usd": ub,
+            "bound_predates_w1": bool(up and failed and not in_window),   # floor only, no "up to" bound
             "ledger_floor_usd": float(b["usd"]) if up and isinstance(b["usd"], (int, float)) else None,
             "helper_calls": int(a["n"]),
             "tier_est_usd": float(cv) if isinstance(cv, (int, float)) and cv > 0 else None,
@@ -1135,7 +1161,7 @@ def _money_text(v: float) -> str:
 
 def render_honest(foot: dict, *, short: bool = False) -> str:
     """Text of :func:`honest_footer`: ``Local today: 53 steps served, 38 runs priced · ~$1.09 net (est.) · helper
-    calls 4 (not savings)``; ``short`` is ``~$X net est. 30d`` (or ``30d net n/a``).
+    calls 4 (not savings)``; ``short`` is ``~$X net est. <window>`` (or ``<window> net n/a``).
 
     A FAIL verdict adds the ledger floor and the v2 upper bound (D-SV2-1) and never a validated figure:
     ``Local today: 12 steps served, 9 runs priced · ledger floor ~$0.00 · up to ~$7.77 (upper bound, v2)``;
@@ -1151,6 +1177,9 @@ def render_honest(foot: dict, *, short: bool = False) -> str:
             f_ = foot.get("ledger_floor_usd")
             floor = _money_text(float(f_)) if f_ is not None else "n/a"
             return f"{_upper_text(float(ub))} local (upper bd), floor {floor} · {w}"
+        if foot.get("bound_predates_w1"):
+            f_ = foot.get("ledger_floor_usd")
+            return f"floor {_money_text(float(f_)) if f_ is not None else 'n/a'}, bound n/a (predates W1) · {w}"
         if foot["local_money"]:
             return f"~${v:,.2f} net est. {w}" if v >= 0.005 else f"<$0.01 net est. {w}"
         return f"{w} net n/a" if foot["local_steps"] is not None else f"{w} n/a ({foot['na_reason']})"
@@ -1161,6 +1190,10 @@ def render_honest(foot: dict, *, short: bool = False) -> str:
             f_ = foot.get("ledger_floor_usd")
             floor = f"ledger floor {_money_text(float(f_))}" if f_ is not None else "ledger floor n/a"
             money = f"{floor} · up to ~${float(ub):,.2f} (upper bound, v2)"
+        elif foot.get("bound_predates_w1"):
+            f_ = foot.get("ledger_floor_usd")
+            floor = f"ledger floor {_money_text(float(f_))}" if f_ is not None else "ledger floor n/a"
+            money = f"{floor} · bound n/a (window predates W1)"
         else:
             money = (f"~${v:,.2f} net (est.)" if v >= 0.005 else "<$0.01 net (est.)") if foot["local_money"] else (
                 "net n/a" if foot.get("local_validated", True) else "net n/a (v2 unvalidated)")
@@ -1201,12 +1234,14 @@ def render_saved(fig: Figure, parts: dict, *, short: bool = False) -> str:
 
 
 def savings_line(*, now=None, db_path=None, proxy_path=None, rollup_path=None) -> dict:
-    """Today and the last 30 calendar days, each through :func:`combined_saved`, and the one text
+    """Today and the window since W1 (``v2_bound_bounds``; 30 calendar days under legacy), each through :func:`combined_saved`, and the one text
     both status-line surfaces print: ``<today> · <30d short>`` (D-614). JSON-ready."""
     now = _now_ts(now)
     kw = dict(db_path=db_path, proxy_path=proxy_path, rollup_path=rollup_path)
     today, tparts = combined_saved(resolve("today", now=now), **kw)
-    d30, dparts = combined_saved(calendar_bounds(30, now=now), **kw)
+    # the second slot: since W1 went live (the v2 bound's validated population), not 30 days; the legacy
+    # combined text keeps its 30d window (it prints no v2 bound)
+    d30, dparts = combined_saved(calendar_bounds(30, now=now) if footer_legacy() else v2_bound_bounds(now=now), **kw)
     return {"today": today.to_dict(), "today_parts": tparts, "d30": d30.to_dict(), "d30_parts": dparts,
             "text": render_saved(today, tparts) + " · " + render_saved(d30, dparts, short=True)}
 
