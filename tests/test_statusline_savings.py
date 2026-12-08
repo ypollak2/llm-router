@@ -287,12 +287,10 @@ def test_reads_v93_per_platform_tables(fake_home):
     out = _run_statusline(fake_home)
     # 0.50 + 0.15 + 0.05 = 0.70, all from tables with no "used" signal (see
     # docstring) — merged into the ONE estimate every surface shows.
-    assert "💰" in out, f"expected a money segment, got: {out!r}"
-    assert "~$0.70 est" in out, (
-        f"expected a labelled estimate, not a bare/missing one: {out!r}"
-    )
-    assert "$0.70 saved" not in out, (
-        f"unconfirmed platform-table money must never render as certain 'saved': {out!r}"
+    # 2026-12-07: platform-table (helper) calls are a count labelled not-savings, never money.
+    assert "helper calls 3 (not savings)" in out, f"expected the helper-call count: {out!r}"
+    assert "$0.70" not in out and "💰" not in out, (
+        f"helper calls must never render as money saved: {out!r}"
     )
     assert "verified" not in out.lower(), (
         f"'verified'/'unverified' must not reach the statusline: {out!r}"
@@ -524,12 +522,9 @@ def test_statusline_never_shows_verified_or_unverified_wording(fake_home):
         },
     )
     out = _run_statusline(fake_home)
-    assert "💰" in out, f"expected a money segment: {out!r}"
-    # Scoped to the money segment itself (between 💰 and the next separator),
-    # not the whole line — "suggest" (the enforce-mode segment) also contains
-    # the substring "est" and would make a whole-line check pass vacuously.
-    money_segment = out.split("💰", 1)[1].split("·", 1)[0]
-    assert "est" in money_segment, f"expected a labelled estimate: {money_segment!r}"
+    # 2026-12-07: helper-call data prints a count labelled not-savings, never a money segment.
+    assert "helper calls 1 (not savings)" in out, f"expected the helper-call count: {out!r}"
+    assert "💰" not in out and "$0.70" not in out, f"helper calls must not be money: {out!r}"
     assert "verified" not in out.lower(), (
         f"'verified'/'unverified' must not reach the statusline: {out!r}"
     )

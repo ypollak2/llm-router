@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -121,8 +122,10 @@ def test_flag_default_off(monkeypatch):
 
 def test_flag_off_means_not_imported_anywhere():
     src = Path(hm.__file__).resolve().parents[1]
+    # An IMPORT of the module, not any mention: savings_v2 reads the ledger row key "history_mask" (data, no import).
+    imp = re.compile(r"^\s*(from\s+\S*history_mask\s+import|import\s+\S*history_mask|from\s+\S+\s+import\s+[^\n]*\bhistory_mask\b)", re.M)
     hits = [str(p.relative_to(src)) for p in src.rglob("*.py")
-            if p.name not in ("history_mask.py", "env_registry.py") and "history_mask" in p.read_text(encoding="utf-8")]
+            if p.name not in ("history_mask.py", "env_registry.py") and imp.search(p.read_text(encoding="utf-8"))]
     assert hits == ["proxy/server.py"]  # P5: the one lazy import, behind LLM_ROUTER_PROXY_MASK (see mask_local_body)
     code = "import sys, llm_router.proxy.translate, llm_router.proxy.local_mode; print('llm_router.proxy.history_mask' in sys.modules)"
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)

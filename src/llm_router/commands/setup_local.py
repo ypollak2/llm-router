@@ -32,6 +32,7 @@ Usage:
   llm-router setup-local          Ask, then install (a terminal is required to be asked)
   llm-router setup-local --yes    Consent to the download and the background service
   llm-router setup-local --preload  Reload the model after a reboot (run by the login job; exits non-zero on failure)
+  llm-router setup-local --ensure   Load the model if it is not resident (idempotent; never restarts the proxy)
   llm-router setup-local --help   Show this help (no changes made)
 
 Installs a supervised Ollama on 127.0.0.1:{lo.PORT} with the model that fits this machine (Apple silicon: 75% of
@@ -302,6 +303,85 @@ def run_preload(*, system: str, home: Path, probe_fn, fetch, post, runner, sleep
     return done(0, msg)
 
 
+def _default_fits(model: str, window: int) -> str | None:
+    """None when the memory guard lets ``model`` load on :11435 at ``window``, else why not."""
+    from llm_router.toolkit.adapters import ollama as oa
+
+    # --ensure must never unload anything: force the guard's refuse mode for this call (the default is evict
+    # when LLM_ROUTER_LOCAL_MODEL is set), then restore the caller's value.
+    key = "LLM_ROUTER_MEM_ON_PRESSURE"
+    prev = os.environ.get(key)
+    os.environ[key] = "refuse"
+    try:
+        oa.ensure_fits(model, lo.URL, "setup-local --ensure", num_ctx=window)
+    except Exception as exc:  # noqa: BLE001 - LocalModelConflict, MemoryBudgetExceeded, CloudOnly: all mean "do not load"
+        return f"{type(exc).__name__}: {exc}"[:200]
+    finally:
+        if prev is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = prev
+    return None
+
+
+def run_ensure(*, fetch, post, peer_urls: list[str], total_gb: float | None = None, kill_path: Path | None = None,
+               fits=_default_fits) -> int:
+    """``setup-local --ensure``: load the configured single model when it is not resident on :11435.
+
+    Idempotent and conservative: it never restarts the proxy, never kills a process and never loads any model but
+    ``lo.active_model()``. It loads only when (a) the kill-switch file is absent (an operator stop is respected),
+    (b) every peer server (:11434 ...) answers ``/api/ps`` (an unreadable one fails closed), none holds this model,
+    the 75%-of-RAM peer rule of ``--preload`` passes, and :11435 holds no other model, and (c) the memory guard,
+    run in refuse mode (nothing is ever unloaded), says it fits. Prints one status line (``already_resident`` | ``loaded`` | ``skipped_<reason>``);
+    exit 0 for all of those, 1 for a load that did not take or an unexpected error. ``already_resident`` is not logged.
+    """
+    def done(rc: int, status: str) -> int:
+        if status != "already_resident":
+            _log_preload(f"ensure rc={rc} {status}")
+        print(status.split(" ", 1)[0] if rc == 0 else f"llm-router setup-local --ensure: {status}",
+              file=sys.stdout if rc == 0 else sys.stderr)
+        return rc
+
+    try:
+        if lo.read_sentinel() is None:
+            return done(0, "skipped_not_set_up")
+        model, window = lo.active_model(), lo.active_window()
+        if not model or not window:
+            return done(0, "skipped_cloud_only")
+        if not lo.is_ready(fetch):
+            return done(0, "skipped_server_down")
+        ps = fetch(f"{lo.URL}/api/ps") or {}
+        held = [m.get("model") or m.get("name") for m in ps.get("models", []) or []]
+        if model in held:
+            return done(0, "already_resident")
+        if kill_path is None:
+            from llm_router.proxy import local_mode
+
+            kill_path = local_mode.kill_switch_path()
+        if kill_path.exists():
+            return done(0, "skipped_kill_switch")
+        if held:
+            return done(0, "skipped_other_model_resident")
+        peers = [u for u in peer_urls if u.rstrip("/") != lo.URL]
+        for url in peers:
+            pps = fetch(f"{url.rstrip('/')}/api/ps")
+            if pps is None:  # timeout / error: we cannot prove the other server is empty, so fail closed
+                return done(0, "skipped_peer_unreadable")
+            if pps.get("models"):
+                return done(0, "skipped_peer_resident")  # one model on the machine, ever: any resident peer model
+        conflict = lo.peer_conflict(peers, fetch, total_gb, model=model)  # same 75%-of-RAM rule as --preload
+        if conflict:
+            return done(0, f"skipped_peer_conflict ({conflict[:160]})")
+        why = fits(model, window)
+        if why:
+            return done(0, f"skipped_memory ({why})")
+        if not lo.preload(post, model=model, window=window) or not lo.is_resident(fetch, model=model):
+            return done(1, f"{model} did not load at window {window}")
+        return done(0, "loaded")
+    except Exception as exc:  # noqa: BLE001 - fail open: change nothing, say so
+        return done(1, f"error {type(exc).__name__}: {exc}")
+
+
 def _real_fetch(url: str) -> dict | None:
     import json
     import urllib.request
@@ -337,7 +417,7 @@ def cmd_setup_local(args: list[str]) -> int:
     if any(a in ("--help", "-h", "help") for a in args):
         print(_HELP)
         return 0
-    unknown = [a for a in args if a not in ("--yes", "--preload")]
+    unknown = [a for a in args if a not in ("--yes", "--preload", "--ensure")]
     if unknown:
         print(f"llm-router setup-local: unknown argument {unknown[0]!r}; see `llm-router setup-local --help`",
               file=sys.stderr)
@@ -347,6 +427,10 @@ def cmd_setup_local(args: list[str]) -> int:
     import time
 
     from llm_router import hardware, model_pull
+
+    if "--ensure" in args:
+        return run_ensure(fetch=_real_fetch, post=_real_post, peer_urls=lo.peer_urls(),
+                          total_gb=(hardware.probe() or {}).get("total_gb"))
 
     if "--preload" in args:
         return run_preload(system=platform.system(), home=Path.home(), probe_fn=hardware.probe,

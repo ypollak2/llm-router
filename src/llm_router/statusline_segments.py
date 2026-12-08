@@ -25,8 +25,10 @@ values stripped of control characters (a value is data to print, never to run)::
     v=1  written=<epoch s>
     usage=none|fallback|ok  session_pct  weekly_pct  usage_stale=0|1  reset
     ctx_human  ctx_pct
-    money  money_n  money_win              (today's ESTIMATED saving "~$X est", its n and window; n is CALLS,
-                                           a call recorded in several tables counted once, W8)
+    money  money_n  money_win              (today's realized local net "~$X local net est." (proxy local work net of
+                                           the re-cache toll), only when > 0; n is local STEPS, ``money_unit=steps``.
+                                           With LLM_ROUTER_FOOTER_LEGACY=1: the old summed "~$X est. saved", n is CALLS)
+    helper_n                               (today's helper/MCP call count, printed "not counted as savings")
     money_m  money_m_n                     (today's VERIFIED saving "$X verified saved" and its n; never summed
                                            with the estimate, P35-2)
     snap_line  snap_at                     (the five-field snapshot line and its data time; the script
@@ -355,10 +357,15 @@ def _ledger(state: str, scope: str, now: float, session: str = ""):
 
 
 def money_segment(state: str, now: float | None = None) -> dict[str, str]:
-    """Today's saving as TWO segments, never one sum (P35-2, D-220): the estimate (``money`` =
-    ``~$X est. saved``, ``money_n``) and the verified part (``money_m`` = ``$X verified saved``,
-    ``money_m_n``),
-    each printed only above the spend floor and each with its own n; ``money_win`` is the window."""
+    """Today's money segments (P35-2, D-220), never one sum. Default (honest): ``money`` = ``~$X local net
+    est.`` (realized local net B only, ``money_n`` steps, ``money_unit``) and ``helper_n`` (helper-call count);
+    ``money_m`` (``$X verified saved``) is printed only with ``LLM_ROUTER_FOOTER_LEGACY=1``, which also
+    restores the old ``~$X est. saved``. Each is printed only above the spend floor with its own n;
+    ``money_win`` is the window.
+
+    With the v2 validation at FAIL (D-SV2-1) ``money`` is the UPPER BOUND instead — ``<= $X local (upper bd)``
+    — carrying ``money_floor`` (the ledger-B net of the same window, ``n/a`` when nothing is priced). The
+    bound is not spend-verified, so it is printed whenever v2 priced a step, not only above ``SPEND_FLOOR_USD``."""
     now = time.time() if now is None else now
     if not os.path.isfile(os.path.join(state, "usage.db")):
         return {}
@@ -373,19 +380,42 @@ def money_segment(state: str, now: float | None = None) -> dict[str, str]:
             return {}
         figs = lw.figures()
         out: dict[str, str] = {}
-        # D-611: the estimate is the COMBINED figure (usage.db + proxy local net + proxy tier), the
-        # same one the router line prints (ledger_view.savings_line); only a positive total is a
-        # "saved" figure here, a net <= 0 is printed once, as n/a, on the router line.
+        # Legacy (LLM_ROUTER_FOOTER_LEGACY=1, D-611): the estimate is the COMBINED figure (usage.db + proxy
+        # local net + proxy tier), the same one the router line prints (ledger_view.savings_line); only a
+        # positive total is a "saved" figure, a net <= 0 is printed once, as n/a, on the router line.
         root = pathlib.Path(state)
         sv = lv.savings_line(now=now, db_path=root / "usage.db", proxy_path=root / "proxy_calls.jsonl",
                              rollup_path=root / "savings_rollup.json")
         est = lv.Figure.from_dict(sv["today"])
-        if est.value is not None and est.value >= SPEND_FLOOR_USD and est.n:
+        foot = None if lv.footer_legacy() else lv.honest_footer(sv["today_parts"])
+        if foot is not None:
+            # Owner decision 2026-12-07: money is the realized local net (B) only when > 0; helper calls
+            # (A) are a count labelled not-savings; tier (C) is a counterfactual estimate, not printed here.
+            # Owner decision D-SV2-1 (v2 validation FAIL): the v2 net is an UPPER BOUND, printed as
+            # ``<= $X local (upper bd)`` next to the ledger floor, never as a "saved" figure. Both come from
+            # the rollup's stored per-day v2_net / b_net (``foot`` reads ``combined_saved``'s parts), so this
+            # path never re-reads proxy rows.
+            # Old keys kept for one release: money / money_n / money_win keep their names, money_unit is new.
+            ub = foot.get("local_upper_usd")
+            if ub is not None and foot["local_steps"]:
+                out["money"] = f"{lv._upper_text(float(ub))} local (upper bd)"
+                floor = foot.get("ledger_floor_usd")
+                out["money_floor"] = lv._money_text(float(floor)) if floor is not None else "n/a"
+                out["money_n"], out["money_unit"] = str(foot["local_steps"]), "steps"
+            elif foot["local_money"] and foot["local_net_usd"] >= SPEND_FLOOR_USD and foot["local_steps"]:
+                out["money"] = f"~${foot['local_net_usd']:,.2f} local net est."
+                out["money_n"], out["money_unit"] = str(foot["local_steps"]), "steps"
+            if foot["helper_calls"]:
+                out["helper_n"] = str(foot["helper_calls"])
+            if out:
+                out["money_win"] = foot["window"]
+        elif est.value is not None and est.value >= SPEND_FLOOR_USD and est.n:
             out["money"], out["money_n"] = lv.show(est, unit="estimate", quantity="usd") + " est. saved", str(est.n)
             out["money_win"] = est.window
         fig = figs["saved_measured"]
         text = lv.show(fig, unit="api", quantity="usd")
-        if text is not None and fig.value >= SPEND_FLOOR_USD:
+        # verified_usd is the measured part of helper-call figure A, which is not a saving: legacy only
+        if lv.footer_legacy() and text is not None and fig.value >= SPEND_FLOOR_USD:
             out["money_m"], out["money_m_n"] = text + " verified saved", str(fig.n)
             out["money_win"] = fig.window
         return out

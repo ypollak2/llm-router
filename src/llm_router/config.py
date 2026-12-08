@@ -882,6 +882,16 @@ class RouterConfig(BaseSettings):
         """
         import os
 
+        # Single-model rule (mirrors model_discovery.available_ollama_models): when one local model is
+        # configured, nothing else is a candidate -- not the discovery cache, not the budget list.
+        from llm_router import local_profile
+
+        if local_profile.effective() is local_profile.CLOUD_ONLY:
+            return []  # authoritative: no local model, no discovery cache or env fallback
+        one = local_profile.local_model_name()
+        if one:
+            return [f"ollama/{one}"]
+
         # Resolve the effective base URL: explicit config > env var > localhost default.
         effective_url = self.effective_ollama_base_url
 

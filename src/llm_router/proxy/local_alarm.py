@@ -10,6 +10,10 @@ Alarm codes:
 ``backend_breaker`` the backend health breaker has been open for more than ``BACKEND_AFTER_S``
                     (measured from when the breaker opened, ``BackendHealth.open_for``)
 ``quality_breaker`` the quality breaker is open
+``model_down``      local serving was refused as disabled (``LocalModeState.disabled``: the model was not resident
+                    at start or at a recovery check) at every step for at least ``DOWN_AFTER_S``, kill switch absent.
+                    A model lost mid-run is not seen here (residency is checked at start only). Needed
+                    because ``preflight_refused`` is not a ``no_local`` candidate. Inert with the flag off.
 ``no_local``        in the last ``WINDOW_S`` there were >= ``NO_LOCAL_MIN`` eligible candidate steps and none was
                     served local (structural refusals such as media or an over-cap prompt are not candidates)
 
@@ -40,10 +44,12 @@ KILL_SWITCH = "kill_switch"
 BACKEND_BREAKER = "backend_breaker"
 QUALITY_BREAKER = "quality_breaker"
 NO_LOCAL = "no_local"
+MODEL_DOWN = "model_down"
 
 EVAL_EVERY_S = 300.0
 KILL_AFTER_S = 30 * 60.0
 BACKEND_AFTER_S = 15 * 60.0
+DOWN_AFTER_S = 300.0
 WINDOW_S = 60 * 60.0
 NO_LOCAL_MIN = 20
 _MAX_STEPS = 20000  # memory bound on the step window
@@ -85,6 +91,7 @@ class LocalAlarm:
         self.steps: deque[tuple[float, bool]] = deque()  # (ts, served) of eligible candidate steps
         self.since: dict[str, float] = {}  # active code -> when it started
         self._next_eval = 0.0
+        self._down_since: float | None = None  # first step seen with local serving disabled, until one is not
         self.errors = 0
 
     def _dir(self) -> Path:
@@ -97,6 +104,14 @@ class LocalAlarm:
         self.steps.append((self.clock(), bool(served)))
         while len(self.steps) > _MAX_STEPS:
             self.steps.popleft()
+
+    def note_local_state(self, disabled: bool) -> None:
+        """Every step that reaches the local decision: is local serving disabled (model not resident)? Starts or
+        resets the ``model_down`` timer; the alarm itself is raised by :meth:`evaluate`."""
+        if not disabled:
+            self._down_since = None
+        elif self._down_since is None:
+            self._down_since = self.clock()
 
     def _conditions(self, now: float, kill_path: Path | None, backend_open_s: float | None,
                     quality_open: bool) -> dict[str, float]:
@@ -113,6 +128,10 @@ class LocalAlarm:
             active[BACKEND_BREAKER] = self.since.get(BACKEND_BREAKER, now - backend_open_s)
         if quality_open:
             active[QUALITY_BREAKER] = self.since.get(QUALITY_BREAKER, now)
+        # The kill-switch file means "leave it down on purpose": the kill_switch alarm owns that case.
+        killed = kill_path is not None and kill_path.exists()
+        if self._down_since is not None and not killed and now - self._down_since >= DOWN_AFTER_S:
+            active[MODEL_DOWN] = self._down_since
         while self.steps and now - self.steps[0][0] > WINDOW_S:
             self.steps.popleft()
         if len(self.steps) >= NO_LOCAL_MIN and not any(s for _, s in self.steps):

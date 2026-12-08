@@ -181,3 +181,120 @@ def test_model_info_is_fetched_once_per_model(monkeypatch):
         oa._kv_terms(SMALL, QWEN, 32768, 20 * GB)
         oa._trained_ctx(SMALL, QWEN)
     assert sum(c.endswith("/api/show") for c in fake.calls) == 1
+
+
+# -- qwen4: measured resident size replaces disk size (2026-12-05, num_ctx 131072: ps 22.9-24.8 GiB, then peak 32.62) --
+QWEN4 = "qwen4"
+QWEN4_DIGEST = "8669a5d169d3bcf633bb3b7fa6e2cfde3ec41d81468e213e4a1738958d256d91"
+QWEN4_DISK = 35891786705                 # /api/tags size of the measured model
+
+
+def _qwen4_row(digest=QWEN4_DIGEST):
+    """/api/tags row in the shape Ollama returns (name, model, modified_at, size, digest, details)."""
+    row = {"name": "qwen4:latest", "model": "qwen4:latest", "modified_at": "2026-12-04T20:11:09.5+02:00",
+           "size": QWEN4_DISK, "digest": digest,
+           "details": {"parent_model": "", "format": "safetensors", "family": "qwen4_moe", "families": ["qwen4_moe"],
+                       "parameter_size": "56.8B", "quantization_level": "nvfp4"}}
+    if digest is None:
+        del row["digest"]
+    return row
+
+
+# /api/show of qwen4_moe: block_count only, so the GGUF derivation returns None (assumed shape, not read live).
+QWEN4_INFO = {"model_info": {"general.architecture": "qwen4_moe", "qwen4_moe.block_count": 40,
+                             "qwen4_moe.context_length": 1048576}}
+
+
+def _qwen4_env(monkeypatch, ctx, digest=QWEN4_DIGEST, ps=None):
+    from llm_router.toolkit.adapters import ollama as oa
+    monkeypatch.setattr("llm_router.local_models.num_ctx", lambda m=None: ctx)
+    monkeypatch.setattr(oa, "_metal_cap_gib", lambda total: 38.4)
+    monkeypatch.setenv("LLM_ROUTER_MEM_HEADROOM", "1.25")        # the production default, not the test's 1.0
+    oa._TAG_DIGEST.clear()
+    return oa, Fake(monkeypatch, {"11434": ps or []}, {QWEN4: _qwen4_row(digest)}, {QWEN4: QWEN4_INFO})
+
+
+QWEN4_PEAK_GIB = 35027442170 / GIB      # run 2 (rep3.log): `ollama ps` size after 33 brutal-task runs, 32.62 GiB
+
+
+def test_qwen4_is_admitted_at_131072_on_48gib(monkeypatch):
+    oa, _ = _qwen4_env(monkeypatch, 131072)
+    oa.ensure_fits(QWEN4, SMALL, "t")
+    need = oa._RESERVED[(QWEN4, SMALL)][1] / GIB
+    assert need == pytest.approx(28.6 * 1.25)          # headroom floor; the KV formula alone is 33.6
+    assert QWEN4_PEAK_GIB <= need < 38.4               # not below the observed peak, under the Metal limit
+
+
+def test_qwen4_formula_alone_is_above_the_observed_peak(monkeypatch):
+    monkeypatch.setenv("LLM_ROUTER_MEM_HEADROOM", "1.0")
+    oa, _ = _qwen4_env(monkeypatch, 131072)
+    monkeypatch.setenv("LLM_ROUTER_MEM_HEADROOM", "1.0")
+    oa.ensure_fits(QWEN4, SMALL, "t")
+    need = oa._RESERVED[(QWEN4, SMALL)][1] / GIB
+    assert QWEN4_PEAK_GIB <= need < 38.4
+    assert need == pytest.approx(28.6 + 32 * 131.072 * 1.1 / 1024 + 0.5, abs=0.01)
+
+
+def test_qwen4_override_is_what_made_it_fit(monkeypatch):
+    """Premise: with the registry empty the same fakes are refused (the bug)."""
+    for ctx in (32768, 131072):
+        oa, _ = _qwen4_env(monkeypatch, ctx)
+        monkeypatch.setattr(oa, "_MEASURED_RESIDENT", {})
+        oa._PS_CACHE.clear()
+        with pytest.raises(oa.MemoryBudgetExceeded) as exc:
+            oa.ensure_fits(QWEN4, SMALL, "t")
+        assert exc.value.need_gb > 38.4
+
+
+@pytest.mark.parametrize("digest", ["f" * 64, None])         # other build of the same name / row without a digest
+def test_qwen4_without_the_measured_digest_gets_the_old_estimate(monkeypatch, digest):
+    oa, _ = _qwen4_env(monkeypatch, 131072, digest=digest)
+    with pytest.raises(oa.MemoryBudgetExceeded) as exc:
+        oa.ensure_fits(QWEN4, SMALL, "t")
+    assert exc.value.need_gb > 38.4
+    assert (QWEN4, SMALL) not in oa._RESERVED
+
+
+def test_qwen4_digest_with_sha256_prefix_is_accepted(monkeypatch):
+    oa, _ = _qwen4_env(monkeypatch, 131072, digest="sha256:" + QWEN4_DIGEST)
+    oa.ensure_fits(QWEN4, SMALL, "t")
+    assert (QWEN4, SMALL) in oa._RESERVED
+
+
+@pytest.mark.parametrize("ctx,admitted", [(131072, True), (131073, False), (262144, False)])
+def test_qwen4_override_stops_at_the_measured_window(monkeypatch, ctx, admitted):
+    oa, _ = _qwen4_env(monkeypatch, ctx)
+    if admitted:
+        oa.ensure_fits(QWEN4, SMALL, "t")
+        return
+    with pytest.raises(oa.MemoryBudgetExceeded) as exc:           # existing estimate: disk size + default KV
+        oa.ensure_fits(QWEN4, SMALL, "t")
+    assert exc.value.need_gb > 38.4
+
+
+def test_qwen4_digest_comes_from_the_one_tags_request(monkeypatch):
+    oa, fake = _qwen4_env(monkeypatch, 131072)
+    oa.ensure_fits(QWEN4, SMALL, "t")
+    assert sum(c.endswith("/api/tags") for c in fake.calls) == 1
+
+
+def test_qwen4_refused_when_another_large_model_is_resident(monkeypatch):
+    oa, fake = _qwen4_env(monkeypatch, 131072, ps=[row(QWEN, 25)])
+    with pytest.raises(oa.MemoryBudgetExceeded) as exc:           # 23.3 resident + 35.75 > 38.4; default = refuse
+        oa.ensure_fits(QWEN4, SMALL, "t")
+    assert exc.value.rule == "sum" and QWEN in str(exc.value)
+    assert fake.unloaded == []
+
+
+def test_override_matches_only_its_own_model(monkeypatch):
+    from llm_router.toolkit.adapters import ollama as oa
+    oa._TAG_DIGEST.clear()
+    oa._TAG_DIGEST[(SMALL, "qwen4")] = QWEN4_DIGEST
+    assert oa._measured(SMALL, "qwen4", 131072) is not None
+    oa._TAG_DIGEST[(SMALL, "qwen4:7b")] = QWEN4_DIGEST         # even a matching digest does not make another tag qwen4
+    assert oa._measured(SMALL, "qwen4:7b", 131072) is None
+    assert oa._measured(SMALL, QWEN, 131072) is None
+    Fake(monkeypatch, {"11434": []}, {QWEN: 20 * GB}, {QWEN: QWEN_INFO})
+    assert oa._kv_terms(SMALL, QWEN, 131072, 20 * GB)[1] == "gguf"      # qwen3.6 path untouched
+    k, src = _terms(monkeypatch, {}, "mystery:70b", 32768)
+    assert src == "default"                                              # unknown model path untouched

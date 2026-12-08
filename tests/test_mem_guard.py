@@ -41,7 +41,8 @@ class Fake:
                 raise OSError("connection refused")
             return _R({"models": self.ps[port]})
         if url.endswith("/api/tags"):
-            return _R({"models": [{"name": n, "size": s} for n, s in self.tags.items()]})
+            # a value that is a dict is a full /api/tags row (name, model, digest, size, details...); an int is a size
+            return _R({"models": [s if isinstance(s, dict) else {"name": n, "size": s} for n, s in self.tags.items()]})
         if url.endswith("/api/show"):
             name = json.loads(req.data)["model"]
             if name not in self.show:

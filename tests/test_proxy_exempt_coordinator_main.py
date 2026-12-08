@@ -68,10 +68,14 @@ def test_main_call_of_a_coordinator_session_is_exempt_with_the_new_reason(monkey
 def test_sub_agent_call_of_a_coordinator_session_is_not_exempt(monkeypatch, overrides):
     _coord(monkeypatch)
     assert local_mode.exempt_reason(_body("subagent"), SID) == (None, None)
+
+
+def test_a_call_with_no_launcher_and_no_marker_is_main_not_a_sub_agent(monkeypatch, overrides):
+    # MAINLABEL-1: only steps.is_subagent_request marks a sub-agent; everything else is main and exempt.
+    _coord(monkeypatch)
     body = _body("organic")
-    body["tools"] = [t for t in body["tools"] if t.get("name") != "Agent"]   # no launcher: not the main thread
-    assert steps.is_main_thread(body) is False
-    assert local_mode.exempt_reason(body, SID) == (None, None)
+    body["tools"] = [t for t in body["tools"] if t.get("name") != "Agent"]
+    assert local_mode.exempt_reason(body, SID) == (local_mode.EXEMPT_COORDINATOR_MAIN, None)
 
 
 def test_with_subagent_the_coordinators_sub_agent_call_takes_the_subagent_reason(monkeypatch, overrides):

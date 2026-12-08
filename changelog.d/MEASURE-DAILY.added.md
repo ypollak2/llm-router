@@ -1,0 +1,1 @@
+Added `llm-router measure --daily [YYYY-MM-DD] [--append] [--exclude-sessions FILE] [--json]`: one UTC day's organic local-offload line from the proxy ledger (local share, Claude cost, ledger net saving and toll), with `--append` recording each full day once.

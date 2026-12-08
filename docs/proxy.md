@@ -333,6 +333,8 @@ switch, so every call of an exempt conversation says `exempt_session`. If the ov
 
 **Exemption switch (D-455).** `LLM_ROUTER_LOCAL_EXEMPT`, read on every request, picks which exempt classes above refuse local serving: `coordinator,subagent` (the default, also used when unset, empty or invalid), `coordinator`, `coordinator_main`, `main`, `subagent` or `none` (case-insensitive, whitespace ignored). A class not listed is served locally like an organic main thread. The overrides file is read, and the fail-closed rule applies, only while coordinators are exempt; with `subagent` or `none` an unreadable file refuses nothing. Every combined-mode row records `local_mode.exempt_policy` (the effective value; an invalid value adds `local_mode.exempt_policy_invalid`), and the start-up banner prints it. The switch changes serving only: coordinator sessions stay non-organic in every KPI read (`session_kind_overrides.json` is unchanged for that). `coordinator_main` (PR-D, alone or with `subagent`, never with `coordinator`) exempts only the main thread of a coordinator session (reason detail `exempt_coordinator_main`; an unknown thread counts as main); a coordinator's sub-agent calls are then served locally unless `subagent` is also listed. The new value is recorded as the DETAIL: `local_mode.detail == "exempt_coordinator_main"` while `local_mode.reason` stays `exempt_session`; the name deliberately breaks the `coordinator_session` pattern so the two stay distinct. Known leak (accepted, fails open toward local): a coordinator main thread whose tools have no Agent/Task launcher, or whose system prompt contains a sub-agent marker, reads as `is_main_thread` False (`steps.py`), so with `coordinator_main` it is NOT exempt and can be served locally; a guard in the measurement prereg catches it. `main` (D-649, alone or with `subagent`/`coordinator`; with `coordinator_main` it wins) refuses local serving for EVERY session's main thread (detail `exempt_main_thread`, same thread evidence, unknown thread counts as main, no overrides file read); sub-agent calls are served locally unless `subagent` is listed, and the pin is per thread so a main-thread refusal does not pin a sub-agent's conversation. Order is unchanged: kill switch, exempt, pin.
 
+**Offload experiment switch.** For a pre-registered measurement of what sub-agent offload saves, `<state dir>/offload_experiment.json` (`LLM_ROUTER_HOME` honoured) assigns each TASK (`session_id`, ledger `task_id`) to an arm, read on every request through an mtime+size cache (no restart): `{"id": "...", "seed": "...", "off_permille": 300, "start_ts": <epoch>, "end_ts": <epoch>}`. `bucket = int(sha256(f"{seed}|{session_id}|{task_id}")[:8], 16) % 10000`; the arm is `off` iff `bucket < off_permille * 10`, else `on`. Only sessions whose row `session_kind` is `organic` AND that are not listed in `session_kind_overrides.json` under any kind are assigned, and only while `start_ts <= now < end_ts` and the row has a `task_id`. A sub-agent conversation keeps the arm of its first request (in-process map; after a restart it is hashed again from its current task and `exp_arm_src` is `rehash`). An `off` sub-agent request is forwarded to Claude with reason `exp_off`, through the veto path: the conversation is marked seen and NO pin is written. `on` takes the shipped flow unchanged; the main thread is routed as before in both arms. Placement in `decide_local`: after the kill switch, the Claude marker and the exempt check, before pins, media, caps, classifier and health. Every row of an assigned session (main and sub) carries `exp_id`, `exp_arm`, `exp_bucket`, `exp_sha` (first 12 hex of the file's sha256) and `exp_arm_src` (`first` or `rehash`); other rows carry none of them. FAIL-OPEN (unlike the overrides file): a missing, unreadable or invalid file, `off_permille` outside 0..600, a window longer than 60 days, or a clock outside the window means no experiment and the production path. Not for ordinary use: it exists so one owner-run measurement has a randomised control arm.
+
 **Claude marker (`LLM_ROUTER_CLAUDE_MARKER`, default off).** When on, a conversation whose first user message carries `[[llm-router:claude-only]]` on the first non-blank line of its string content or of one of its text blocks (anywhere on that line; leading `<system-reminder>` sections are skipped) is refused local serving with reason `claude_marker` (ledger `local_mode.reason`). Checked on every request: if a client compaction drops the marked message, the conversation key changes and the marker is lost (known leak, no pin can cover it).
 
 **Pin per turn (`LLM_ROUTER_PIN_SCOPE=turn`, default off).** When on, the pin set after a failed local step lasts the rest of the current human turn (`cls_decide.turn_idx`, ledger `cls_turn_idx`; reason `pinned_turn`) and is lifted when a strictly later human turn arrives. Within its turn `pinned_turn` is hard against `LLM_ROUTER_CLASSIFIER_AUTHORITY=positive` (no waiver, no second verdict), matching its failed-turn mark. A `pinned_turn` pin whose bookkeeping was evicted degrades to the plain `pinned_claude` pin. The fallback count is cumulative per conversation and never reset (a good local step does not clear it, so failures spread over a long healthy conversation still add up). After `LLM_ROUTER_PIN_TURN_MAX_FALLBACKS` (default 3) fallbacks in one conversation it becomes sticky as before, reason `pinned_sticky` (never overridden by the classifier authority). Other pins are unchanged. Ledger `local_mode` gains `pin_scope`, `pin_fallbacks`, `pin_cleared` only while the flag is on.
@@ -1312,3 +1314,60 @@ serving and logs `llm-router proxy: local-agent ENABLED after N s (preflight pas
 fast path. One
 line per run goes to `~/.llm-router/logs/local-ollama-preload.log`. Setup writes the preload job's file
 but does not start it; uninstall removes both jobs.
+
+### Keeping the local model resident (`setup-local --ensure`, optional LaunchAgent)
+
+`llm-router setup-local --ensure` is idempotent and is an opt-in CLI flag (no env flag). If the profile's model is already
+in :11435 `/api/ps` it prints `already_resident` and does nothing. Otherwise it loads that one model (`keep_alive -1`, the
+profile's `num_ctx`) only when all of these hold; else it prints `skipped_<reason>` and exits 0:
+
+- `~/.llm-router/local_agent_kill` does not exist (`kill_switch`): an operator stop is respected.
+- No other model is resident on :11435 (`other_model_resident`).
+- Every peer server (:11434, `QUALITY_GATE_PEER_OLLAMA_URLS`) answers `/api/ps` (`peer_unreadable`: an unreadable peer
+  fails closed), none holds any model, of any size (`peer_resident`: one model on the machine, ever), and the same peer-memory rule as `--preload` (`GPU_MEMORY_FRACTION` in `src/llm_router/local_ollama.py`) also passes
+  (`peer_conflict`).
+- The memory guard (`ensure_fits`), run in refuse mode so nothing is ever unloaded, passes (`memory`).
+
+The other skips are `not_set_up`, `cloud_only` and `server_down`. A load that did not take, or an exception, exits 1. It never
+restarts the proxy, never kills a process and appends one line per non-trivial run to
+`~/.llm-router/logs/local-ollama-preload.log`. Its plist needs no `EnvironmentVariables`: the model and window come from
+`local_profile.json`, and the guard mode is forced inside the command.
+
+Recovery of the proxy after a load: only a proxy in combined mode (local serving with tier fallback) that started with
+the model absent re-runs its preflight on a timer (`local_recover_interval_s`) and re-enables local serving by itself. A proxy not in that mode keeps
+local serving off until it is restarted (`setup-local --preload` restarts it; `--ensure` does not).
+
+With `LLM_ROUTER_LOCAL_ALARM=1`, `model_down` is raised when local serving stays disabled for 300 s (the model was not
+resident at proxy start or at a later recovery check) and the kill-switch file is absent (the `kill_switch` alarm owns
+that case). Limitation: a model that disappears while the proxy runs (Ollama restart, eviction) does not set
+"disabled", because the proxy checks residency only at start; Ollama reloads it on the next request, and a reload that
+keeps failing is reported by the existing `backend_breaker` alarm, not by `model_down`. Statusline: `LOCAL DOWN
+model_down <min>m`.
+
+To run it every 2 minutes, save as `~/Library/LaunchAgents/com.llm_router.local-ollama-ensure.plist`
+(replace `PY` with the live venv python and `HOME` with the home directory):
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>com.llm_router.local-ollama-ensure</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>PY</string><string>-m</string><string>llm_router.cli</string>
+        <string>setup-local</string><string>--ensure</string>
+    </array>
+    <key>RunAtLoad</key><true/>
+    <key>StartInterval</key><integer>120</integer>
+    <key>StandardOutPath</key><string>HOME/.llm-router/logs/local-ollama-ensure.out.log</string>
+    <key>StandardErrorPath</key><string>HOME/.llm-router/logs/local-ollama-ensure.err.log</string>
+</dict>
+</plist>
+```
+
+Install (a new, not yet loaded job): `plutil -lint <plist> && launchctl load <plist>`. Verify: `launchctl print
+gui/$(id -u)/com.llm_router.local-ollama-ensure | grep -E "state|runs|last exit"`, then `tail
+~/.llm-router/logs/local-ollama-ensure.out.log` (expect `already_resident`). Remove: `launchctl unload
+<plist>`. To stop the model on purpose, `touch ~/.llm-router/local_agent_kill`
+first: the job will not reload it while the kill-switch file exists.

@@ -61,7 +61,9 @@ Row fields:
   decision        served | forwarded | fallback
   reason          why not served: routing_off | not_eligible | policy_kept |
                   budget_exceeded | memory_budget | local_queue_timeout (the
-                  local queue wait used the budget; LLM_ROUTER_LOCAL_QUEUE) | backend_error | validation |
+                  local queue wait used the budget; LLM_ROUTER_LOCAL_QUEUE) | local_busy (a run start's slot wait hit
+                  LLM_ROUTER_LOCAL_QUEUE_START_MAX_WAIT_S; goes to Claude at once, no pin; fields
+                  queue_max_wait_s, queue_waited_ms) | backend_error | validation |
                   backend_unhealthy (skipped, no attempt: see backend_health) |
                   edit_to_claude (an Edit/Write reply from the raw tool-call
                   loop, never served) and, with ``--local-agent``,
@@ -242,6 +244,14 @@ vs $0.0799 realized), confirmed on 2 pairs held out of the 4 used to find the
 mechanism. The run's cost is then reduced by the extra cache-write the *next*
 real Anthropic call paid to re-establish its cache across the served gap —
 the toll the proxied session, not the counterfactual, actually incurred.
+
+Toll method (owner decision D-B, 2026-12-06; replaces the D-612 control-call baseline). Source:
+``llm-router-audits/anchor-2026-12-06/PHASE3.md``. The baseline method overcounted: grouped per
+``session_id`` it paired a run with ANOTHER sub-agent conversation's next call, and it charged every
+cache write above a mean, including the first call of a conversation that never had a cached prefix and
+new tool-result content (7d to 2026-12-06 20:51Z, N=210 conversation runs: ledger-style toll $13.10 vs
+$6.09 real re-write, of which cold conversations $4.40 and new content $1.86). The toll is now only the
+re-write of previously cached context, per conversation (:func:`_rewrite_toll`).
 
 Even after that fix, ``net_avoided_usd`` is an UPPER BOUND, not a realized
 saving, and callers must render it as one: it prices only the local run's own
@@ -456,23 +466,35 @@ def anthropic_cost(row: dict) -> float | None:
                          cache_creation_5m=u["cache_creation_5m"], cache_creation_1h=u["cache_creation_1h"])
 
 
+def conversation_key(row: dict) -> str:
+    """The key a row's run is grouped under: the ledger ``conv`` field (session + first user turn
+    hash, so one sub-agent conversation) and, for a row without it, the ``session_id``.
+
+    Grouping by session alone interleaves the parallel sub-agents of one session: a run is chopped
+    into fragments and its toll is paired with another conversation's next call. Source:
+    ``llm-router-audits/anchor-2026-12-06/PHASE3.md`` (today 2026-12-06 00:00Z..20:51Z: 73 session
+    "runs" = 38 per-conversation runs, credit $1.56 vs $0.66; ``conv`` present on 99.9% of rows
+    since 2026-11-28)."""
+    return row.get("conv") or row.get("session_id") or ""
+
+
 def _served_runs(rows: list[dict]) -> list[tuple[list[dict], dict | None, dict | None]]:
-    """Group each session's rows, in ``ts`` order, into
+    """Group each CONVERSATION's rows (:func:`conversation_key`), in ``ts`` order, into
     ``(served_run, prefix_row, next_row)``.
 
     ``served_run`` is a maximal run of consecutive served steps (a served row
     whose ``reason`` is defensively not ``loop_guard`` — see :func:`stats`).
     ``prefix_row`` is the last forwarded/fallback row *before* the run in this
-    session: the cache state its calls would have read. ``next_row`` is the
+    conversation: the cache state its calls would have read. ``next_row`` is the
     first forwarded/fallback row *after* it: the call that paid to
     re-establish the cache across the served gap. Either is ``None`` at a
-    session's edge; rows without a ``ts`` sort first but keep their relative
+    conversation's edge; rows without a ``ts`` sort first but keep their relative
     (list) order, since a synthetic row set has no wall-clock time."""
-    by_session: dict[str, list[dict]] = {}
+    by_conv: dict[str, list[dict]] = {}
     for r in rows:
-        by_session.setdefault(r.get("session_id") or "", []).append(r)
+        by_conv.setdefault(conversation_key(r), []).append(r)
     runs: list[tuple[list[dict], dict | None, dict | None]] = []
-    for srows in by_session.values():
+    for srows in by_conv.values():
         ordered = sorted(srows, key=lambda r: r.get("ts") or 0)
         prefix: dict | None = None
         i, n = 0, len(ordered)
@@ -499,68 +521,68 @@ def _served_runs(rows: list[dict]) -> list[tuple[list[dict], dict | None, dict |
     return runs
 
 
-#: A session needs at least this many control calls (forwarded calls that follow a forwarded
-#: call) before its own mean cache write is used as the baseline; fewer falls back to the
-#: window-wide mean. See coord/SAVINGS-ESTIMATOR-METHOD-20261125.md (D-612).
-BASELINE_MIN_CONTROL_CALLS = 5
+#: A re-write counts as a toll only when the next call failed to read more than this share of the
+#: prefix context (PHASE3.md method notes: "the miss is >10% of context"); a smaller gap is
+#: new-content noise, not a lost cache.
+TOLL_MIN_MISS_SHARE = 0.10
 
 
-def _row_write_usd(row: dict) -> float | None:
-    """USD of the cache write of one forwarded/fallback row at its own model; ``None`` when its
-    usage is unknown (null) or the model is unpriced."""
-    if usage_unknown(row):
-        return None
+def _row_context_tokens(row: dict | None) -> int:
+    """Cached context a forwarded/fallback row held: cache read + cache creation. 0 when absent/unknown."""
+    if row is None or usage_unknown(row):
+        return 0
     u = normalize_usage(row.get("usage"))
-    return _price_tokens(row.get("served_model") or row.get("requested_model") or "",
-                         cache_creation_5m=u["cache_creation_5m"], cache_creation_1h=u["cache_creation_1h"])
+    return u["cache_read_input_tokens"] + u["cache_creation_input_tokens"]
 
 
-def _write_baselines(rows: list[dict]) -> tuple[dict[str, float], float | None]:
-    """``(per_session_mean, window_mean)`` of the cache-write USD of CONTROL calls: forwarded/
-    fallback rows whose immediately preceding row in the same session (``ts`` order) is also
-    forwarded/fallback, i.e. ordinary calls that did not follow a served run. A session appears
-    in the first dict only with >= :data:`BASELINE_MIN_CONTROL_CALLS` priced control calls;
-    ``window_mean`` is ``None`` when the window has no priced control call. Unknown-usage rows
-    are never controls. Method: coord/SAVINGS-ESTIMATOR-METHOD-20261125.md (D-612)."""
-    by_session: dict[str, list[dict]] = {}
-    for r in rows:
-        by_session.setdefault(r.get("session_id") or "", []).append(r)
-    per_session: dict[str, float] = {}
-    all_writes: list[float] = []
-    for sid, srows in by_session.items():
-        ordered = sorted(srows, key=lambda r: r.get("ts") or 0)
-        writes: list[float] = []
-        for prev, cur in zip(ordered, ordered[1:]):
-            if (prev.get("decision") in (DECISION_FORWARDED, DECISION_FALLBACK)
-                    and cur.get("decision") in (DECISION_FORWARDED, DECISION_FALLBACK)):
-                w = _row_write_usd(cur)
-                if w is not None:
-                    writes.append(w)
-        all_writes.extend(writes)
-        if len(writes) >= BASELINE_MIN_CONTROL_CALLS:
-            per_session[sid] = sum(writes) / len(writes)
-    return per_session, (sum(all_writes) / len(all_writes) if all_writes else None)
+def _rewrite_toll(prefix: dict | None, nxt: dict) -> tuple[float | None, str]:
+    """``(toll_usd, kind)`` of the re-write the next call paid after a served run.
+
+    Only previously cached context that had to be written again counts: the prefix row and the next
+    row are in the same conversation, ``rewritten = max(0, prefix_context - next.cache_read)``, priced
+    at (write rate of the next row's TTL class - read rate) for the next row's model. ``kind`` is
+    ``"cold"`` (no prefix context in the conversation: nothing cached to lose, toll 0, counted
+    separately), ``"no_miss"`` (rewritten share <= :data:`TOLL_MIN_MISS_SHARE`: new content that would
+    be written anyway, toll 0), ``"miss"`` (priced) or ``"unpriced"`` (toll ``None``: model unpriced).
+    Method and numbers: ``llm-router-audits/anchor-2026-12-06/PHASE3.md`` (7d to 2026-12-06 20:51Z:
+    ledger-style toll $13.10 vs $6.09 real re-write; $4.40 of the rest charged cold conversations,
+    $1.86 new tool-result content)."""
+    from llm_router import pricing
+
+    prefix_ctx = _row_context_tokens(prefix)
+    if prefix_ctx <= 0:
+        return 0.0, "cold"
+    u = normalize_usage(nxt.get("usage"))
+    rewritten = max(0, prefix_ctx - u["cache_read_input_tokens"])
+    if rewritten <= TOLL_MIN_MISS_SHARE * prefix_ctx:
+        return 0.0, "no_miss"
+    model = nxt.get("served_model") or nxt.get("requested_model") or ""
+    rates = pricing.rates_per_m(model, prompt_tokens=prefix_ctx)
+    rate_1h = pricing.cache_write_1h_rate(model, prompt_tokens=prefix_ctx)
+    if rates is None or rate_1h is None:
+        return None, "unpriced"
+    write = rate_1h if u["cache_creation_1h"] > u["cache_creation_5m"] else rates["cache_write"]
+    return rewritten * max(0.0, write - rates["cache_read"]) / 1_000_000, "miss"
 
 
 def _net_avoided_detail(rows: list[dict], only: "set[int] | None" = None) -> dict:
     """The work of :func:`_net_avoided`, with the exclusion counts. Keys: ``total``, ``n``,
-    ``excluded_unknown_usage`` (runs whose next real call has usage recorded as null: excluded,
-    never guessed), ``excluded_no_baseline`` (runs whose next call wrote cache but no control
-    call exists in the window to price an ordinary write: excluded, never guessed),
-    ``fallback_baseline_runs`` (counted runs priced with the window-wide baseline).
+    ``excluded_unknown_usage`` (runs whose next real call has usage recorded as null, or is
+    unpriced: excluded, never guessed), ``cold_runs`` (counted runs whose conversation had no cached
+    prefix before the run: toll 0, reported separately), ``no_miss_runs`` (counted runs whose next
+    call re-wrote at most :data:`TOLL_MIN_MISS_SHARE` of the prefix: toll 0), ``toll_total`` (sum of
+    the tolls charged). ``excluded_no_baseline`` and ``fallback_baseline_runs`` are always 0: the
+    toll no longer needs a control-call baseline; the keys stay for readers of the old shape.
 
     ``only``: ``id()`` of rows; when given, only runs whose FIRST row is one of them are priced
-    (the baselines still come from all ``rows``). The savings rollup uses it to give a run, and the
+    (rows outside still pair runs with prefix/next). The savings rollup uses it to give a run, and the
     toll of its next call, to the day the run starts in (D-627)."""
-    per_session, window_mean = _write_baselines(rows)
-    total = 0.0
-    n = excl_unknown = excl_nobase = fallback = 0
+    total = toll_total = 0.0
+    n = excl_unknown = cold = no_miss = 0
     for run, prefix, nxt in _served_runs(rows):
         if only is not None and id(run[0]) not in only:
             continue
-        prefix_u = normalize_usage(prefix.get("usage")) if prefix is not None else None
-        prefix_ctx = (prefix_u["cache_read_input_tokens"] + prefix_u["cache_creation_input_tokens"]
-                      if prefix_u is not None else 0)
+        prefix_ctx = _row_context_tokens(prefix)
         run_would_have = None
         for r in run:
             model = r.get("requested_model")
@@ -575,30 +597,23 @@ def _net_avoided_detail(rows: list[dict], only: "set[int] | None" = None) -> dic
         if run_would_have is None:
             continue
         toll = 0.0
-        used_fallback = False
         if nxt is not None:
-            if usage_unknown(nxt):
+            if usage_unknown(nxt) or nxt.get("usage") is None:  # null or absent usage: unknown, never read as zeros
                 excl_unknown += 1
                 continue
-            next_write = _row_write_usd(nxt)
-            if next_write is None:  # unpriced next call: excluded and counted, never read as 0
+            t, kind = _rewrite_toll(prefix, nxt)
+            if t is None:  # unpriced next call: excluded and counted, never read as 0
                 excl_unknown += 1
                 continue
-            if next_write > 0:
-                sid = nxt.get("session_id") or ""
-                if sid in per_session:
-                    baseline = per_session[sid]
-                elif window_mean is not None:
-                    baseline, used_fallback = window_mean, True
-                else:
-                    excl_nobase += 1
-                    continue
-                toll = max(0.0, next_write - baseline)
+            toll = t
+            cold += kind == "cold"
+            no_miss += kind == "no_miss"
         total += run_would_have - toll
+        toll_total += toll
         n += 1
-        fallback += used_fallback
     return {"total": total, "n": n, "excluded_unknown_usage": excl_unknown,
-            "excluded_no_baseline": excl_nobase, "fallback_baseline_runs": fallback}
+            "excluded_no_baseline": 0, "fallback_baseline_runs": 0,
+            "cold_runs": cold, "no_miss_runs": no_miss, "toll_total": toll_total}
 
 
 def _net_avoided(rows: list[dict]) -> tuple[float, int]:
@@ -610,17 +625,13 @@ def _net_avoided(rows: list[dict]) -> tuple[float, int]:
     deferred, not N — see the module docstring for why summing every step in
     the run double/triple-counted the local model's own extra internal turns.
 
-    Re-cache toll (D-612, coord/SAVINGS-ESTIMATOR-METHOD-20261125.md): the next real
-    call's cache write counts against the run only ABOVE what an ordinary call writes,
-    ``toll = max(0, next_write - baseline)``. ``baseline`` is the mean cache-write USD of
-    the session's control calls (forwarded calls that follow a forwarded call) when it
-    has >= :data:`BASELINE_MIN_CONTROL_CALLS`, else the window-wide mean. (The old rule
-    charged 100% of that write; on the live ledger 7 d to 2026-11-25 08:25Z the next call
-    after a served run wrote $0.0587 * 57.7% while a control call wrote a mean $0.0184,
-    n=1,099 vs n=10,621, proxy_calls.jsonl.) A run whose next call has null usage, or
-    whose next call wrote cache with no control call in the window to compare against, is
-    EXCLUDED, not guessed; use :func:`_net_avoided_detail` for those counts. An unknown
-    ``prefix`` row still gives a zero prefix context (prices the counterfactual low)."""
+    Re-cache toll (method: ``llm-router-audits/anchor-2026-12-06/PHASE3.md``, owner decision D-B
+    2026-12-06, replacing the D-612 baseline method): runs are grouped per conversation, and the next
+    real call is charged only the re-write of context the conversation had cached before the run, see
+    :func:`_rewrite_toll`. A cold conversation (no cached prefix) and new tool-result content pay 0.
+    A run whose next call has null usage or an unpriced model is EXCLUDED, not guessed; use
+    :func:`_net_avoided_detail` for those counts. An unknown ``prefix`` row still gives a zero prefix
+    context (prices the counterfactual low)."""
     d = _net_avoided_detail(rows)
     return d["total"], d["n"]
 

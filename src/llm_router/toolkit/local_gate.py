@@ -82,6 +82,14 @@ class LocalQueueTimeout(_LocalQueueError):
     kind = "local_queue_timeout"
 
 
+class LocalQueueBusy(LocalQueueTimeout):
+    """A run START's capped queue wait (LLM_ROUTER_LOCAL_QUEUE_START_MAX_WAIT_S) ended with the slot still held.
+    A ``LocalQueueTimeout`` whose cause is the admission cap, not the step budget: the proxy hands the step to
+    Claude at once with reason ``local_busy``."""
+
+    kind = "local_busy"
+
+
 class LocalQueueConfigConflict(_LocalQueueError):
     """LLM_ROUTER_LOCAL_SLOTS differs from the server's shared slots.json."""
 

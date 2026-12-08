@@ -235,3 +235,111 @@ def test_a_rejected_draft_is_not_also_counted_as_unused():
     d = summarise(parse_log(lines))["2026-09-12"]
     assert d["rejected"] == 1
     assert d["unused"] == 0
+
+
+# ── exits the hook takes before the DIRECT gate (2026-12-03) ─────────────────
+# Before these markers were terminal, every deliberate exit read as "unterminated" in
+# `doctor`. Lines below are copied verbatim from a production auto-route-debug.log, except
+# the lines that log had never emitted, which are copied from hooks/auto-route.py.
+
+def _one(line: str) -> dict:
+    lines = _log(
+        "[2026-12-02 10:00:00] [INVOCATION START] ID=90.0",
+        "[2026-12-02 10:00:00] [INVOCATION 90.0] prompt_len=389 session_id=5b0ff2da",
+        f"[2026-12-02 10:00:00] [INVOCATION 90.0] {line}",
+    )
+    return summarise(parse_log(lines))["2026-12-02"]
+
+
+@pytest.mark.parametrize("line", [
+    "SYSTEM_NOTIFICATION_BYPASS — background-task notification, not a user prompt",
+    "SUBAGENT_REPORT_BYPASS — a sub-agent's report, not a user prompt",
+    "SELF_REFERENCE_BYPASS — llm_router-debug prompt, skipping routing",
+    "CONTINUATION: bypass to host agent (strict ack)",
+    "SIDECAR PREEXEC: handler=routing_distribution duration=2ms",
+    "EXPLICIT_NATIVE claude",
+    "CRITICAL PRESSURE: routing to Opus",
+])
+def test_a_deliberate_hook_exit_is_bypassed_not_unterminated(line):
+    d = _one(line)
+    assert (d["prompts"], d["bypassed"], d["other"]) == (1, 1, 0)
+    assert d["success"] == d["failed"] == d["skipped"] == 0  # no rate or draft count moves
+
+
+@pytest.mark.parametrize("line", [
+    "ZERO_CLAUDE_EDIT APPLIED: model=qwen3.8-uncensored:latest files=['shopcart/catalog.py']",
+    "ZERO_CLAUDE_EDIT BLOCKED: attempt 1: the edits change nothing; attempt 2: the edits change nothing",
+    "ZERO_CLAUDE BLOCKED_EXTERNAL_FAILURE",
+])
+def test_a_zero_claude_edit_decision_is_its_own_outcome(line):
+    d = _one(line)
+    assert (d["prompts"], d["zero_claude"], d["other"]) == (1, 1, 0)
+    assert d["success"] == d["failed"] == 0
+
+
+@pytest.mark.parametrize("line", [
+    # These continue routing; when one is the LAST line, the hook really ended silently.
+    "SELF_REFERENCE_BYPASS_REFUSED — llm_router-debug prompt under enterprise profile",
+    "CONTINUATION: bypass disabled via env, routing instead",
+    "DIRECT ERROR: boom",
+    # A marker inside another line's payload must not match: exits match at line start only.
+    "OKF RESCUE: context-dependent but 3 doc(s) retrieved ] SUBAGENT_REPORT_BYPASS",
+    "ZERO_CLAUDE_EDIT: not edit-class — no named file, and the prompt is too long (1025 chars) "
+    "to infer a target from identifiers (max 300)",
+])
+def test_a_line_after_which_routing_continues_is_not_an_outcome(line):
+    d = _one(line)
+    assert (d["prompts"], d["other"], d["bypassed"], d["zero_claude"]) == (1, 1, 0, 0)
+
+
+def test_every_outcome_including_new_ones_sums_to_the_prompt_count():
+    d = _one("SUBAGENT_REPORT_BYPASS — a sub-agent's report, not a user prompt")
+    assert sum(d[o.value] for o in Outcome) == d["prompts"]
+
+
+def test_the_bypass_markers_are_still_what_the_hook_logs():
+    """Drift guard: a renamed log line would silently turn every exit back into 'other'."""
+    from pathlib import Path
+
+    from llm_router.routing_report import _EXITS
+
+    src = Path(__file__).resolve().parents[1] / "src" / "llm_router"
+    emitted = (src / "hooks" / "auto-route.py").read_text() + (src / "zero_claude_edit.py").read_text()
+    for marker, _outcome in _EXITS:
+        assert marker in emitted, f"{marker!r} is no longer logged by the hook"
+
+
+def test_a_sidecar_error_after_preexec_leaves_the_outcome_to_the_direct_gate():
+    """The sidecar line is logged before its output is written; an error falls through."""
+    lines = _log(
+        "[2026-12-02 10:00:00] [INVOCATION START] ID=91.0",
+        "[2026-12-02 10:00:00] [INVOCATION 91.0] prompt_len=40 session_id=5b0ff2da",
+        "[2026-12-02 10:00:00] [INVOCATION 91.0] SIDECAR PREEXEC: handler=git_status duration=3ms",
+        "[2026-12-02 10:00:00] [INVOCATION 91.0] SIDECAR ERROR: write failed",
+        "[2026-12-02 10:00:01] [INVOCATION 91.0] DIRECT SUCCESS: model=ollama/x latency=900ms",
+    )
+    d = summarise(parse_log(lines))["2026-12-02"]
+    assert (d["success"], d["bypassed"], d["other"]) == (1, 0, 0)
+
+
+def test_a_repeated_bypass_line_counts_once():
+    """A line repeated on retry does not double-count, as for the DIRECT markers."""
+    lines = _log(
+        "[2026-12-02 10:00:00] [INVOCATION START] ID=92.0",
+        "[2026-12-02 10:00:00] [INVOCATION 92.0] prompt_len=40 session_id=5b0ff2da",
+        "[2026-12-02 10:00:00] [INVOCATION 92.0] SUBAGENT_REPORT_BYPASS — a sub-agent's report, not a user prompt",
+        "[2026-12-02 10:00:00] [INVOCATION 92.0] SUBAGENT_REPORT_BYPASS — a sub-agent's report, not a user prompt",
+    )
+    d = summarise(parse_log(lines))["2026-12-02"]
+    assert (d["prompts"], d["bypassed"]) == (1, 1)
+
+
+def test_a_sidecar_error_with_no_later_outcome_is_unterminated():
+    lines = _log(
+        "[2026-12-02 10:00:00] [INVOCATION START] ID=93.0",
+        "[2026-12-02 10:00:00] [INVOCATION 93.0] prompt_len=40 session_id=5b0ff2da",
+        "[2026-12-02 10:00:00] [INVOCATION 93.0] SIDECAR PREEXEC: handler=git_status duration=3ms",
+        "[2026-12-02 10:00:00] [INVOCATION 93.0] SIDECAR ERROR: write failed",
+    )
+    d = summarise(parse_log(lines))["2026-12-02"]
+    assert (d["other"], d["bypassed"]) == (1, 0)

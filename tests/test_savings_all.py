@@ -33,7 +33,8 @@ def _day_ts(days_ago: int, hour: float) -> float:
 def _cycle(ts: float, session: str, tag: str, *, steps: int = 2, with_keys: bool = True) -> list[dict]:
     """prefix (forwarded) -> a served run of ``steps`` -> next call (forwarded, re-writes the cache) -> a tier row."""
     def row(dt, **kw):
-        r = {"ts": ts + dt, "session_id": session, "requested_model": "claude-sonnet-5"}
+        # is_main_thread False: savings v2 prices sub-agent steps only (main-thread / unknown ones price nothing)
+        r = {"ts": ts + dt, "session_id": session, "requested_model": "claude-sonnet-5", "is_main_thread": False}
         if with_keys:
             r["trace_id"] = f"{tag}-{dt}"
             r["counterfactual_cost_usd"] = 0.01
@@ -41,9 +42,10 @@ def _cycle(ts: float, session: str, tag: str, *, steps: int = 2, with_keys: bool
         return r
     rows = [row(0, decision="forwarded", reason="not_eligible", usage={"cache_read_input_tokens": 40_000})]
     for i in range(steps):
-        rows.append(row(10 + i, decision="served", step_class="continuation", backend_usage={"output_tokens": 200}))
+        rows.append(row(10 + i, decision="served", step_class="continuation", est_prompt_tokens=20_000,
+                        backend_usage={"output_tokens": 200}))
     rows.append(row(30, decision="forwarded", reason="policy_kept",
-                    usage={"cache_creation_input_tokens": 2_000,
+                    usage={"cache_read_input_tokens": 40_000, "cache_creation_input_tokens": 2_000,
                            "cache_creation": {"ephemeral_1h_input_tokens": 2_000, "ephemeral_5m_input_tokens": 0}}))
     rows.append(row(40, decision="forwarded", reason="tier", tier_reason="simple", requested_model="claude-opus-5",
                     served_model="claude-sonnet-5",
@@ -303,7 +305,7 @@ def test_history_is_na_until_the_rollup_is_built_then_whole_never_partial(env, m
     b = lv.calendar_bounds(30, now=NOW)
     fig, parts = lv.combined_saved(b, db_path=env["db"], proxy_path=env["ledger"], rollup_path=env["rollup"])
     assert fig.value is None and "rollup building" in fig.na_reason
-    assert lv.render_saved(fig, parts, short=True).startswith("30d n/a (rollup building")
+    assert lv.render_saved(fig, parts, short=True).startswith("30d n/a (rollup building")   # B unknown, not 0
     sr.refresh(ledger=env["ledger"], rollup=env["rollup"], db_path=env["db"], now=NOW, budget_s=0.0, pass_lines=1000)
     assert len(_sums(sr.load(env["rollup"]))) == 1                      # one summary (newest first), then stop
     fig, _ = lv.combined_saved(b, db_path=env["db"], proxy_path=env["ledger"], rollup_path=env["rollup"])
@@ -379,7 +381,7 @@ def _crossing_rows(mid):
         for k in range(7):                                       # 7 control calls (write 1000) on both sides of mid
             rows.append(fwd(mid - 7200 - off + k * 60, sid, write=1000))
         rows += [served(mid - 60 - off, sid), served(mid - 50 - off, sid)]
-        rows.append(fwd(mid + 120 + off, sid, write=30_000))   # the next call is on the NEXT day
+        rows.append(fwd(mid + 120 + off, sid, write=30_000, read=0))   # the next call is on the NEXT day, a full cache miss
         for k in range(7):
             rows.append(fwd(mid + 3600 + off + k * 60, sid, write=1000))
     return sorted(rows, key=lambda r: r["ts"])
@@ -394,7 +396,7 @@ def test_per_day_b_sums_to_the_whole_window_estimator_across_midnight(env):
     assert whole["b_runs"] == 2
     _build(env)
     roll = sr.load(env["rollup"])
-    assert roll["v"] == sr.SCHEMA == 5
+    assert roll["v"] == sr.SCHEMA == 8
     days = [sr.day_of(mid - 5), sr.day_of(mid + 5)]
     assert sum(roll["days"][d]["sum"]["b_runs"] for d in days) == whole["b_runs"]
     assert abs(sum(roll["days"][d]["sum"]["b_net"] for d in days) - whole["b_net"]) < 1e-9
@@ -413,7 +415,7 @@ def test_baseline_is_the_three_day_context_not_the_slice(env):
     rows = _crossing_rows(mid)
     day_rows = [r for r in rows if r["ts"] < mid]
     after = [r for r in rows if r["ts"] >= mid]
-    own = sr.summarize(day_rows)                                   # no context: 7 control calls per session
+    own = sr.summarize(day_rows)                                   # no context: no next call, so no toll
     ctx = sr.summarize(day_rows, after=after)
     assert ctx["b_runs"] == own["b_runs"] == 2
     assert ctx["b_net"] < own["b_net"]                             # the toll of the next-day call is charged
@@ -500,11 +502,12 @@ def _fig(value, n=5, window="7d"):
 
 
 def _parts(a, b, c, window="7d"):
-    return {"window": window, "A": {"usd": a, "n": 4, "runs": 0}, "B": {"usd": b, "n": 53, "runs": 38},
-            "C": {"usd": c, "n": 0}}
+    return {"window": window, "proxy_available": True, "proxy_na_reason": None,
+            "A": {"usd": a, "n": 4, "runs": 0}, "B": {"usd": b, "n": 53, "runs": 38}, "C": {"usd": c, "n": 0}}
 
 
-def test_net_not_positive_prints_na_with_local_and_other_never_zero():
+def test_net_not_positive_prints_na_with_local_and_other_never_zero(monkeypatch):
+    monkeypatch.setenv("LLM_ROUTER_FOOTER_LEGACY", "1")     # the old combined text, kept behind the flag
     text = lv.render_saved(_fig(-9.27), _parts(2.83, -12.41, 0.31))
     assert text == "saved n/a (net <= 0: local -$12.41, other +$3.14, 7d)"
     assert "~$0" not in text and "9.27" not in text
@@ -514,7 +517,8 @@ def test_net_not_positive_prints_na_with_local_and_other_never_zero():
     assert short == "30d n/a (net <= 0: local -$68.34, other +$56.19)"
 
 
-def test_positive_text_has_the_four_counts_and_the_window():
+def test_positive_text_has_the_four_counts_and_the_window(monkeypatch):
+    monkeypatch.setenv("LLM_ROUTER_FOOTER_LEGACY", "1")
     parts = _parts(0.014, 1.08, 0.0, "today")
     assert lv.render_saved(_fig(1.094, 95, "today"), parts) == \
         "saved ~$1.09 est. (n=95: 4 hook/MCP · 53 local steps/38 runs · 0 tier, today)"
@@ -531,13 +535,16 @@ def _state(env):
 
 
 def test_render_line_and_money_segment_print_the_same_number(env, monkeypatch):
+    from llm_router.proxy import savings_v2
+    monkeypatch.setattr(savings_v2, "VALIDATION", "PASS")   # a local $ figure exists only for a validated v2
     state = _state(env)
     monkeypatch.setenv("LLM_ROUTER_HOME", state)
     seg = ss.money_segment(state, NOW)
     field = snap.money_field(NOW)
     assert seg["money_win"] == "today" and "money" in seg
-    assert seg["money"].split(" ")[0] in field["text"]                  # the same "~$X.XX"
-    assert f"n={int(seg['money_n']):,}" in field["text"]
+    assert seg["money"].split(" ")[0] in field["text"]                  # the same "~$X.XX" (local net)
+    assert f"{int(seg['money_n']):,} steps" in field["text"] and seg["money_unit"] == "steps"
+    assert f"helper calls {int(seg['helper_n']):,} (not savings)" in field["text"]
     line = snap.render_line({"router": {"model": None, "reason": None, "ts": None},
                              "offload": {"value": None, "n": 0, "window": "today"},
                              "quota": {"claude": {"pct": None, "n": 0, "age_s": None, "window": "5h"},
@@ -545,6 +552,51 @@ def test_render_line_and_money_segment_print_the_same_number(env, monkeypatch):
                              "quality": {"n": 0, "k": 0, "rate": None, "wilson": None, "window": "7d"},
                              "saved": None, "money": field})
     assert field["text"] in line
+
+
+def test_unvalidated_v2_prints_no_local_money_on_either_surface(env, monkeypatch):
+    from llm_router.proxy import savings_v2
+    monkeypatch.setattr(savings_v2, "VALIDATION", "UNVALIDATED")   # not FAIL: FAIL shows an upper bound
+    state = _state(env)
+    monkeypatch.setenv("LLM_ROUTER_HOME", state)
+    seg = ss.money_segment(state, NOW)
+    field = snap.money_field(NOW)
+    assert "money" not in seg and "money_n" not in seg and seg["helper_n"]
+    assert "net n/a (v2 unvalidated)" in field["text"] and "net (est.)" not in field["text"]
+    assert "steps served" in field["text"]                                    # the step counts stay
+
+
+def test_fail_v2_prints_the_upper_bound_beside_the_floor_on_both_surfaces(env, monkeypatch):
+    """D-SV2-1: the FAIL verdict prints the v2 net as an UPPER BOUND next to the ledger floor, on the
+    status line and on the savings field, and never as "saved". Both figures come from the rollup's stored
+    per-day sums (the money path never re-reads proxy rows), so ``money_floor`` is B's stored net."""
+    from llm_router.proxy import savings_v2
+    monkeypatch.setattr(savings_v2, "VALIDATION", "FAIL")
+    state = _state(env)
+    monkeypatch.setenv("LLM_ROUTER_HOME", state)
+    seg = ss.money_segment(state, NOW)
+    field = snap.money_field(NOW)
+    _, parts = lv.combined_saved(lv.resolve("today", now=NOW), db_path=env["db"], proxy_path=env["ledger"],
+                                 rollup_path=env["rollup"])
+    foot = lv.honest_footer(parts)
+    assert seg["money"] == f"{lv._upper_text(foot['local_upper_usd'])} local (upper bd)"
+    assert seg["money_floor"] == lv._money_text(parts["B"]["usd"])   # the floor is B's stored net
+    assert "ledger floor" in field["text"] and "(upper bound, v2)" in field["text"], field["text"]
+    assert "saved" not in field["text"].replace("not savings", "")
+    assert "saved" not in seg["money"]
+
+
+def test_validated_money_is_the_v2_net_of_the_window_rows(env, monkeypatch):
+    from llm_router.proxy import savings_v2
+    monkeypatch.setattr(savings_v2, "VALIDATION", "PASS")
+    state = _state(env)
+    monkeypatch.setenv("LLM_ROUTER_HOME", state)
+    _, parts = lv.combined_saved(lv.resolve("today", now=NOW), db_path=env["db"], proxy_path=env["ledger"],
+                                 rollup_path=env["rollup"])
+    foot = lv.honest_footer(parts)
+    assert parts["V2"]["usd"] == foot["local_net_usd"] != parts["B"]["usd"]
+    whole = sr.summarize([r for r in map(json.loads, open(env["ledger"])) if r["ts"] >= sr.midnight(NOW)])
+    assert abs(parts["V2"]["usd"] - whole["v2_net"]) < 1e-5 and parts["V2"]["n"] == whole["v2_steps"]
 
 
 def test_work_hours_are_appended_only_when_measured(env):
@@ -600,8 +652,8 @@ def test_savings_history_lists_every_source_with_start_n_and_excluded(env, monke
     from llm_router.commands import savings_report
 
     text = savings_report.render_history(NOW)
-    for needle in ("== today ==", "== 7d ==", "== 30d ==", "== since earliest row ==", "A hook/MCP/delegation",
-                   "B proxy local-served", "C proxy tier rewrite", "unpriced/excluded:", "first row:", "combined"):
+    for needle in ("== today ==", "== 7d ==", "== since 12-07 ==", "== since earliest row ==", "A hook/MCP/delegation",
+                   "B proxy local-served", "C proxy tier rewrite", "unpriced/excluded:", "first row:", "honest footer", "not savings"):
         assert needle in text, needle
 
 
@@ -636,3 +688,9 @@ def test_only_a_claude_row_near_the_shared_midnight_rebuilds_the_neighbour(env):
     assert _build(env)["built"] == 1
     add(dict(base, ts=mid + 130))                                    # a Claude call 130 s after midnight: day before too
     assert _build(env)["built"] == 2
+
+
+def test_a_v5_rollup_made_with_the_old_toll_method_is_rejected(env):
+    with open(env["rollup"], "w", encoding="utf-8") as fh:
+        json.dump({"v": 5, "offset": 0, "days": {"2026-11-20": {"sum": {"b_net": 1.0}}}}, fh)
+    assert sr.load(env["rollup"]) is None

@@ -158,7 +158,7 @@ def render_savings_report(period: str = "all") -> str:
 
 
 def render_history(now: float | None = None) -> str:
-    """Per-source saving history (D-614): today, 7 d and 30 d (local calendar days, today included) and
+    """Per-source saving history (D-614): today, 7 d and since W1 (``savings_v2.V2_BOUND_SINCE``, replacing 30 d: the v2 bound's validated window) and
     since each source's earliest row, each through ``ledger_view.combined_saved`` (the one figure the status
     line prints). Every source row carries its n, its start date and the rows it excluded as unpriced.
     A window the proxy rollup has not built yet prints ``n/a`` for the proxy sources and the total."""
@@ -169,10 +169,12 @@ def render_history(now: float | None = None) -> str:
     now = _time.time() if now is None else now
     db, proxy = paths.state_path("usage.db"), paths.state_path("proxy_calls.jsonl")
     rollup = paths.state_path("savings_rollup.json")
-    windows = (lv.resolve("today", now=now), lv.calendar_bounds(7, now=now), lv.calendar_bounds(30, now=now),
+    windows = (lv.resolve("today", now=now), lv.calendar_bounds(7, now=now), lv.v2_bound_bounds(now=now),
                lv.resolve("lifetime", now=now))
+    legacy = lv.footer_legacy()
     out = ["Savings history (est. USD; each source from its own ledger; A = usage.db hook/MCP/delegation calls, "
-           "B = proxy local-served runs net of the re-cache write, C = proxy tier rewrites)"]
+           "B = proxy local-served runs net of the re-cache write, C = proxy tier rewrites)"
+           + ("" if legacy else "; helper calls (A) are a count, not savings, and C is a counterfactual estimate")]
     for b in windows:
         fig, p = lv.combined_saved(b, db_path=db, proxy_path=proxy, rollup_path=rollup)
         label = "since earliest row" if b.name == "lifetime" else b.label
@@ -182,10 +184,10 @@ def render_history(now: float | None = None) -> str:
         why = f"n/a ({p['proxy_na_reason']})"
         a, bb, c = p["A"], p["B"], p["C"]
         rows = (
-            ("A hook/MCP/delegation", f"{lv._signed(a['usd'])}", f"n={a['n']:,} calls", a["excluded"], a["since"]),
+            ("A hook/MCP/delegation", f"{lv._signed(a['usd'])}" if legacy else "not savings", f"n={a['n']:,} calls", a["excluded"], a["since"]),
             ("B proxy local-served", f"{lv._signed(bb['usd'])}" if up else "n/a",
              f"n={bb['n']:,} steps/{bb['runs']:,} runs" if up else why, bb["excluded"], bb["since"]),
-            ("C proxy tier rewrite", f"{lv._signed(c['usd'])}" if up else "n/a",
+            ("C proxy tier rewrite" + ("" if legacy else " (est.)"), f"{lv._signed(c['usd'])}" if up else "n/a",
              f"n={c['n']:,} rewritten" if up else why, c["excluded"], c["since"]),
         )
         for name, usd, n, excl, since in rows:
@@ -201,7 +203,7 @@ def render_history(now: float | None = None) -> str:
                        f"{cp['unpriced_other_unknown_model']:,}")
             for f, t, n, usd in cp["rewrite_pairs"]:
                 out.append(f"    C pair {f} -> {t}: n={n:,} {lv._signed(usd)}")
-        out.append(f"  {'combined':<24} {lv.render_saved(fig, p)}")
+        out.append(f"  {'combined' if legacy else 'honest footer':<24} {lv.render_saved(fig, p)}")
         if bb.get("late_old_rows"):
             out.append(f"  (B: {bb['late_old_rows']:,} served rows arrived for days older than 3 d and are priced as their "
                        "own run: +/- about one run's net per row, |error| <= $0.05 on 5 samples, 2026-11-25)")

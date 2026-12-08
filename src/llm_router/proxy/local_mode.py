@@ -150,6 +150,7 @@ REASON_CLASSIFIER_VETO = "classifier_veto"
 #: thread (detail ``subagent_thread``). Never served locally; the pin goes to Claude like any refusal.
 COMBINED_FIRST_TOKEN_S = 30.0  # combined mode default first-token deadline (--hedge-s overrides)
 REASON_EXEMPT_SESSION = "exempt_session"
+REASON_EXP_OFF = "exp_off"  # offload experiment (proxy/offload_experiment.py): this task's sub-agent request stays on Claude
 REASON_COLD_OVER_DEADLINE = "cold_over_deadline"  # P22: this turn only, never pins
 REASON_PREFLIGHT_REFUSED = "preflight_refused"  # combined mode only: local serving off for the process lifetime
 EXEMPT_COORDINATOR = "coordinator_session"
@@ -355,6 +356,8 @@ class LocalSession:
     cls_local: bool = False
     #: PR-C: why the stored claude pin exists (``LocalModeState.pin_reason_of``). Only a HARD_PIN_REASONS value matters here.
     pin_reason: str | None = None
+    #: Offload experiment: a sub-agent request of an ``off`` task. Refused after the exempt check, before any pin.
+    exp_off: bool = False
 
 
 # Fixed experiment salt: stable across requests and proxy restarts.
@@ -403,7 +406,10 @@ def exempt_reason(body: dict, session_id: str | None,
     session is listed in ``session_kind_overrides.json`` with a kind other than ``organic`` (the same
     reader the KPI code uses: ``session_kind.override_of``), else ``subagent_thread`` when the request
     carries the proxy's own sub-agent evidence (``steps.is_main_thread`` is False, i.e. no Agent launcher or ``steps.is_subagent_request``: the sub-agent system-prompt
-    markers Claude Code appends to every spawned agent, or a sub-agent-only tool), else None.
+    markers Claude Code appends to every spawned agent, or a sub-agent-only tool), else None. That wide reading
+    (a missing launcher counts) is used only by the ``subagent`` token, where a doubtful call stays on Claude
+    anyway; the ``main`` and ``coordinator_main`` tokens (MAINLABEL-1) ask for ``is_subagent_request`` alone, so
+    a tool-restricted main thread (``claude -p --tools Read,Edit``) is never read as a sub-agent.
 
     ``overrides_problem`` is ``missing`` / ``unreadable`` when the overrides file could not be read as an
     object. That case FAILS CLOSED (coordinator decision): every session is refused with ``exempt_session``,
@@ -426,8 +432,10 @@ def exempt_reason(body: dict, session_id: str | None,
         # (unknown or unreadable evidence counts as main). It reads no overrides file, so it cannot fail closed.
         # A sub-agent call falls through to the checks below. The pin is per thread (cache_cost.conversation_key
         # hashes the thread's first message), so this refusal does not pin a sub-agent's conversation.
+        # MAINLABEL-1: only POSITIVE sub-agent evidence (the markers Claude Code appends to every spawned agent)
+        # lets a call through; a missing Agent launcher does not (a tool-restricted main thread has none).
         try:
-            is_sub = is_subagent_request(body) or is_main_thread(body, parent_main) is False
+            is_sub = is_subagent_request(body)
         except Exception:  # noqa: BLE001
             is_sub = False
         if not is_sub:
@@ -445,12 +453,12 @@ def exempt_reason(body: dict, session_id: str | None,
         if kind is not None and kind != session_kind.KIND_ORGANIC:
             if coord_exempt:
                 return EXEMPT_COORDINATOR, problem
-            # PR-D: coordinator_main exempts the session's MAIN thread only. Same evidence as the sub-agent
-            # branch below; an unknown thread (None) counts as main and stays exempt (fail closed toward Claude).
-            # Known leak (accepted, fails open toward local): a main thread with no Agent/Task launcher in its tools,
-            # or a sub-agent marker in its system prompt, reads as not-main (steps.is_main_thread) and is NOT exempt.
+            # PR-D: coordinator_main exempts the session's MAIN thread only. Positive sub-agent evidence only
+            # (MAINLABEL-1, as the ``main`` branch above); an unknown thread counts as main and stays exempt
+            # (fail closed toward Claude). Before MAINLABEL-1 a main thread with no Agent/Task launcher in its
+            # tools read as not-main here and was NOT exempt (docs/bugs/MAINLABEL-1.md).
             try:
-                is_sub = is_subagent_request(body) or is_main_thread(body, parent_main) is False
+                is_sub = is_subagent_request(body)
             except Exception:  # noqa: BLE001 - unreadable evidence: treat as main, stay on Claude
                 is_sub = False
             if not is_sub:
@@ -497,6 +505,8 @@ def decide_local(body: dict, session: LocalSession) -> LocalDecision:
         return LocalDecision(False, REASON_CLAUDE_MARKER)
     if session.exempt:
         return LocalDecision(False, REASON_EXEMPT_SESSION, session.exempt)
+    if session.exp_off:
+        return LocalDecision(False, REASON_EXP_OFF)
     if session.pinned == PIN_CLAUDE and session.pin_reason in HARD_PIN_REASONS:
         return LocalDecision(False, session.pin_reason)  # PR-C: a verdict (cls_local) never waives these
     if session.pinned == PIN_CLAUDE and not session.cls_local:
@@ -634,6 +644,11 @@ class LocalModeState:
             old, _ = self.pins.popitem(last=False)
             self.pin_reasons.pop(old, None)
             self.turn_pins.pop(old, None)
+
+    def clear_pin(self, key: str) -> None:
+        """Forget the pin of ``key`` (an admission refusal undoing the optimistic local pin of its first call)."""
+        self.pins.pop(key, None)
+        self.pin_reasons.pop(key, None)
 
     def pin_reason_of(self, key: str) -> str | None:
         return self.pin_reasons.get(key)
@@ -863,7 +878,8 @@ def overflow_guard_active(num_ctx: int) -> str | None:
 
     from llm_router.proxy import backends
 
-    if "check_overflow" not in inspect.getsource(backends.OllamaBackend.complete):
+    # ``complete`` wraps ``_complete`` (in-flight accounting for proxy/prefill_gate.py); the guard call lives in the latter.
+    if "check_overflow" not in inspect.getsource(backends.OllamaBackend._complete):
         return "OllamaBackend.complete does not call the overflow guard"
     # The same two numbers check_overflow compares, without calling it: a call
     # that refuses records a fail-open event, and a startup self-test must not

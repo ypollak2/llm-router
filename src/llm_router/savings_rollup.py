@@ -19,10 +19,9 @@ of any day with rows after ``offset``; until the pass has caught up and every ne
 summary it is unavailable and prints ``n/a`` (never a partial sum as a total). A served run spanning
 midnight is attributed to the day it STARTS in, with the toll of its next Claude call even when that call is
 on the next day (D-627): a day's B is computed over the rows of the day before, the day and the day after,
-keeping the runs that start in the day. Baselines (the mean cache write of control calls, see
-``proxy.ledger._write_baselines``) therefore come from that three-day context, not from the whole window:
-a session with < 5 control calls in 3 days uses the 3-day mean of all sessions, where the whole-window estimator
-uses the window mean. That is the remaining difference between the per-day sum and one pass over the window.
+keeping the runs that start in the day. The toll of a run needs only its conversation's prefix and next call, no
+window baseline (``proxy.ledger._rewrite_toll``), so a per-day sum differs from one pass over the window only for a
+run whose prefix lies more than a day before its start.
 The render path (``proxy_parts``) reads no neighbour day: today, a partial day and a day without a stored sum
 are summarised from their own rows (a run is priced with no prefix from the day before).
 A day's summary depends on its neighbours, so a Claude row landing within an hour (EDGE_S) of the midnight day X shares with X-1 or X+1 marks that day
@@ -46,7 +45,7 @@ from pathlib import Path
 from llm_router import paths
 
 ROLLUP_NAME = "savings_rollup.json"
-SCHEMA = 5   # 5: B per start day with day-neighbour context (D-627); 4: per-part C sums, D-626
+SCHEMA = 8   # 8: v2 priced sub-agent conversations only (savings_v2 "Scope", 2026-12-08: main-thread / unknown-thread steps were an unvalidated population), rebuilds v7 stored v2_net values; 7: v2 per-step net per day (savings_v2), rebuilds v6 sums that lack it; 6: per-conversation re-write toll (LEDGER-TOLL-1), rebuilds v5 sums made with the D-612 baseline; 5: B per start day with day-neighbour context (D-627); 4: per-part C sums, D-626
 _ZERO = {"b_net": 0.0, "b_runs": 0, "b_steps": 0, "b_unpriced": 0,
          "c_usd": 0.0, "c_rewritten": 0,
          "c_unpriced": 0,                  # REWRITTEN rows with no price (usage unknown, or a model not in pricing.py)
@@ -54,6 +53,7 @@ _ZERO = {"b_net": 0.0, "b_runs": 0, "b_steps": 0, "b_unpriced": 0,
          "c_unpriced_unknown_model": 0,    # tier rows that are NOT rewrites, model not in the price table
          "c_rw_priced": 0, "c_rw_usd": 0.0, "c_rw_neg_n": 0, "c_rw_neg_usd": 0.0,
          "c_other_n": 0, "c_other_usd": 0.0,
+         "v2_net": 0.0, "v2_steps": 0, "v2_unpriced": 0,   # savings_v2 over the same rows as B (never printed unless validated)
          "dropped": 0, "rows": 0}
 _PAIRS = "c_pairs"   # {"from>to": [n, usd]}: a dict, merged key by key (not in _ZERO: it must not be shared)
 
@@ -102,8 +102,9 @@ def summarize(rows: list[dict], drop_trace: "set[str] | frozenset" = frozenset()
     ``_served_runs`` / ``_net_avoided`` (B) and ``tier_stats`` (C). A row whose ``trace_id`` is in
     ``drop_trace`` is a call ``usage.db`` already counts: dropped first. ``before`` / ``after`` are the rows
     of the neighbouring days (context only): B prices the runs that START in ``rows``, with prefix, next call
-    and baselines read over ``before + rows + after``; the C part and the counts use ``rows`` alone."""
+    read over ``before + rows + after``; the C part and the counts use ``rows`` alone."""
     from llm_router.proxy import ledger as L
+    from llm_router.proxy import savings_v2
 
     from llm_router import ledger_view as lv
 
@@ -122,9 +123,14 @@ def summarize(rows: list[dict], drop_trace: "set[str] | frozenset" = frozenset()
         ctx = _keep(before) + kept + _keep(after)
         runs = [t for t in L._served_runs(ctx) if id(t[0][0]) in own]
         d = L._net_avoided_detail(ctx, only=own)
+        v2 = savings_v2.estimate(ctx, only=own)
     else:
         runs = L._served_runs(kept)
         d = L._net_avoided_detail(kept)
+        v2 = savings_v2.estimate(kept)
+    out["v2_net"] = round(v2["net_usd"], 6)
+    out["v2_steps"] = v2["steps"]
+    out["v2_unpriced"] = v2["unpriced_steps"] + v2["excluded_unknown_usage_steps"]
     net, priced = d["total"], d["n"]
     out["b_net"] = round(net, 6)
     out["b_runs"] = priced
@@ -169,7 +175,7 @@ KEEP_OFFS_DAYS = 3
 HEAD_BYTES = 64 * 1024
 #: A row marks a neighbouring day ``stale`` only when it is a Claude call within this many seconds of the
 #: midnight they share (the only place it can be the next call of a run that started in the neighbour).
-#: Rows deeper in a day move the neighbour's baselines by a rounding amount and do not trigger a rebuild, so
+#: Rows deeper in a day cannot change the neighbour's runs and do not trigger a rebuild, so
 #: yesterday is rebuilt only while today's first hour is written, not on every refresh (review 2026-11-26).
 EDGE_S = 3600.0
 
