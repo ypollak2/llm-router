@@ -150,6 +150,7 @@ REASON_CLASSIFIER_VETO = "classifier_veto"
 #: thread (detail ``subagent_thread``). Never served locally; the pin goes to Claude like any refusal.
 COMBINED_FIRST_TOKEN_S = 30.0  # combined mode default first-token deadline (--hedge-s overrides)
 REASON_EXEMPT_SESSION = "exempt_session"
+REASON_EXP_OFF = "exp_off"  # offload experiment (proxy/offload_experiment.py): this task's sub-agent request stays on Claude
 REASON_COLD_OVER_DEADLINE = "cold_over_deadline"  # P22: this turn only, never pins
 REASON_PREFLIGHT_REFUSED = "preflight_refused"  # combined mode only: local serving off for the process lifetime
 EXEMPT_COORDINATOR = "coordinator_session"
@@ -355,6 +356,8 @@ class LocalSession:
     cls_local: bool = False
     #: PR-C: why the stored claude pin exists (``LocalModeState.pin_reason_of``). Only a HARD_PIN_REASONS value matters here.
     pin_reason: str | None = None
+    #: Offload experiment: a sub-agent request of an ``off`` task. Refused after the exempt check, before any pin.
+    exp_off: bool = False
 
 
 # Fixed experiment salt: stable across requests and proxy restarts.
@@ -502,6 +505,8 @@ def decide_local(body: dict, session: LocalSession) -> LocalDecision:
         return LocalDecision(False, REASON_CLAUDE_MARKER)
     if session.exempt:
         return LocalDecision(False, REASON_EXEMPT_SESSION, session.exempt)
+    if session.exp_off:
+        return LocalDecision(False, REASON_EXP_OFF)
     if session.pinned == PIN_CLAUDE and session.pin_reason in HARD_PIN_REASONS:
         return LocalDecision(False, session.pin_reason)  # PR-C: a verdict (cls_local) never waives these
     if session.pinned == PIN_CLAUDE and not session.cls_local:

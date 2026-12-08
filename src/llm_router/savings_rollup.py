@@ -45,7 +45,7 @@ from pathlib import Path
 from llm_router import paths
 
 ROLLUP_NAME = "savings_rollup.json"
-SCHEMA = 6   # 6: per-conversation re-write toll (LEDGER-TOLL-1), rebuilds v5 sums made with the D-612 baseline; 5: B per start day with day-neighbour context (D-627); 4: per-part C sums, D-626
+SCHEMA = 8   # 8: v2 priced sub-agent conversations only (savings_v2 "Scope", 2026-12-08: main-thread / unknown-thread steps were an unvalidated population), rebuilds v7 stored v2_net values; 7: v2 per-step net per day (savings_v2), rebuilds v6 sums that lack it; 6: per-conversation re-write toll (LEDGER-TOLL-1), rebuilds v5 sums made with the D-612 baseline; 5: B per start day with day-neighbour context (D-627); 4: per-part C sums, D-626
 _ZERO = {"b_net": 0.0, "b_runs": 0, "b_steps": 0, "b_unpriced": 0,
          "c_usd": 0.0, "c_rewritten": 0,
          "c_unpriced": 0,                  # REWRITTEN rows with no price (usage unknown, or a model not in pricing.py)
@@ -53,6 +53,7 @@ _ZERO = {"b_net": 0.0, "b_runs": 0, "b_steps": 0, "b_unpriced": 0,
          "c_unpriced_unknown_model": 0,    # tier rows that are NOT rewrites, model not in the price table
          "c_rw_priced": 0, "c_rw_usd": 0.0, "c_rw_neg_n": 0, "c_rw_neg_usd": 0.0,
          "c_other_n": 0, "c_other_usd": 0.0,
+         "v2_net": 0.0, "v2_steps": 0, "v2_unpriced": 0,   # savings_v2 over the same rows as B (never printed unless validated)
          "dropped": 0, "rows": 0}
 _PAIRS = "c_pairs"   # {"from>to": [n, usd]}: a dict, merged key by key (not in _ZERO: it must not be shared)
 
@@ -103,6 +104,7 @@ def summarize(rows: list[dict], drop_trace: "set[str] | frozenset" = frozenset()
     of the neighbouring days (context only): B prices the runs that START in ``rows``, with prefix, next call
     read over ``before + rows + after``; the C part and the counts use ``rows`` alone."""
     from llm_router.proxy import ledger as L
+    from llm_router.proxy import savings_v2
 
     from llm_router import ledger_view as lv
 
@@ -121,9 +123,14 @@ def summarize(rows: list[dict], drop_trace: "set[str] | frozenset" = frozenset()
         ctx = _keep(before) + kept + _keep(after)
         runs = [t for t in L._served_runs(ctx) if id(t[0][0]) in own]
         d = L._net_avoided_detail(ctx, only=own)
+        v2 = savings_v2.estimate(ctx, only=own)
     else:
         runs = L._served_runs(kept)
         d = L._net_avoided_detail(kept)
+        v2 = savings_v2.estimate(kept)
+    out["v2_net"] = round(v2["net_usd"], 6)
+    out["v2_steps"] = v2["steps"]
+    out["v2_unpriced"] = v2["unpriced_steps"] + v2["excluded_unknown_usage_steps"]
     net, priced = d["total"], d["n"]
     out["b_net"] = round(net, 6)
     out["b_runs"] = priced

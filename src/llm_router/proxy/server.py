@@ -124,6 +124,7 @@ from llm_router.proxy.steps import (
     step_class, step_fields, thread_parent, turn_fields,
 )
 from llm_router import call_identity, session_kind
+from llm_router.proxy import offload_experiment
 from llm_router.proxy import cost_accounting
 from llm_router.proxy.tiers import (
     REASON_DECISION_ERROR, REASON_HAIKU_REWRITE, REWRITE_HAIKU, ClaudeTierPolicy, haiku_block_reason, has_mid_conversation_system_message,
@@ -1369,7 +1370,10 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
             pin_cleared = lm.expire_turn_pin(key, turn_idx)
         stored = lm.pin_of(key)
         pinned = local_mode.PIN_LOCAL if force else stored
-        started_elsewhere = not force and pinned is None and not is_first_call(body) and not lm.seen(key)
+        # Offload experiment: a sub-agent request of an OFF task goes to Claude without any pin (decide_local, reason exp_off).
+        exp_off = not force and offload_experiment.routes_off(row, key_body or body)
+        started_elsewhere = (not force and pinned is None and not is_first_call(body) and not lm.seen(key)
+                             and not exp_off)
         if started_elsewhere:
             # Never migrate a conversation already on Claude (or one this
             # process never saw the start of): its prompt cache lives there.
@@ -1417,7 +1421,7 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
                 key=key, pinned=None if unpin_try or rules_only else pinned, kill_switch=lm.killed(),
                 backend_healthy=not health.is_open(cfg.model), breaker_closed=breaker_ok, breaker_detail=breaker_detail,
                 payload=cap_pl, verdict=None if force or rules_only else cls_decide.veto_of(row),
-                exempt=None if rules_only else exempt, cls_local=cls_local, pin_reason=lm.pin_reason_of(key)))
+                exempt=None if rules_only else exempt, cls_local=cls_local, pin_reason=lm.pin_reason_of(key), exp_off=exp_off))
 
         decision = decide(cap_payload)
         layout_event = None
@@ -1639,7 +1643,7 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
                 return refuse_local(row, decision.reason)
             reason = decision.reason
             row.update(decision=ledger.DECISION_FORWARDED, reason=reason, detail=decision.detail or None)
-            if (vetoed or cold_row is not None or (treatment and reason in {
+            if (vetoed or reason == local_mode.REASON_EXP_OFF or cold_row is not None or (treatment and reason in {
                     local_mode.REASON_BACKEND_UNHEALTHY, "budget_exceeded", "local_queue_timeout", REASON_LOCAL_BUSY,
                     "memory_budget", local_mode.REASON_COLD_OVER_DEADLINE})):
                 # NS-A2: a veto is this turn's, never the conversation's. No pin; remember that the
@@ -2265,6 +2269,7 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
             # classifier decision (filled below, before local_step). Additive keys.
             **cls_decide.static_fields(body, session_id_of(body), turn_k),
         }
+        offload_experiment.stamp(row, body)  # exp_* fields, only for an eligible organic session in-window
         if lm is not None:
             arm = local_mode.pinfix_arm(conversation_key(body, row.get("session_id")))
             if arm is not None:
