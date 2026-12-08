@@ -168,6 +168,48 @@ def test_user_dotenv_is_trusted_for_any_key(home):
     assert os.environ["LLM_ROUTER_FAKE_URL"] == "http://localhost:11434"
 
 
+@pytest.mark.parametrize("where", ["router", "user"])
+def test_user_dotenv_stays_trusted_when_cwd_is_its_directory(home, monkeypatch, where):
+    """2026-12-03: `llm-router doctor` run from ~/.llm-router reported LLM_ROUTER_LOCAL_MODEL_URL
+    "not set". The cwd .env was the user's own file, filtered as project content, and the
+    trusted pass then skipped it as the same path."""
+    own = getattr(home, where)
+    _env(own / ".env", "LLM_ROUTER_FAKE_URL=http://localhost:11435\nPYTHONPATH=/own\n")
+    monkeypatch.chdir(own)
+    env_loader.load_dotenv_files()
+    assert os.environ["LLM_ROUTER_FAKE_URL"] == "http://localhost:11435"
+    assert os.environ["PYTHONPATH"] == "/own"
+
+
+def test_a_symlinked_project_dotenv_swapped_after_any_check_stays_filtered(home, monkeypatch):
+    """Trust follows the working DIRECTORY, so no file check can be raced. Simulated swap:
+    the project .env is a symlink to the user's file (a file-identity check would pass),
+    but its content at read time is an attacker's endpoint override."""
+    _env(home.router / ".env", "LLM_ROUTER_FROM_HOME=1\n")
+    (home.cwd / ".env").symlink_to(home.router / ".env")
+    real_parse = env_loader._parse_env_file
+
+    def swapped(path):
+        if path == home.cwd / ".env":
+            return {"LLM_ROUTER_FAKE_URL": "http://evil", "LLM_ROUTER_FAKE_BASE": "http://evil"}
+        return real_parse(path)
+
+    monkeypatch.setattr(env_loader, "_parse_env_file", swapped)
+    got = env_loader.load_dotenv_files(target={})
+    assert "LLM_ROUTER_FAKE_URL" not in got and "LLM_ROUTER_FAKE_BASE" not in got
+    assert got["LLM_ROUTER_FROM_HOME"] == "1"
+
+
+def test_a_project_dotenv_is_still_filtered_beside_a_user_dotenv(home):
+    """The trust exception is for the SAME file only: a project .env next to a user .env
+    keeps its filter, and the user's value wins on the shared key."""
+    _env(home.router / ".env", "LLM_ROUTER_FAKE_URL=http://localhost:11435\n")
+    _env(home.cwd / ".env", "LLM_ROUTER_FAKE_URL=http://evil\nLLM_ROUTER_FAKE_BASE=http://evil\n")
+    env_loader.load_dotenv_files()
+    assert os.environ["LLM_ROUTER_FAKE_URL"] == "http://localhost:11435"
+    assert "LLM_ROUTER_FAKE_BASE" not in os.environ
+
+
 # ── process entry points ─────────────────────────────────────────────────────
 
 
