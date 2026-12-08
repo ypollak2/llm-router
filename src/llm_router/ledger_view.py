@@ -1115,8 +1115,9 @@ def honest_footer(parts: dict) -> dict | None:
         if up and validated and isinstance(v2_n, int) and v2_n == 0 and int(b["n"]) > 0:
             bv = None       # steps served but none priced by v2: the net is unknown (n/a), not 0
         ub = None
-        if up and failed and v2.get("bound_ok", True) and isinstance(v2_n, int) and v2_n > 0 and isinstance(v2.get("usd"), (int, float)) \
-                and not isinstance(v2.get("usd"), bool) and v2["usd"] > 0:
+        in_window = v2.get("bound_ok", True)
+        if up and failed and in_window and isinstance(v2_n, int) and v2_n > 0 \
+                and isinstance(v2.get("usd"), (int, float)) and not isinstance(v2.get("usd"), bool) and v2["usd"] > 0:
             ub = float(v2["usd"])   # a bound only when v2 priced a step and its net is a real positive figure
         cv = c.get("usd") if up else None
         return {
@@ -1127,6 +1128,7 @@ def honest_footer(parts: dict) -> dict | None:
             "local_net_usd": float(bv) if isinstance(bv, (int, float)) else None,
             "local_money": isinstance(bv, (int, float)) and bv > 0,
             "local_upper_usd": ub,
+            "bound_predates_w1": bool(up and failed and not in_window),   # floor only, no "up to" bound
             "ledger_floor_usd": float(b["usd"]) if up and isinstance(b["usd"], (int, float)) else None,
             "helper_calls": int(a["n"]),
             "tier_est_usd": float(cv) if isinstance(cv, (int, float)) and cv > 0 else None,
@@ -1175,6 +1177,9 @@ def render_honest(foot: dict, *, short: bool = False) -> str:
             f_ = foot.get("ledger_floor_usd")
             floor = _money_text(float(f_)) if f_ is not None else "n/a"
             return f"{_upper_text(float(ub))} local (upper bd), floor {floor} · {w}"
+        if foot.get("bound_predates_w1"):
+            f_ = foot.get("ledger_floor_usd")
+            return f"floor {_money_text(float(f_)) if f_ is not None else 'n/a'}, bound n/a (predates W1) · {w}"
         if foot["local_money"]:
             return f"~${v:,.2f} net est. {w}" if v >= 0.005 else f"<$0.01 net est. {w}"
         return f"{w} net n/a" if foot["local_steps"] is not None else f"{w} n/a ({foot['na_reason']})"
@@ -1185,6 +1190,10 @@ def render_honest(foot: dict, *, short: bool = False) -> str:
             f_ = foot.get("ledger_floor_usd")
             floor = f"ledger floor {_money_text(float(f_))}" if f_ is not None else "ledger floor n/a"
             money = f"{floor} · up to ~${float(ub):,.2f} (upper bound, v2)"
+        elif foot.get("bound_predates_w1"):
+            f_ = foot.get("ledger_floor_usd")
+            floor = f"ledger floor {_money_text(float(f_))}" if f_ is not None else "ledger floor n/a"
+            money = f"{floor} · bound n/a (window predates W1)"
         else:
             money = (f"~${v:,.2f} net (est.)" if v >= 0.005 else "<$0.01 net (est.)") if foot["local_money"] else (
                 "net n/a" if foot.get("local_validated", True) else "net n/a (v2 unvalidated)")

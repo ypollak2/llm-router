@@ -67,3 +67,13 @@ def test_the_constant_is_the_single_source(monkeypatch, tmp_path):
     hits = [str(p.relative_to(SRC)) for p in SRC.rglob("*.py")
             if p.name != "savings_v2.py" and re.search(r"[\"']2026-12-07[\"']", p.read_text(encoding="utf-8"))]
     assert hits == []   # no other module writes the date as a literal: they read the constant
+
+
+def test_a_pre_constant_window_keeps_the_ledger_floor(tmp_path, monkeypatch):
+    monkeypatch.setattr(savings_v2, "VALIDATION", "FAIL")
+    ledger, roll = _roll(tmp_path, {"2026-12-06": (500.0, 90.0), "2026-12-07": (7.0, 1.0)})
+    fig, p = lv.combined_saved(lv.calendar_bounds(7, now=NOW), db_path=tmp_path / "none.db",
+                               proxy_path=ledger, rollup_path=roll)
+    long_ = lv.render_saved(fig, p)
+    assert "ledger floor ~$91.00" in long_ and "bound n/a (window predates W1)" in long_ and "up to" not in long_
+    assert lv.render_saved(fig, p, short=True) == "floor ~$91.00, bound n/a (predates W1) · 7d"
