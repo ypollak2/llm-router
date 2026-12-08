@@ -316,6 +316,11 @@ ENV_REGISTRY: dict[str, tuple[str, str, int]] = {
     # Admission gate (proxy/loop_guard.py local_skip_models, off when unset/empty): comma-separated substrings of the
     # requested model (e.g. "opus") whose runs do not START locally (reason model_skip, never pins).
     "LLM_ROUTER_LOCAL_SKIP_MODELS": ("llm_router", "proxy/loop_guard.py", 1),
+    # Toll gate (proxy/toll_gate.py, off when unset): off | shadow | enforce. Prices the saving of a local run against the
+    # prompt-cache re-write toll of the next Claude call at run START; shadow records the would-be decision on the row,
+    # enforce forwards to Claude with reason toll_gate (never pins). Experimental: the estimate assumes every non-first run
+    # misses the cache, so enforce refuses most runs on long prompts; run shadow first and compare with the ledger.
+    "LLM_ROUTER_LOCAL_TOLL_GATE": ("llm_router", "proxy/toll_gate.py", 1),
     # Cache anchor (proxy/cache_anchor.py, off when unset): after local steps, the first Claude call of the conversation
     # on the same model gets a cache_control breakpoint where the last Claude-served request ended.
     "LLM_ROUTER_CACHE_ANCHOR": ("llm_router", "proxy/cache_anchor.py", 1),
