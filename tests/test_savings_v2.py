@@ -404,3 +404,13 @@ def test_step_after_a_local_without_ts_claims_no_read_even_when_it_precedes_it_i
     after = local(100, size=8_000, appended=True)     # sorts after the no-ts row
     r = est([after, no_ts])
     assert r["unknown_prefix_steps"] == 1 and r["tokens"]["cache_read"] == 0
+
+
+def test_wasted_rule_never_counts_an_out_of_scope_step_of_a_mixed_run():
+    """A run mixing a sub-agent step and a main-thread step keeps its deduction, but only in-scope
+    (priced) steps can be wasted: an out-of-scope step is never priced, so it is never "wasted"."""
+    run = [local(0, conv="x", n=10), local(20, conv="x", n=14, main=True, appended=True),
+           claude(40, conv="x", create=9_000, n_msgs=12)]
+    r = est(run)
+    assert r["steps"] == 1 and r["out_of_scope_steps"] == 1
+    assert r["wasted_steps"] == 0 and r["wasted_usd"] == 0.0   # the main step (n=14 > 12) is out of scope

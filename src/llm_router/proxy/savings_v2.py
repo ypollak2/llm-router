@@ -363,7 +363,8 @@ def estimate(rows: Iterable[dict], *, only: "set[int] | None" = None, k_in: floa
                 if nm is not None:
                     for s in run:
                         sm = _num(s.row.get("n_msgs"))
-                        if s.cost is not None and sm is not None and sm > nm:
+                        # out-of-scope (main / unknown thread) steps are never priced, never wasted
+                        if sub(s.row) and s.cost is not None and sm is not None and sm > nm:
                             c["wasted_steps"] += 1
                             c["_wasted_usd"] += s.cost
         if touched:
