@@ -652,7 +652,7 @@ def test_savings_history_lists_every_source_with_start_n_and_excluded(env, monke
     from llm_router.commands import savings_report
 
     text = savings_report.render_history(NOW)
-    for needle in ("== today ==", "== 7d ==", "== 30d ==", "== since earliest row ==", "A hook/MCP/delegation",
+    for needle in ("== today ==", "== 7d ==", "== since 12-07 ==", "== since earliest row ==", "A hook/MCP/delegation",
                    "B proxy local-served", "C proxy tier rewrite", "unpriced/excluded:", "first row:", "honest footer", "not savings"):
         assert needle in text, needle
 
