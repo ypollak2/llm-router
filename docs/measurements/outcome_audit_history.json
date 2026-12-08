@@ -100,6 +100,22 @@
       "artifact_sha256": "2b5c207eddcb23693b83aee4c6df961452ea99b56451769d621057279b4c7c6d",
       "not_applicable": 1,
       "tolerance_alpha": 0.05
+    },
+    {
+      "release": "16.3.0",
+      "audit_version": 2,
+      "used_rate": 0.4957627118644068,
+      "used": 234,
+      "attempted": 472,
+      "ci95": [
+        0.450874,
+        0.54072
+      ],
+      "window_days": 30,
+      "recorded_at": "2026-12-08T17:56:51.983042+00:00",
+      "artifact_sha256": "6c911ae1d59ad141f6750e795650a1ba55cdffb98bae2d6a938f3b80c08130a7",
+      "not_applicable": 4,
+      "tolerance_alpha": 0.05
     }
   ]
 }
