@@ -52,38 +52,31 @@ def _money(v: float) -> str:
     return f"{'-' if v < 0 else ''}${abs(v):.3f}"
 
 
-def _upper_bound(net_usd: float, floor_usd: float | None) -> str:
-    """The upper-bound bracket of a FAIL verdict, with the evidence the number rests on: the ratio the
-    validation measured (``savings_v2.VALIDATION_SOURCE``, tied to the artifact by
-    tests/test_savings_v2_validation_artifact.py), its N and window, and the day's ledger net printed
-    beside it as the floor. The figure is never labelled "saved": the only nearby wording is the label's
-    "over-states the measured saving", which says the estimate is too high. A caller states the bracket;
-    this only formats the evidence."""
-    from llm_router.proxy import savings_v2
-
-    s = savings_v2.VALIDATION_SOURCE
-    return (f"up to {_money(net_usd)} (upper bound: v2 over-states the measured saving "
-            f"{float(s['ratio_pred_over_measured']):.2f}x, D-OFF1 N={s['n_pairs']} pairs {s['window']}, "
-            f"{s['artifact']}; ledger floor {'n/a' if floor_usd is None else _money(floor_usd)})")
+def _upper_bound(net_usd: float) -> str:
+    """The upper-bound bracket of a FAIL verdict: ``up to $X.XXX (upper bound)`` (owner decision
+    2026-12-08: no evidence bracket, no ledger floor in the text — the floor stays in the --json record's
+    ``net_saving_usd`` / ``runs`` / ``toll_usd``). The figure is never labelled "saved". A caller states
+    the bracket; this only formats it."""
+    return f"up to {_money(net_usd)} (upper bound)"
 
 
-def _v2_label(validation: str, net_usd=None, floor_usd=None, *, steps: int | None = None) -> str:
-    """The bracket the v2 line ends with. PASS: ``validated``. FAIL: the upper bound of
-    :func:`_upper_bound` when the v2 net is a real positive figure (``floor_usd`` None = the ledger priced
-    no run, printed ``n/a``); with a zero or negative net (or nothing v2 priced) there is no bound to state,
-    so the line keeps the net and the UNVALIDATED label. Any other verdict keeps the UNVALIDATED label."""
+def _v2_label(validation: str, net_usd=None, *, steps: int | None = None) -> str:
+    """The bracket the v2 line ends with. PASS: ``validated``. FAIL: ``up to $X (upper bound)``
+    (:func:`_upper_bound`) when the v2 net is a real positive figure; with a zero or negative net (or
+    nothing v2 priced) there is no bound to state, so the line keeps the net and the UNVALIDATED label.
+    Any other verdict keeps the UNVALIDATED label."""
     if validation == "PASS":
         return "validated"
     if validation == "FAIL":
         if _is_positive(net_usd) and steps:
-            return _upper_bound(float(net_usd), floor_usd)
+            return _upper_bound(float(net_usd))
         return UNVALIDATED_LABEL + " (validation FAIL; no upper-bound figure: v2 net is not positive)"
     return UNVALIDATED_LABEL
 
 
-def _v2_line(day: str, est: dict, floor_usd: float | None = None) -> str:
+def _v2_line(day: str, est: dict) -> str:
     tk = est["tokens"]
-    tail = _v2_label(est["validation"], est["net_usd"], floor_usd, steps=est["steps"])
+    tail = _v2_label(est["validation"], est["net_usd"], steps=est["steps"])
     money = tail if _upper_bound_shown(est) else f"net ${est['net_usd']:.3f} [{tail}]"
     line = (f"{day} v2: Claude-equivalent tokens {int(tk['total']):,} (read {int(tk['cache_read']):,} / "
             f"write {int(tk['cache_write']):,} / out {int(tk['output']):,}) over {est['steps']} local steps "
@@ -199,7 +192,7 @@ def render(rec: dict) -> str:
         return f"{rec['day']} (UTC, {span}): no rows"
     out = [_day_line(rec)]
     if rec.get("v2") is not None:
-        out.append(_v2_line(rec["day"], rec["v2"], rec["net_saving_usd"] if rec["runs"] else None))
+        out.append(_v2_line(rec["day"], rec["v2"]))
     return "\n".join(out)
 
 
@@ -209,13 +202,13 @@ def _day_line(rec: dict) -> str:
     def pct(v):
         return "n/a" if v is None else f"{v:.1f}%"
 
+    # Owner decision 2026-12-08: no ledger-net-saving figure in the text (it is the ledger floor of the
+    # saving story; --json and the --append record keep ``net_saving_usd`` / ``runs`` / ``toll_usd``).
     return (f"{rec['day']} (UTC, {span}): real traffic {rec['rows']} proxy calls, local {rec['local']} "
             f"({pct(rec['local_pct'])}); sub-agent calls {rec['sub_calls']}, local {rec['sub_local']} "
             f"({pct(rec['sub_local_pct'])}), sub-agent convs {rec['sub_convs']} with any local "
             f"{rec['sub_convs_any_local']}; sub-agent fallbacks {rec['sub_fallbacks'] or 0}; "
-            f"Claude cost ${rec['claude_cost_usd']:.2f}; ledger net saving ${rec['net_saving_usd']:.3f} "
-            f"(runs n={rec['runs']}, toll ${rec['toll_usd']:.3f}, excluded {rec['excluded_unknown_usage']}) "
-            "[estimate: ledger prices each local run as ONE deferred call]")
+            f"Claude cost ${rec['claude_cost_usd']:.2f}")
 
 
 def _recorded_days(path: Path) -> set[str]:

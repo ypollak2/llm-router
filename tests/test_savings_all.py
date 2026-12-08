@@ -566,10 +566,11 @@ def test_unvalidated_v2_prints_no_local_money_on_either_surface(env, monkeypatch
     assert "steps served" in field["text"]                                    # the step counts stay
 
 
-def test_fail_v2_prints_the_upper_bound_beside_the_floor_on_both_surfaces(env, monkeypatch):
-    """D-SV2-1: the FAIL verdict prints the v2 net as an UPPER BOUND next to the ledger floor, on the
-    status line and on the savings field, and never as "saved". Both figures come from the rollup's stored
-    per-day sums (the money path never re-reads proxy rows), so ``money_floor`` is B's stored net."""
+def test_fail_v2_prints_only_the_upper_bound_on_both_surfaces(env, monkeypatch):
+    """D-SV2-1 + owner decision 2026-12-08: the FAIL verdict prints the v2 net as ``up to $X (upper bound)``
+    on the status line and on the savings field, never as "saved" and never with the ledger floor in the
+    text. Both figures come from the rollup's stored per-day sums (the money path never re-reads proxy
+    rows); the segment dict still carries ``money_floor`` (B's stored net) for JSON readers."""
     from llm_router.proxy import savings_v2
     monkeypatch.setattr(savings_v2, "VALIDATION", "FAIL")
     state = _state(env)
@@ -579,9 +580,11 @@ def test_fail_v2_prints_the_upper_bound_beside_the_floor_on_both_surfaces(env, m
     _, parts = lv.combined_saved(lv.resolve("today", now=NOW), db_path=env["db"], proxy_path=env["ledger"],
                                  rollup_path=env["rollup"])
     foot = lv.honest_footer(parts)
-    assert seg["money"] == f"{lv._upper_text(foot['local_upper_usd'])} local (upper bd)"
-    assert seg["money_floor"] == lv._money_text(parts["B"]["usd"])   # the floor is B's stored net
-    assert "ledger floor" in field["text"] and "(upper bound, v2)" in field["text"], field["text"]
+    assert seg["money"] == f"{lv._upper_text(foot['local_upper_usd'])} (upper bound)"
+    assert "floor" not in seg["money"]                               # (b) no floor in the status-line text
+    assert seg["money_floor"] == lv._money_text(parts["B"]["usd"])   # the floor is B's stored net, dict only
+    assert foot["ledger_floor_usd"] == parts["B"]["usd"]             # (d) the footer dict keeps it
+    assert "(upper bound)" in field["text"] and "floor" not in field["text"], field["text"]
     assert "saved" not in field["text"].replace("not savings", "")
     assert "saved" not in seg["money"]
 

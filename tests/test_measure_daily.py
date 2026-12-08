@@ -79,15 +79,21 @@ def test_exclude_file_changes_the_set(home, capsys):
 
 
 def test_text_line(home, capsys):
+    """Owner decision 2026-12-08: the text line carries Claude cost only; the ledger net saving (the
+    floor of the saving story) is gone from the text and stays in --json."""
     _, out = _run(capsys, "2026-11-01")
     assert out.startswith("2026-11-01 (UTC, full day): real traffic 5 proxy calls")
-    assert "ledger net saving" in out and "toll" in out
+    day = out.splitlines()[0]                                  # the v2 line's own "toll" is not the ledger's
+    assert day.endswith("Claude cost $1.50"), day
+    assert "ledger net saving" not in out and "floor" not in out and "runs n=" not in out, out
+    rec = json.loads(_run(capsys, "2026-11-01", "--json")[1])
+    assert {"net_saving_usd", "runs", "toll_usd"} <= rec.keys()   # ... and --json keeps them
 
 
-def test_v2_line_shows_the_upper_bound_next_to_the_ledger_floor_when_fail(home, capsys):
-    """D-SV2-1: with the validation at FAIL the v2 net is an UPPER BOUND shown next to the ledger floor,
-    carrying the ratio, its N, its window and the artifact. "saved" appears nowhere in the line.
-"""
+def test_v2_line_shows_the_upper_bound_only_when_fail(home, capsys):
+    """D-SV2-1 + owner decision 2026-12-08: with the validation at FAIL the v2 net is an UPPER BOUND,
+    printed ``up to $X.XXX (upper bound)`` — no evidence bracket, no ledger floor in the text. The floor
+    stays in --json (``net_saving_usd``). "saved" appears nowhere in the line."""
     _priced_ledger(home)
     code, out = _run(capsys, "2026-11-01")
     lines = out.strip().splitlines()
@@ -97,12 +103,10 @@ def test_v2_line_shows_the_upper_bound_next_to_the_ledger_floor_when_fail(home, 
     assert v2.startswith("2026-11-01 v2: Claude-equivalent tokens "), v2
     assert " over " in v2 and " local steps in " in v2 and " convs" in v2
     assert "gross $" in v2, v2
-    src = savings_v2.VALIDATION_SOURCE
-    assert "up to $" in v2 and "(upper bound: v2 over-states the measured saving " in v2, v2
-    assert f"{float(src['ratio_pred_over_measured']):.2f}x" in v2 and f"N={src['n_pairs']} pairs" in v2
-    assert src["window"] in v2 and src["artifact"] in v2, v2
-    floor = json.loads(_run(capsys, "2026-11-01", "--json")[1])["net_saving_usd"]
-    assert f"ledger floor {'-' if floor < 0 else ''}${abs(floor):.3f})" in v2, (floor, v2)
+    rec = json.loads(_run(capsys, "2026-11-01", "--json")[1])
+    assert v2.endswith(f"up to ${rec['v2']['net_usd']:.3f} (upper bound)"), (v2, rec["v2"]["net_usd"])
+    assert "ledger floor" not in v2 and "floor" not in v2, v2
+    assert {"net_saving_usd", "runs", "toll_usd"} <= rec.keys()          # the floor lives on, in --json
     assert "saved" not in v2, v2
 
 
@@ -132,7 +136,7 @@ def test_v2_line_of_a_zero_or_negative_net_states_no_bound(home, capsys, monkeyp
         {"ts": D1, "session_id": "s9", "served_by": "local", "is_main_thread": True}) + "\n")
     code, out = _run(capsys, "2026-11-01")
     v2 = out.strip().splitlines()[1]
-    assert code == 0 and "up to $" not in v2 and "upper bound:" not in v2, v2
+    assert code == 0 and "up to $" not in v2 and "(upper bound)" not in v2, v2
     assert "net $0.000 [" in v2 and "UNVALIDATED" in v2 and "validation FAIL" in v2, v2
 
 
