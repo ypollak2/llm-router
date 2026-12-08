@@ -227,6 +227,33 @@ def test_statusline_money_is_the_today_oracle(six, monkeypatch):
     assert n24 != est_n and f"helper calls {n24} (not savings)" not in line, line
 
 
+def test_statusline_prints_the_upper_bound_and_the_floor_never_saved(tmp_path_factory):
+    """D-SV2-1: the shell renders a cached segment carrying the v2 upper bound (``money``) and the ledger
+    floor (``money_floor``) as ``<= ~$X local (upper bd) floor ~$Y``, and never says "saved". The segment
+    is synthetic (written the way the refresher writes it), so this checks the shell's render of it."""
+    import os
+    import time
+
+    from llm_router import statusline_segments as ss
+
+    fake = tmp_path_factory.mktemp("fakehome_ub")
+    state = fake / ".llm-router"
+    state.mkdir()
+    seg = {"v": str(ss.SCHEMA), "written": str(int(time.time())), "money": "<= ~$41.53 local (upper bd)",
+           "money_floor": "-<$0.01", "money_n": "12", "money_unit": "steps", "money_win": "today"}
+    ss.write_cache(str(state), "s-ub", seg)
+    env = {"HOME": str(fake), "LLM_ROUTER_HOME": str(state), "TZ": TZNAME, "NO_COLOR": "1",
+           "PATH": os.environ.get("PATH", ""), "LLM_ROUTER_STATUS_MODE": "full",
+           "PYTHONPATH": guard_pythonpath(os.pathsep.join(p for p in (str(Path(__import__("llm_router").__file__).resolve().parent.parent), os.environ.get("PYTHONPATH")) if p))}
+    stdin = json.dumps({"session_id": "s-ub", "cwd": "/fixture/proj", "model": {"id": "fixture"}})
+    r = subprocess.run(["bash", str(HOOKS / "statusline-command.sh")], input=stdin, env=env,
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    line = ANSI.sub("", r.stdout)
+    assert "<= ~$41.53 local (upper bd) floor -<$0.01\u00b7today n=12 steps" in line, line
+    assert "saved" not in line, line
+
+
 def test_statusline_legacy_flag_restores_verified_segment(six, monkeypatch):
     monkeypatch.setenv("LLM_ROUTER_FOOTER_LEGACY", "1")
     line = _statusline(six)

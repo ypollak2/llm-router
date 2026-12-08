@@ -1,0 +1,141 @@
+{
+ "verdict": "FAIL",
+ "estimator": "src/llm_router/proxy/savings_v2.py (K_IN 1.41, K_OUT 1.33, F_FIRST 0.15; commit 38c40414)",
+ "preregistration": "savings-v2 audit PREREG.md, frozen 2026-12-07T20:54:01Z, before any estimator code existed",
+ "validator": "independent sub-agent (not the author); script validation/validate.py in the savings-v2 audit directory",
+ "ground_truth": {
+  "name": "D-OFF1 sub-agent offload paired A/B",
+  "window": "2026-12-07 10:25-12:10Z",
+  "n_pairs": 20,
+  "measured_saving_usd": 5.435666,
+  "measured_subagent_saving_usd": 5.086077,
+  "source": "~/.llm-router/proxy_calls.jsonl rows of the 40 A/B sessions, frozen copy sha256 7680ce007776506f41c2f9a40cb7d8934fe51cc19c6892897a160330ffb62ff3"
+ },
+ "check1_aggregate": {
+  "predicted_usd": 7.9759,
+  "ratio_pred_over_measured": 1.467,
+  "ci95": [
+   1.185,
+   1.842
+  ],
+  "bar": "0.80<=ratio<=1.20",
+  "pass": false
+ },
+ "check2_rank": {
+  "spearman_vs_subagent_saving": 0.4932,
+  "bar": ">=0.5",
+  "pass": false,
+  "spearman_vs_total_saving_reported": 0.3549
+ },
+ "check3": {
+  "D-OFF1 OFF+ON": {
+   "label": "D-OFF1 OFF+ON (40 non-pilot sessions)",
+   "N": 231,
+   "sum_pred": 19.092044633599997,
+   "sum_actual": 5.604383,
+   "ratio": 3.4066273903121886,
+   "median_abs_rel_err": 3.400705902079141,
+   "skipped": {},
+   "appended_only_of_targets": {
+    "None": 230,
+    "True": 1
+   },
+   "pass_ratio": false,
+   "pass_median": false,
+   "pass_N": true,
+   "PASS": false
+  },
+  "D-OFF1 OFF only": {
+   "label": "D-OFF1 OFF arm only (20 sessions)",
+   "N": 226,
+   "sum_pred": 18.5414326286,
+   "sum_actual": 5.34523,
+   "ratio": 3.468781068092486,
+   "median_abs_rel_err": 3.389841230999954,
+   "skipped": {},
+   "appended_only_of_targets": {
+    "None": 226
+   },
+   "pass_ratio": false,
+   "pass_median": false,
+   "pass_N": true,
+   "PASS": false
+  },
+  "D-OFF1 ON only": {
+   "label": "D-OFF1 ON arm only (20 sessions)",
+   "N": 5,
+   "sum_pred": 0.550612005,
+   "sum_actual": 0.25915299999999997,
+   "ratio": 2.1246599692073795,
+   "median_abs_rel_err": 4.214263483954314,
+   "skipped": {},
+   "appended_only_of_targets": {
+    "None": 4,
+    "True": 1
+   },
+   "pass_ratio": false,
+   "pass_median": false,
+   "pass_N": false,
+   "PASS": false
+  },
+  "D-MT1": {
+   "label": "D-MT1 (32 analysed sessions, BASE+DELEG)",
+   "N": 24,
+   "sum_pred": 1.94556263,
+   "sum_actual": 0.5146569999999999,
+   "ratio": 3.7803092739436175,
+   "median_abs_rel_err": 46.85602771257588,
+   "skipped": {},
+   "appended_only_of_targets": {
+    "True": 7,
+    "None": 17
+   },
+   "pass_ratio": false,
+   "pass_median": false,
+   "pass_N": false,
+   "PASS": false
+  },
+  "organic": {
+   "label": "organic 2026-12-01..12-07 UTC (excl A/B, research, overrides)",
+   "N": 777,
+   "sum_pred": 303.57025347632344,
+   "sum_actual": 47.291787000000056,
+   "ratio": 6.419090348104695,
+   "median_abs_rel_err": 8.298419161131834,
+   "skipped": {
+    "no_size": 3440,
+    "usage_unknown": 11,
+    "actual_zero_excluded_from_median": 1
+   },
+   "appended_only_of_targets": {
+    "None": 748,
+    "False": 7,
+    "True": 23
+   },
+   "pass_ratio": false,
+   "pass_median": false,
+   "pass_N": true,
+   "PASS": false,
+   "row_filters": {
+    "window": 12241,
+    "research_kind": 884,
+    "ab_or_override_session": 2600,
+    "kept_context_rows": 8757,
+    "sessions": 34
+   },
+   "note": "IN-SAMPLE: organic rows overlap the K_IN calibration data (751 rows, same window/filters).",
+   "sessions_in_excl": {
+    "off": 44,
+    "mt": 68,
+    "overrides": 35
+   }
+  }
+ },
+ "check3_gate": {
+  "D-OFF1 (combined AND OFF-only)": false,
+  "D-MT1": false,
+  "organic": false
+ },
+ "known_cause": "local trajectories take about 2x the steps of Claude ones (9.3 vs 4.5 steps per sub-agent conversation, D-OFF1) and v2 re-prices every local step, so it over-states the saving; correcting it needs a trajectory-length model fitted outside D-OFF1 (parked). Backtest: appended_only is absent on Claude-served rows, so the cache-read rule never fires there.",
+ "consequence": "savings_v2.VALIDATION = FAIL: measure --daily prints the v2 line as an unvalidated estimate; footer/status line show no local $ saving."
+}
