@@ -834,6 +834,18 @@ local Q&A model served after a non-local entry was skipped or failed (D-116). Bo
 DEFAULT: NULL = the row predates the column or its writer keeps no skip list (hooks, direct
 path). It is reported as ``unknown``, never as ``[]`` or 0, which would assert "nothing skipped"."""
 
+MIGRATE_ADD_HOST_ATTRIBUTION = [
+    "ALTER TABLE usage ADD COLUMN host TEXT",
+    "ALTER TABLE usage ADD COLUMN session_kind TEXT",
+    "ALTER TABLE routing_decisions ADD COLUMN host TEXT",
+    "ALTER TABLE routing_decisions ADD COLUMN session_kind TEXT",
+]
+"""PARITY-MCP-ATTRIBUTION: the host (``call_identity.canonical_host`` of the MCP
+``clientInfo.name``; ``mcp:<name>`` for an unknown client) and the session kind
+(``organic`` / ``research`` / ``harness`` / ``headless``) behind a row. Additive, nullable,
+no default: NULL = the row predates the column, was written outside an MCP call, or the
+client sent no ``clientInfo`` / no kind is known. Ids and enums only."""
+
 MIGRATE_ADD_TASK_TYPE_RAW = [
     "ALTER TABLE usage ADD COLUMN task_type_raw TEXT",
     "ALTER TABLE routing_decisions ADD COLUMN task_type_raw TEXT",
@@ -1294,6 +1306,7 @@ async def _get_db() -> aiosqlite.Connection:
         + MIGRATE_USAGE_ADD_REASON
         + MIGRATE_ADD_TASK_IDENTITY
         + MIGRATE_ADD_TASK_TYPE_RAW
+        + MIGRATE_ADD_HOST_ATTRIBUTION
         + MIGRATE_ROUTING_DECISIONS_ADD_SKIP_CAUSES
         # Defined in v6.2 and never applied: compression_stats was declared,
         # log_compression_stat wrote to it, and the table did not exist. The
@@ -1451,9 +1464,11 @@ async def log_usage(
 
     # P0.8: never NULL. A row whose session cannot be resolved says so (``unknown:<door>``),
     # which G3 counts as missing; it is not a guessed session.
-    ledger_sid = ((_call_identity.call_session_id() if session_id is None
+    ledger_sid = ((_call_identity.ledger_call_session_id() if session_id is None
                    else _call_identity.ledger_session_id(session_id))
                   or _call_identity.unknown_session())
+    row_host = _call_identity.current_host()
+    row_kind = _call_identity.current_session_kind(ledger_sid)
     row_task_id, row_trace_id = _row_identity(ledger_sid, task_id, trace_id)
     db = await _get_db()
     try:
@@ -1494,8 +1509,8 @@ async def log_usage(
                input_tokens, output_tokens, cost_usd, latency_ms, success,
                user_id, project_id, correlation_id, complexity,
                baseline_model, potential_cost_usd, saved_usd, is_simulated,
-               session_id, task_type_raw, reason, task_id, trace_id)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+               session_id, task_type_raw, reason, task_id, trace_id, host, session_kind)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 response.model,
                 response.provider,
@@ -1519,6 +1534,8 @@ async def log_usage(
                 (reason or None),
                 row_task_id,
                 row_trace_id,
+                row_host,
+                row_kind,
             ),
         )
         await db.commit()
@@ -2323,8 +2340,10 @@ async def log_routing_decision(
         # MCP call's own session, else the explicit ``unknown:<door>`` (G3: missing).
         from llm_router import call_identity as _ci_rd
 
-        _rd_session_id = (_ci_rd.ledger_session_id(session_id) or _ci_rd.call_session_id()
+        _rd_session_id = (_ci_rd.ledger_session_id(session_id) or _ci_rd.ledger_call_session_id()
                           or _ci_rd.unknown_session())
+        _rd_host = _ci_rd.current_host()
+        _rd_kind = _ci_rd.current_session_kind(_rd_session_id)
         await db.execute(
             """INSERT INTO routing_decisions
                (prompt_hash, task_type, profile, classifier_type, classifier_model,
@@ -2336,8 +2355,8 @@ async def log_routing_decision(
                 provenance, capabilities_json, shadow_tier, session_id, tool_use_id,
                 task_type_raw, layer, confidence, reason, abstain, engine_version,
                 policy_id, policy_stage, grade_basis, inventory_sig, task_id, trace_id,
-                skipped_json, served_by_last_resort)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                skipped_json, served_by_last_resort, host, session_kind)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 _prompt_hash(prompt),
                 task_type,
@@ -2377,6 +2396,8 @@ async def log_routing_decision(
                 row_trace_id,
                 _skip_causes.to_json(skipped),
                 None if served_by_last_resort is None else (1 if served_by_last_resort else 0),
+                _rd_host,
+                _rd_kind,
             ),
         )
         await db.commit()

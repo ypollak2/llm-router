@@ -1007,6 +1007,14 @@ def run_full(interactive: bool = True, flags: list[str] | None = None, *,
                 "(wire one with `llm-router install --host <name>`)"
             )
 
+    # ── Copied hooks that drifted from this release (the host keeps running the old copy) ──
+    try:
+        from llm_router import hook_drift
+        for _msg in hook_drift.refresh_drifted():
+            print(f"  {_green('✓')}  {_msg}")
+    except Exception as e:  # noqa: BLE001 -- install must not fail on a refresh
+        print(_warn(f"hook refresh failed: {e}"))
+
     # ── Seats: which subscriptions are logged in (drives the free bucket) ──
     # Three steps, each with its own label, so a failure names what failed (MAP-FIX-2f).
     # None of them may fail install: say it, as doctor does, then go on.
