@@ -1025,30 +1025,6 @@ class Summary:
         """The one printed ledger line (``ledger_view.format_line``); empty without a ledger."""
         return self.ledger.line() if self.ledger is not None else ""
 
-    def headline(self) -> str:
-        """BOTH figures, side by side, so routing activity is visible instead
-        of buried under a $0.00 verified headline (a window with real routing
-        traffic but zero confirmed-used rows previously rendered as if
-        nothing had happened).
-
-        Internal/debug use only (``doctor``). 2026-09-27 product decision:
-        no user-facing surface prints "verified"/"unverified" any more — see
-        :meth:`display` / :meth:`compact`, which every user-facing surface
-        (status, savings-report, gain, the MCP gain view, the statusline,
-        the Stop line) calls instead. The verified/unverified split is still
-        computed here and stays available to ``doctor`` so nothing is lost,
-        it is just no longer shown to the user by default."""
-        parts = [
-            f"verified ${self.realized_usd:,.2f} (n={self.realized_n})",
-            f"unverified estimate ${self.unverified_usd:,.2f} (n={self.unverified_n})",
-        ]
-        if self.unmeasured_n:
-            parts.append(f"unmeasured n={self.unmeasured_n}")
-        return (
-            " · ".join(parts)
-            + f" · baseline {self.baseline_model} · routed n={self.routed_n}"
-        )
-
     def display(self) -> str:
         """THE single user-facing money string for "longer" surfaces —
         ``llm-router status``, ``savings-report``, ``gain``, and the MCP

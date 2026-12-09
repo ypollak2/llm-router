@@ -46,7 +46,6 @@ from llm_router.savings import (
     SURFACES,
     CanonicalSavings,
     canonical_savings,
-    label_money,
     net_saved,
 )
 
@@ -269,18 +268,25 @@ def test_an_empty_window_reports_its_denominator(monkeypatch, tmp_path):
 # ── R7: no bare money strings ─────────────────────────────────────────────
 
 def test_every_rendered_figure_carries_its_qualifier():
+    """UX-MONEY-1 supersedes R7's "every dollar figure carries its qualifier": there is now ONE
+    figure, and it is not an avoided amount. ``label_money`` ("$X.XX real dollars avoided vs
+    <model> (n=N)") is deleted, so the qualifier test has nothing left to qualify — what survives is
+    that ``headline()`` prints only the upper bound and names neither a baseline nor an amount."""
     s = CanonicalSavings(
         window="today", baseline_equivalent_avoided_usd=5.0,
         routing_overhead_usd=1.0, real_dollars_avoided_usd=4.0,
         baseline_model="claude-opus-4", n_rows=12,
         provenance_filtered=True, under_subscription=False, source="test",
     )
-    for rendered in (s.headline(), label_money(4.0, s)):
-        assert "claude-opus-4" in rendered, f"no baseline named: {rendered}"
-        assert "n=12" in rendered, f"no denominator: {rendered}"
-    assert "avoided" in label_money(4.0, s), "no qualifier"
+    import llm_router.savings as savings
+
+    assert not hasattr(savings, "label_money"), "R7's qualified-dollar label came back"
     head = s.headline()
-    assert "4.00" not in head and "real dollars" not in head          # UX-MONEY-1: only the bound
+    for banned in ("4.00", "5.00", "real dollars", "avoided"):
+        assert banned not in head, f"{banned!r} in {head!r}"
+    # the bound carries its own denominator, so ``n=`` stays; the baseline model
+    # is named once, beside the bound it is not a comparison against
+    assert "n=12" in head and "claude-opus-4" in head
 
 
 def test_the_subtraction_is_delegated_not_reimplemented():

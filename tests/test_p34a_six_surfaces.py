@@ -547,14 +547,19 @@ def test_spent_carries_n_and_window_or_is_na(six):
     assert "- **Spent:** n/a (no usage database)" in md, md
 
 
-def test_lineage_counterfactual_names_its_source_n_and_window(six):
+def test_lineage_counterfactual_is_not_printed_as_money(six):
+    """UX-MONEY-1: the always-premium counterfactual (and its percentage) is a field, not text. The
+    count it was computed over still names its source, n and window."""
     md = _summary_markdown()
-    line = next(ln for ln in md.splitlines() if "always-premium" in ln)
-    assert "lineage.db estimate" in line and "n=3" in line and "24h" in line, line
+    assert "always-premium" not in md and "Savings vs" not in md and "dollars avoided" not in md
+    line = next(ln for ln in md.splitlines() if ln.startswith("- **Classified (n):**"))
+    assert "lineage.db" in line and "3" in line and "24h" in line, line
 
 
-def test_a_negative_saving_renders_signed_not_clamped(six):
-    """rv-613: a loss prints with its sign on the summary surface (markdown and terminal)."""
+def test_a_negative_saving_stays_signed_in_the_field_and_prints_no_money(six):
+    """rv-613 / UX-MONEY-1: a loss keeps its sign in ``savings_usd`` and ``_fmt_cost`` (a JSON reader
+    and the spend cells need it), but neither the markdown nor the terminal panel prints a signed
+    always-premium figure or a percentage."""
     from rich.console import Console
 
     from llm_router.agents import SessionStore
@@ -568,13 +573,13 @@ def test_a_negative_saving_renders_signed_not_clamped(six):
                      "host": "h", "cost_usd": 5.0, "input_tokens": 100, "output_tokens": 100}]
 
     data = summary.collect(_Loss(), SessionStore(), since_seconds=86400.0)
-    assert data.savings_usd < 0
+    assert data.savings_usd < 0 and data.savings_pct < 0
     md = summary.render_markdown(data)
-    line = next(ln for ln in md.splitlines() if "always-premium" in ln)
-    assert "**-$" in line and "(-" in line, line          # signed amount and signed percentage
+    assert "always-premium" not in md and "≈" not in md and "%" not in md.split("## Spend pattern")[0]
     console = Console(record=True, width=200)
     summary.render(data, console=console)
-    assert "≈-$" in console.export_text()
+    text = console.export_text()
+    assert "always-premium" not in text and "≈" not in text
 
 
 # -- P3.1-7: judge figures ride on the ledger window; every surface that prints them agrees ----------

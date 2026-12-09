@@ -39,7 +39,6 @@ __all__ = [
     "canonical_savings",
     "SURFACES",
     "Surface",
-    "label_money",
     "VERIFIED_HOSTS",
     "VERIFIED_SAVED_SQL",
     "UNVERIFIED_SAVED_SQL",
@@ -48,7 +47,6 @@ __all__ = [
     "REALIZED_MODE",
     "ELIGIBLE_TURN_PRED_SQL",
     "VERIFIED_CALLS_SQL",
-    "unverified_note",
     "savings_split_sql",
     "is_verified_saving",
     "under_subscription",
@@ -196,15 +194,9 @@ def savings_split_sql(columns) -> tuple[str, str, str]:
         return VERIFIED_SAVED_SQL, UNVERIFIED_SAVED_SQL, UNVERIFIED_CALLS_SQL
     return "0", "estimated_claude_cost_saved", "1"
 
-def unverified_note(usd: float, n: int) -> str:
-    """The label every surface prints beside a verified figure. "" when nothing
-    is unverified, so a surface never shows a "+ $0.00" line."""
-    if not usd:
-        return ""
-    amount = f"${usd:.2f}" if abs(usd) >= 0.01 else f"${usd:.4f}"
-    # "unverified" = MCP/gateway/sdk/agentic or pre-gate: nobody observed the
-    # output replace a Claude turn. Short, because it sits inside status panels.
-    return f"+ {amount} unverified, n={n}"
+# ``unverified_note`` ("+ $X unverified, n=N") was here until UX-MONEY-1 (owner
+# decision 2026-12-08): no text surface may print that split as money. The
+# VERIFIED_/UNVERIFIED_ SQL above still classifies rows; only the label is gone.
 
 
 def net_saved(baseline_usd: float, actual_usd: float) -> float:
@@ -535,30 +527,21 @@ SURFACES: tuple[Surface, ...] = (
             "(UX-MONEY-1); the raw figure nets against spend, not overhead"),
     Surface("cli_team", "commands/team.py:_run_team", False,
             "cost.get_team_savings — filtered, gross; broadcast to Slack"),
-    Surface("terminal_session_summary", "observability/summary.py:_verified_and_unverified_strings", False,
+    Surface("terminal_session_summary", "observability/summary.py:_bound_line", False,
             "PR5: does not call canonical_savings() (that reads claude_usage/"
             "codex_usage/gemini_usage, a DIFFERENT table with no realized-vs-"
-            "discarded provenance). P3.4-A: verified/unverified dollars, executed-by-provider "
-            "and the mix come from ledger_view (sync stdlib sqlite3, read-only, no DB-creation "
-            "side effect), the same figures dashboard_data.summary prints for the same window; "
-            "shown beside the lineage-derived baseline-equivalent estimate (a routing-decision "
-            "counterfactual, not a verified saving), never instead of it", ledger_view=True),
+            "discarded provenance). UX-MONEY-1: the only money it prints is "
+            "ledger_view.upper_bound for the panel's window (the verified/unverified dollars and the "
+            "baseline counterfactual stay fields, never text); executed-by-provider and the "
+            "mix come from ledger_view (sync stdlib sqlite3, read-only, no DB-creation side effect)",
+            ledger_view=True),
     Surface("cli_kpi_o1", "commands/kpi.py:_o1_quota_avoided", False,
             "O1's estimate is dashboard_data.summary -> ledger_view (P3.4-A); the "
             "reconciled branch reads the proxy ledger's real per-call usage instead", ledger_view=True),
 )
 
 
-def label_money(amount_usd: float, s: CanonicalSavings) -> str:
-    """R7. A dollar figure with its qualifier, or nothing.
-
-    There is no way to render a bare amount through this module. That is the
-    point: the audit found money strings whose meaning lived only in the head
-    of whoever wrote the surface.
-    """
-    kind = (
-        "real dollars avoided"
-        if not s.under_subscription
-        else "baseline-equivalent avoided (subscription: no cash changed hands)"
-    )
-    return f"${amount_usd:.2f} {kind} vs {s.baseline_model} (n={s.n_rows})"
+# ``label_money`` ("$X.XX real dollars avoided vs <model> (n=N)") was here until
+# UX-MONEY-1 (owner decision 2026-12-08): no text surface may print an avoided
+# dollar figure, however qualified. R7's invariant now lives in one place:
+# ``CanonicalSavings.headline()`` prints the upper bound, or nothing.

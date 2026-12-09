@@ -34,7 +34,9 @@ SRC = REPO / "src"
 HOOKS = REPO / "hooks"
 
 #: Banned in a user-facing string. ``saved $`` / ``Saved ~$`` are the "a dollar figure called a saving"
-#: shapes; ``/yr`` is the per-year projection; the other two are the old two-segment labels.
+#: shapes; ``/yr`` is the per-year projection. The last four (UX-MONEY-1 / `llm-router summary`) are the
+#: exact figures and labels the one-money-line rule replaces: an avoided dollar, the realized/unverified
+#: dollar split, the always-premium counterfactual line with its percentage, and a percentage-saved figure.
 BANNED = (
     re.compile(r"saved\s*\$"),
     re.compile(r"est\.\s*saved"),
@@ -48,6 +50,10 @@ BANNED = (
     re.compile(r"\}\s*saved\b"),          # an f-string ``{x} saved`` (matched on the unparsed JoinedStr)
     re.compile(r"saved \(\d+%|%\s*saved"),
     re.compile(r"NET LOSS"),
+    re.compile(r"dollars avoided"),
+    re.compile(r"(?i)\$\s*[\d{][^\"']{0,30}\bunverified\b|\bunverified\b[^\"']{0,30}\$"),  # "+ $0.12 unverified"
+    re.compile(r"always-premium"),
+    re.compile(r"(?i)(\$|usd)[^\"']{0,30}\(\s*\{?[\d.]+%"),                     # a dollar next to a % figure
 )
 
 #: A string that holds a banned shape for a reason that is NOT a money line, keyed ``(file, matched text)``
@@ -116,11 +122,12 @@ def test_gate_finds_something_to_scan():
     # and the patterns do match what they are meant to (a mutated pattern would pass everything)
     for s in ("est. saved $0.01", "x verified saved", "$12/yr", "Saved ~$0.012", "saved $1", "Saved: est. n/a",
               "Net saved est.", "**This call saved:**", "$1 verified net saved", "{x} saved vs", "42% saved",
-              "saved (90%)", "NET LOSS est."):
+              "saved (90%)", "NET LOSS est.", "$5.00 dollars avoided", "+ $0.12 unverified",
+              "unverified: $0.50", "Savings vs always-premium: $3.00 (45%)"):
         assert any(p.search(s) for p in BANNED), s
     # the f-string shape is only visible on the JoinedStr, so prove the walk sees it
     tree = ast.parse('def f(x):\n    return f"{x} saved vs host"\n')
-    assert any(isinstance(n, ast.JoinedStr) and BANNED[-3].search(ast.unparse(n)) for n in ast.walk(tree))
+    assert any(isinstance(n, ast.JoinedStr) and BANNED[9].search(ast.unparse(n)) for n in ast.walk(tree))
 
 
 def test_no_banned_money_string_in_src_or_hooks():

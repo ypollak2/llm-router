@@ -254,14 +254,21 @@ def test_clawcode_routing_header_and_status_bar_carry_no_saving():
     assert "sub:1 · free:2 · paid:3" in line and "saved" not in line and "$" not in line
 
 
-def test_tui_sparkline_panel_labels_verified():
+def test_tui_sparkline_panel_carries_only_the_bound(monkeypatch):
+    """UX-MONEY-1: the 14-day panel prints the shape and the ONE money line (the upper bound), never a
+    per-day / total / peak / low dollar figure or a "verified saved" label."""
     pytest.importorskip("textual")
+    from llm_router import ledger_view
     from llm_router.tui.panels import SparklinePanel
 
+    monkeypatch.setattr(ledger_view, "upper_bound", lambda **_kw: "up to $1.23 (upper bound) · week")
     p = SparklinePanel()
     p.daily_costs, p.total_savings = [0.5, 1.5], 2.0
     body = str(p.render().renderable)
-    assert "verified saved" in body and "$2.00 verified (week)" in body
+    assert "up to $1.23 (upper bound)" in body
+    assert "verified" not in body and "saved" not in body and "$2.00" not in body and "$0.50" not in body
+    monkeypatch.setattr(ledger_view, "upper_bound", lambda **_kw: "")
+    assert "no bound yet" in str(p.render().renderable)
 
 
 # ── F119 repair 1: empty-known window, hook matrix ─────────────────────────────

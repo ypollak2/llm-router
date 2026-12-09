@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from llm_router import dashboard_data
 from llm_router.savings import (
     REALIZED_GATE_SINCE, UNVERIFIED_CALLS_SQL, UNVERIFIED_SAVED_SQL,
-    VERIFIED_SAVED_SQL, unverified_note,
+    VERIFIED_SAVED_SQL,
 )
 
 _DDL = """CREATE TABLE savings_stats (
@@ -178,10 +178,21 @@ def test_the_savings_report_still_shows_the_verified_figure_when_nothing_is_unve
     assert "est. saved" not in out and "unverified" not in out.lower()
 
 
-def test_unverified_note_is_empty_at_zero_and_keeps_small_amounts_visible():
-    assert unverified_note(0.0, 0) == ""
-    assert "$0.0005" in unverified_note(0.0005, 1)
-    assert "$6.25" in unverified_note(6.25, 7006)
+def test_no_surface_labels_the_split_as_money():
+    """UX-MONEY-1 replaced ``unverified_note``'s ``+ $X unverified, n=N`` (and ``label_money``'s
+    ``$X real dollars avoided``) with the one bound line. The classification SQL survives; the labels
+    are gone from the module, and no surface prints the split as money."""
+    import llm_router.savings as savings
+    from llm_router import ledger_view
+
+    assert not hasattr(savings, "unverified_note") and not hasattr(savings, "label_money")
+    assert "unverified_note" not in savings.__all__ and "label_money" not in savings.__all__
+    # the one money line still names its window and says "upper bound", nothing else about money
+    assert ledger_view.render_honest({
+        "window": "today", "local_net_usd": 106.49, "local_upper_usd": 6.25, "local_money": True,
+        "local_steps": 7006, "local_runs": 1, "local_validated": True, "bound_predates_w1": False,
+        "ledger_floor_usd": -61.78, "helper_calls": 0, "tier_est_usd": 0.0, "tier_n": 0,
+        "na_reason": None}, short=True) == "up to $6.25 (upper bound) · today"
 
 
 # ── The writer that mislabelled itself ────────────────────────────────────
