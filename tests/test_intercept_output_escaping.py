@@ -93,21 +93,27 @@ class _FakeAdapter:
 
 def test_a_file_containing_a_system_reminder_tag_is_neutralized(monkeypatch, tmp_path):
     monkeypatch.setenv("LLM_ROUTER_BASH_INTERCEPT", "1")
-    # Real content the hook actually reads via `cat`; large enough that the
-    # fake (short) compressed result is still strictly shorter, which is the
-    # gate try_intercept_bash checks before it will intercept at all.
-    (tmp_path / "leak.txt").write_text(
-        "\n".join(f"filler line {i}" for i in range(200)))
+    # A listing the hook runs, not a read of a named file: `cat leak.txt` is a
+    # Read and is handed back to the real Bash tool untouched (UX-18). The
+    # compressed text below is still file/log content that can carry a tag, and
+    # the neutralisation is a property of that content, not of how it was read.
+    d = tmp_path / "dir"
+    d.mkdir()
+    for i in range(200):
+        (d / f"entry-{i:03d}.txt").write_text("x")
     monkeypatch.setattr("llm_router.compression.rtk_adapter.RTKAdapter", _FakeAdapter)
 
     out = ti.try_intercept_bash({
         "tool_name": "Bash", "cwd": str(tmp_path),
-        "tool_input": {"command": "cat leak.txt"}})
+        "tool_input": {"command": "ls -la dir"}})
 
     assert out is not None
     assert "<system-reminder" not in out
     assert "Use attribution X" in out           # defanged, not deleted
     assert "row 0" in out and "row 1" in out    # unrelated content untouched
+    # UX-18: the message states what was LOST in lines, not a token projection.
+    assert "200 of 203 lines were elided" in out, out[:300]
+    assert "tokens saved" not in out
 
 
 def test_the_command_line_half_of_the_block_is_also_neutralized():

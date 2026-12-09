@@ -459,6 +459,17 @@ runpy.run_path(sys.argv[1], run_name="__main__")
 """
 
 
+def _bulky_dir(home: Path) -> Path:
+    """A 400-entry directory: bulky enough that the compressor shrinks its listing. A `cat` of a named
+    file is a Read and is handed back to the real Bash tool untouched (UX-18), so it no longer reaches
+    the local-interception emit path these tests exist to exercise."""
+    d = home / "bulky"
+    d.mkdir()
+    for i in range(400):
+        (d / f"entry-{i:03d}.txt").write_text("x")
+    return d
+
+
 def _noisy_run(home: Path, tool: str, tool_input: dict, **env_extra):
     payload = {"session_id": SESSION, "tool_name": tool, "tool_input": tool_input, "cwd": str(home)}
     return subprocess.run(
@@ -478,9 +489,8 @@ def test_the_block_decision_is_exactly_one_json_object_even_when_a_library_print
 
 def test_the_local_interception_deny_is_exactly_one_json_object(tmp_path):
     """The other emit path of this hook: a read-only command run locally, result denied-with-text."""
-    big = tmp_path / "big.txt"
-    big.write_text("".join(f"line {i % 3} of the repeated log output with padding text\n" for i in range(400)))
-    r = _noisy_run(tmp_path, "Bash", {"command": f"cat {big}"}, LLM_ROUTER_BASH_INTERCEPT="1")
+    big = _bulky_dir(tmp_path)
+    r = _noisy_run(tmp_path, "Bash", {"command": f"ls -la {big}"}, LLM_ROUTER_BASH_INTERCEPT="1")
     decision = json.loads(r.stdout)
     assert decision["hookSpecificOutput"]["permissionDecision"] == "deny"
     assert "run locally by the router" in decision["hookSpecificOutput"]["permissionDecisionReason"]
@@ -508,13 +518,12 @@ def test_a_failing_exit_time_write_puts_no_line_behind_the_decision(tmp_path, ca
     (root / "hook_latency.jsonl").mkdir()            # a directory where the file goes: the write cannot open it
     if both:
         (root / "fail_open.jsonl").mkdir()           # nor can the fail-open store, so the library warns instead
-    big = tmp_path / "big.txt"
-    big.write_text("".join(f"line {i % 3} of the repeated log output with padding text\n" for i in range(400)))
+    big = _bulky_dir(tmp_path)
     tool, tool_input, extra = {
         "block": ("Bash", BASH, {}),
         "probe": ("mcp__llm_router__llm", {"prompt": "Reply OK"}, {}),
         "release": ("mcp__llm_router__llm", {"prompt": OWNER}, {}),
-        "interception": ("Bash", {"command": f"cat {big}"}, {"LLM_ROUTER_BASH_INTERCEPT": "1"}),
+        "interception": ("Bash", {"command": f"ls -la {big}"}, {"LLM_ROUTER_BASH_INTERCEPT": "1"}),
     }[case]
     r = _hook(tmp_path, tool, tool_input, **extra)
     decision = _decision(r)          # json.loads(stdout): a stray line before or after the object raises

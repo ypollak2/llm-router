@@ -13,10 +13,15 @@ proceeds to Claude. The expensive right answer beats the cheap wrong one.
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
 from llm_router.hooks import tool_intercept as ti
+from tests._child_ollama_guard import guard_pythonpath, guarded_sitecustomize
 
 
 @pytest.fixture(autouse=True)
@@ -196,15 +201,219 @@ def test_short_output_is_not_worth_intercepting(monkeypatch, tmp_path):
         "tool_input": {"command": "cat small.txt"}}) is None
 
 
-def test_an_intercepted_command_reports_itself(monkeypatch, tmp_path):
+class _ShrinkingAdapter:
+    """Stands in for the compressor so the elided-line arithmetic is pinned.
+
+    Real compression keeps a content-dependent number of lines (its generic
+    filter keeps 20 + 20, its git filters vary); a test that asserted a real
+    count would be testing the filter, not the message.
+    """
+
+    def __init__(self, enable: bool = True):
+        pass
+
+    def compress(self, command, output):
+        from llm_router.compression.rtk_adapter import CompressionResult
+        lines = output.split("\n")
+        kept = lines[:2] + lines[-1:]
+        return CompressionResult(
+            original_tokens=len(output) // 4, compressed_tokens=len(kept) // 4,
+            compression_ratio=0.1, output="\n".join(kept), strategy="test")
+
+
+def _listing_dir(tmp_path, n=60):
+    """A directory of n files: bulky, repetitive, and NOT a named-file read."""
+    d = tmp_path / "listing"
+    d.mkdir(exist_ok=True)
+    for i in range(n):
+        (d / f"entry-{i:03d}.txt").write_text("line x\n")
+    return d
+
+
+def test_an_intercepted_command_reports_lines_lost_not_tokens(monkeypatch, tmp_path):
+    """The message used to claim "~377 tokens saved" — a chars/4 projection
+    about a cost the caller never sees, in a line the host renders as a hook
+    ERROR. What the caller can act on is the number of lines that are gone."""
     monkeypatch.setenv("LLM_ROUTER_BASH_INTERCEPT", "1")
-    (tmp_path / "big.txt").write_text("\n".join(f"line {i}" for i in range(60)))
+    monkeypatch.setattr("llm_router.compression.rtk_adapter.RTKAdapter",
+                        _ShrinkingAdapter)
+    _listing_dir(tmp_path)
     out = ti.try_intercept_bash({
         "tool_name": "Bash", "cwd": str(tmp_path),
-        "tool_input": {"command": "cat big.txt"}})
-    if out is not None:            # compression may decline; that is valid
-        assert "not an error" in out.lower()
-        assert "LLM_ROUTER_BASH_INTERCEPT=off" in out
+        "tool_input": {"command": "ls -la listing"}})
+    assert out is not None, "a 60-entry listing should intercept"
+    assert "not an error" in out.lower()
+    assert "LLM_ROUTER_BASH_INTERCEPT=off" in out
+    # raw = `total` + `.` + `..` + 60 entries = 63; the stub keeps 2.
+    assert "61 of 63 lines were elided" in out, out[:300]
+    assert "tokens saved" not in out
+
+
+# ── explicit reads are never elided (UX-18) ─────────────────────────────────
+
+@pytest.mark.parametrize("command", [
+    "cat big.txt",
+    "sed -n '1,60p' big.txt",
+    "head -n 20 big.txt",
+    "tail big.txt",
+    "nl big.txt",
+    "cat big.txt | head -5",
+    "cat big.txt | sed -n '2,4p'",
+    "head -n 3 big.txt | tail -1",
+])
+def test_a_read_of_a_named_file_is_handed_back(monkeypatch, tmp_path, command):
+    """These are Reads. The caller asked for the file's content, and the
+    compressor's cut is data loss wearing a cost saving: `sed -n '1,120p'
+    notes.md` came back as `... (80 lines omitted) ...` under a
+    "PreToolUse:Bash hook error" line (UX-18). None is the answer: no decision
+    is emitted, and the real Bash tool runs."""
+    monkeypatch.setenv("LLM_ROUTER_BASH_INTERCEPT", "1")
+    (tmp_path / "big.txt").write_text("\n".join(f"line {i}" for i in range(60)))
+    assert ti.try_intercept_bash({
+        "tool_name": "Bash", "cwd": str(tmp_path),
+        "tool_input": {"command": command}}) is None, command
+
+
+@pytest.mark.parametrize("command", [
+    "grep -rn line listing",           # a search over a tree
+    "find listing -name '*.txt'",      # a walk of a tree
+    "ls -la listing",                  # a listing of a directory
+])
+def test_a_listing_is_still_intercepted(monkeypatch, tmp_path, command):
+    """The other side: the bulky, side-effect-free commands this feature
+    exists for must keep being intercepted, or the fix costs the whole
+    feature. These name a DIRECTORY or a search, never one file's content."""
+    monkeypatch.setenv("LLM_ROUTER_BASH_INTERCEPT", "1")
+    monkeypatch.setattr("llm_router.compression.rtk_adapter.RTKAdapter",
+                        _ShrinkingAdapter)
+    _listing_dir(tmp_path)
+    out = ti.try_intercept_bash({
+        "tool_name": "Bash", "cwd": str(tmp_path),
+        "tool_input": {"command": command}})
+    assert out is not None, command
+
+
+def test_a_named_read_inside_a_conjunction_is_handed_back(monkeypatch, tmp_path):
+    """`ls -la listing && cat big.txt` still ends in a Read, so the whole
+    command goes back to the real Bash tool rather than half of it being
+    compressed."""
+    monkeypatch.setenv("LLM_ROUTER_BASH_INTERCEPT", "1")
+    _listing_dir(tmp_path)
+    (tmp_path / "big.txt").write_text("\n".join(f"line {i}" for i in range(60)))
+    assert ti.try_intercept_bash({
+        "tool_name": "Bash", "cwd": str(tmp_path),
+        "tool_input": {"command": "ls -la listing && cat big.txt"}}) is None
+
+
+def test_a_grep_of_a_real_file_stays_intercepted(monkeypatch, tmp_path):
+    """`grep pattern notes.txt` is a search far more often than a read, and
+    telling the two apart is a judgement that must not live here. Documented
+    as deliberate: this is the one place a caller may still get an elided
+    search, and the message names the line count."""
+    monkeypatch.setenv("LLM_ROUTER_BASH_INTERCEPT", "1")
+    monkeypatch.setattr("llm_router.compression.rtk_adapter.RTKAdapter",
+                        _ShrinkingAdapter)
+    (tmp_path / "notes.txt").write_text("\n".join(f"line {i}" for i in range(60)))
+    assert ti.try_intercept_bash({
+        "tool_name": "Bash", "cwd": str(tmp_path),
+        "tool_input": {"command": "grep line notes.txt"}}) is not None
+
+
+def test_a_sed_without_a_print_command_is_not_a_read(monkeypatch, tmp_path):
+    """`sed '1d' f` edits: it must not be mistaken for the read form."""
+    monkeypatch.setenv("LLM_ROUTER_BASH_INTERCEPT", "1")
+    (tmp_path / "f.txt").write_text("\n".join(f"line {i}" for i in range(60)))
+    plan = ti.plan_for("sed '1d' f.txt")
+    assert plan is not None
+    assert ti._named_file_reads(plan.groups, str(tmp_path)) is False
+
+
+# ── through the real hook entry ─────────────────────────────────────────────
+
+SRC = Path(__file__).resolve().parent.parent / "src"
+HOOK = SRC.parent / "hooks" / "enforce-route.py"
+
+#: The compressor the subprocess tests run with. Kept as source text because it
+#: is written into a sitecustomize.py, and as a string it cannot drift from the
+#: in-process fake's arithmetic.
+_STUB_SOURCE = (
+    "class _Stub:\n"
+    "    def __init__(self, enable=True):\n"
+    "        pass\n"
+    "    def compress(self, command, output):\n"
+    "        from llm_router.compression.rtk_adapter import CompressionResult\n"
+    "        lines = output.split(chr(10))\n"
+    "        kept = lines[:2] + lines[-1:]\n"
+    "        return CompressionResult(\n"
+    "            original_tokens=len(output) // 4, compressed_tokens=3,\n"
+    "            compression_ratio=0.1, output=chr(10).join(kept), strategy='stub')\n"
+    "rtk_adapter.RTKAdapter = _Stub\n"
+)
+
+
+def _hook_run(command: str, tmp_path: Path) -> subprocess.CompletedProcess:
+    """Run the installed PreToolUse hook exactly as Claude Code runs it.
+
+    A hook's stdout must be EMPTY or exactly one JSON object; anything else is
+    rendered by the host as a hook error. So the behaviour that matters to the
+    user — "was my read elided" — is only observable here, not by calling
+    `try_intercept_bash` in-process.
+    """
+    # `sitecustomize` stands the deterministic compressor in, so the subprocess
+    # asserts the same arithmetic as the in-process tests. It has to be a
+    # sitecustomize and it has to put `src` on sys.path first: the hook imports
+    # `llm_router` itself, and a shim anywhere else is loaded AFTER it has.
+    d = tmp_path / "stub"
+    d.mkdir()
+    (d / "sitecustomize.py").write_text(guarded_sitecustomize(
+        "import sys\n"
+        "sys.path.insert(0, %r)\n" % str(SRC)
+        + "from llm_router.compression import rtk_adapter\n"
+        + _STUB_SOURCE
+    ))
+    env = {
+        k: v for k, v in os.environ.items()
+        if not k.startswith("LLM_ROUTER_")
+    }
+    env.update({
+        "HOME": str(tmp_path),
+        "LLM_ROUTER_HOME": str(tmp_path),
+        "LLM_ROUTER_BASH_INTERCEPT": "1",
+        "LLM_ROUTER_MEM_GUARD": "off",
+        "LLM_ROUTER_MAP_REDISCOVERY": "off",
+        "PYTHONPATH": guard_pythonpath(str(SRC), ahead=str(d)),
+    })
+    payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash",
+               "cwd": str(tmp_path), "tool_input": {"command": command}}
+    return subprocess.run(
+        [sys.executable, str(HOOK)], input=json.dumps(payload),
+        capture_output=True, text=True, env=env, cwd=str(tmp_path), timeout=120)
+
+
+@pytest.mark.parametrize("command", [
+    "cat big.txt",
+    "sed -n '1,60p' big.txt",
+    "cat big.txt | head -5",
+])
+def test_an_explicit_read_produces_no_hook_output_at_all(tmp_path, command):
+    """The strongest form of the fix: the host shows NOTHING. Not a quieter
+    message — no decision object, so the real Bash tool runs and the full file
+    arrives."""
+    (tmp_path / "big.txt").write_text("\n".join(f"line {i}" for i in range(60)))
+    proc = _hook_run(command, tmp_path)
+    assert proc.stdout == "", proc.stdout[:400]
+
+
+def test_an_intercepted_command_emits_one_json_object_with_the_line_count(tmp_path):
+    (tmp_path / "listing").mkdir()
+    for i in range(60):
+        (tmp_path / "listing" / f"entry-{i:03d}.txt").write_text("x")
+    proc = _hook_run("ls -la listing", tmp_path)
+    decision = json.loads(proc.stdout)          # raises unless it is one object
+    reason = decision["hookSpecificOutput"]["permissionDecisionReason"]
+    assert decision["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert "61 of 63 lines were elided" in reason, reason[:300]
+    assert "tokens saved" not in reason
 
 
 # ── the deny payload ────────────────────────────────────────────────────────

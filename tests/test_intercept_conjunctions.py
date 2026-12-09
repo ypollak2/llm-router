@@ -57,13 +57,17 @@ def test_a_failing_segment_aborts_the_whole_interception(tmp_path, monkeypatch):
     """If any segment exits non-zero, Claude runs the command itself.
 
     A partial result presented as a complete one is worse than not intercepting.
+    `ls` on both sides, not `cat`: reading a named file is a Read, and those
+    are handed back to the real Bash tool untouched (UX-18 -- see
+    tests/test_tool_intercept.py). `ls` on a missing name still exits non-zero,
+    which is what this test exercises.
     """
     monkeypatch.setattr(ti, "bash_intercept_enabled", lambda: True)
     (tmp_path / "present.txt").write_text("x\n" * 40)
     out = ti.try_intercept_bash({
         "tool_name": "Bash",
         "cwd": str(tmp_path),
-        "tool_input": {"command": "cat missing.txt && cat present.txt"},
+        "tool_input": {"command": "ls missing.txt && ls present.txt"},
     })
     assert out is None
 
@@ -71,21 +75,23 @@ def test_a_failing_segment_aborts_the_whole_interception(tmp_path, monkeypatch):
 def test_conjunction_output_is_concatenated(tmp_path, monkeypatch):
     """Both segments' stdout must reach the substitute, in order.
 
-    The content is deliberately repetitive: interception also requires the
-    compressor to actually shrink the output, and 40 unique lines legitimately
-    fail that check. Real bulky command output is repetitive, which is the case
-    this feature exists for.
+    Directory listings, not files: `cat a && cat b` is two Reads, and those are
+    handed back to the real Bash tool (UX-18). The entries are deliberately
+    numerous -- interception also requires the compressor to shrink the output.
     """
     monkeypatch.setattr(ti, "bash_intercept_enabled", lambda: True)
-    (tmp_path / "a.txt").write_text("alpha repeated line\n" * 30)
-    (tmp_path / "b.txt").write_text("beta repeated line\n" * 30)
+    for name in ("a", "b"):
+        d = tmp_path / name
+        d.mkdir()
+        for i in range(30):
+            (d / f"{name}-entry-{i:02d}.txt").write_text("x")
     out = ti.try_intercept_bash({
         "tool_name": "Bash",
         "cwd": str(tmp_path),
-        "tool_input": {"command": "cat a.txt && cat b.txt"},
+        "tool_input": {"command": "ls -la a && ls -la b"},
     })
-    assert out is not None, "a two-segment read of 40 lines should intercept"
-    assert "alpha" in out and "beta" in out, out[:400]
+    assert out is not None, "a two-segment listing should intercept"
+    assert "a-entry-00.txt" in out and "b-entry-29.txt" in out, out[:400]
 
 
 def test_leading_cd_is_honoured_not_discarded(tmp_path):
