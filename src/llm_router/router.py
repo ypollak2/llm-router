@@ -2044,6 +2044,8 @@ def _budget_alert_once(level: str, daily_limit: float, daily_spend: float) -> st
             return None
     except (OSError, ValueError):
         state = {}
+        if not level:
+            return None  # nothing recorded and nothing to announce
     payload = {"day": today, "level": level, "limit": daily_limit, "spend": daily_spend}
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -2051,6 +2053,8 @@ def _budget_alert_once(level: str, daily_limit: float, daily_spend: float) -> st
             json.dump(payload, fh)
     except OSError as exc:
         log.debug("budget alert state write failed: %s", exc)
+    if not level:
+        return None  # back under the warn line: record cleared, nothing to say
     return _budget_alert_text(level, daily_spend, daily_limit)
 
 
@@ -3148,10 +3152,11 @@ async def _finalize_successful_route(
         try:
             daily_spend = await cost.get_daily_spend()
             level = _budget_alert_level(daily_spend, daily_limit)
-            if level:
-                daily_budget_warning = _budget_alert_once(level, daily_limit, daily_spend)
-                if daily_budget_warning:
-                    cost.fire_budget_alert(daily_budget_warning)
+            # Called with level "" too: spend back under 90% clears the record, so a
+            # later re-crossing the same day warns again.
+            daily_budget_warning = _budget_alert_once(level, daily_limit, daily_spend)
+            if daily_budget_warning:
+                cost.fire_budget_alert(daily_budget_warning)
         except Exception as e:
             log.debug("Daily budget alert check failed: %s", e)
 

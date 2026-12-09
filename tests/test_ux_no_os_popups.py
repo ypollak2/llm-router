@@ -211,6 +211,13 @@ async def test_budget_warning_is_once_per_crossing_and_persists(tmp_path, monkey
     assert "crossed the $5.00 limit" in crossed.budget_warning
     assert (await t._run(["ollama/qwen2.5:7b"], spend=5.3, enforce="smart")).budget_warning == ""
 
+    # Spend back under the warn line (e.g. the limit was raised) clears the record, so the
+    # next crossing the same day is announced again.
+    assert (await t._run(["ollama/qwen2.5:7b"], spend=1.0, enforce="smart")).budget_warning == ""
+    assert json.loads((tmp_path / "budget_alert.json").read_text())["level"] == ""
+    recrossed = await t._run(["ollama/qwen2.5:7b"], spend=4.6, enforce="smart")
+    assert "92% of the $5.00 limit" in recrossed.budget_warning
+
     assert _popup_calls(spawned) == []
 
 
