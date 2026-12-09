@@ -188,6 +188,8 @@ def apply_uninstall() -> list[str]:
             path = pathlib.Path(rec["path"])
             if kind == "json_mcp":
                 actions += _remove_json_key(path, rec.get("root_key", "mcpServers"), rec.get("server", "llm_router"))
+            elif kind == "json_list_item":
+                actions += _remove_json_list_item(path, rec.get("key", ""), rec.get("item"))
             elif kind == "toml_table":
                 actions += _remove_toml_table(path, rec.get("header", ""))
             elif kind == "text_block":
@@ -230,6 +232,19 @@ def apply_uninstall() -> list[str]:
     return actions
 
 
+def _dig(data: Any, dotted: str) -> Any:
+    """``data`` at a dotted key path ("mcp.servers"); None when any step is missing."""
+    for part in dotted.split("."):
+        if not isinstance(data, dict):
+            return None
+        data = data.get(part)
+    return data
+
+
+def _dump_json(path: pathlib.Path, data: Any) -> None:
+    path.write_text(json.dumps(data, indent=2))
+
+
 def _remove_json_key(path: pathlib.Path, root_key: str, server: str) -> list[str]:
     if not path.exists():
         return []
@@ -237,11 +252,27 @@ def _remove_json_key(path: pathlib.Path, root_key: str, server: str) -> list[str
         data = json.loads(path.read_text())
     except (OSError, ValueError):
         return []
-    servers = data.get(root_key)
+    servers = _dig(data, root_key)
     if isinstance(servers, dict) and server in servers:
         del servers[server]
-        path.write_text(json.dumps(data, indent=2))
+        _dump_json(path, data)
         return [f"✓ Removed {server} from {path}"]
+    return []
+
+
+def _remove_json_list_item(path: pathlib.Path, key: str, item: Any) -> list[str]:
+    """Drop ``item`` from the list at dotted ``key`` (e.g. OpenCode ``instructions``)."""
+    if not path.exists() or not key:
+        return []
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return []
+    items = _dig(data, key)
+    if isinstance(items, list) and item in items:
+        items[:] = [i for i in items if i != item]
+        _dump_json(path, data)
+        return [f"✓ Removed {item} from {key} in {path}"]
     return []
 
 

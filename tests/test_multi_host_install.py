@@ -19,6 +19,8 @@ import pytest
 def _patch_home(monkeypatch, tmp_path):
     """Redirect Path.home() to tmp_path so no real files are touched."""
     monkeypatch.setattr(pathlib.Path, "home", classmethod(lambda cls: tmp_path))
+    for var in ("COPILOT_HOME", "OPENCLAW_CONFIG_PATH", "OPENCLAW_WORKSPACE_DIR"):
+        monkeypatch.delenv(var, raising=False)
     return tmp_path
 
 
@@ -96,10 +98,13 @@ class TestInstallOpenCode:
 
         _install_opencode_files()
 
-        config = tmp_path / ".config" / "opencode" / "config.json"
+        # PARITY-HOST-INSTALL-PATHS: OpenCode reads opencode.json, mcp.<name> {type, command[]}
+        config = tmp_path / ".config" / "opencode" / "opencode.json"
         assert config.exists()
+        assert not (tmp_path / ".config" / "opencode" / "config.json").exists()
         data = json.loads(config.read_text())
-        assert "llm_router" in data["mcpServers"]
+        assert data["mcp"]["llm_router"] == {"type": "local", "command": ["llm-router"]}
+        assert data["instructions"] == [str(tmp_path / ".config" / "opencode" / "instructions.md")]
 
     def test_writes_routing_rules(self, monkeypatch, tmp_path):
         from llm_router.cli import _install_opencode_files
@@ -198,10 +203,12 @@ class TestInstallCopilotCli:
 
         _install_copilot_cli_files()
 
-        mcp = tmp_path / ".config" / "gh" / "copilot" / "mcp.json"
+        mcp = tmp_path / ".copilot" / "mcp-config.json"
         assert mcp.exists()
+        assert not (tmp_path / ".config" / "gh" / "copilot").exists()
         data = json.loads(mcp.read_text())
-        assert "llm_router" in data["mcpServers"]
+        assert data["mcpServers"]["llm_router"]["command"] == "llm-router"
+        assert data["mcpServers"]["llm_router"]["type"] == "local"
 
     def test_writes_routing_rules(self, monkeypatch, tmp_path):
         from llm_router.cli import _install_copilot_cli_files
@@ -209,7 +216,7 @@ class TestInstallCopilotCli:
 
         _install_copilot_cli_files()
 
-        instructions = tmp_path / ".config" / "gh" / "copilot" / "instructions.md"
+        instructions = tmp_path / ".copilot" / "copilot-instructions.md"
         assert instructions.exists()
 
     def test_idempotent(self, monkeypatch, tmp_path):
@@ -233,10 +240,11 @@ class TestInstallOpenclaw:
 
         _install_openclaw_files()
 
-        mcp = tmp_path / ".openclaw" / "mcp.json"
+        mcp = tmp_path / ".openclaw" / "openclaw.json"
         assert mcp.exists()
+        assert not (tmp_path / ".openclaw" / "mcp.json").exists()
         data = json.loads(mcp.read_text())
-        assert "llm_router" in data["mcpServers"]
+        assert data["mcp"]["servers"]["llm_router"] == {"command": "llm-router", "args": []}
 
     def test_writes_routing_rules(self, monkeypatch, tmp_path):
         from llm_router.cli import _install_openclaw_files
@@ -244,7 +252,7 @@ class TestInstallOpenclaw:
 
         _install_openclaw_files()
 
-        instructions = tmp_path / ".openclaw" / "instructions.md"
+        instructions = tmp_path / ".openclaw" / "workspace" / "AGENTS.md"
         assert instructions.exists()
 
     def test_idempotent(self, monkeypatch, tmp_path):
@@ -374,3 +382,105 @@ class TestRulesFileContent:
         content = p.read_text()
         assert "Token-Efficient" in content or "preamble" in content.lower(), \
             f"{rules_file} must have token-efficient response guidance"
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# PARITY-HOST-INSTALL-PATHS: merge, refuse, uninstall
+# ─────────────────────────────────────────────────────────────────────────────
+
+class TestHostConfigMergeAndUninstall:
+    def test_opencode_keeps_user_keys_and_other_servers(self, monkeypatch, tmp_path):
+        from llm_router.commands.install import _install_opencode_files
+        _patch_home(monkeypatch, tmp_path)
+        cfg = tmp_path / ".config" / "opencode" / "opencode.json"
+        cfg.parent.mkdir(parents=True)
+        cfg.write_text(json.dumps({"theme": "ayu", "instructions": ["AGENTS.md"],
+                                   "mcp": {"other": {"type": "local", "command": ["x"]}}}))
+        _install_opencode_files()
+        data = json.loads(cfg.read_text())
+        assert data["theme"] == "ayu"
+        assert data["mcp"]["other"] == {"type": "local", "command": ["x"]}
+        assert data["instructions"][0] == "AGENTS.md" and len(data["instructions"]) == 2
+
+    def test_opencode_v2_file_gets_mcp_servers_shape(self, monkeypatch, tmp_path):
+        from llm_router.commands.install import _install_opencode_files
+        _patch_home(monkeypatch, tmp_path)
+        cfg = tmp_path / ".config" / "opencode" / "opencode.json"
+        cfg.parent.mkdir(parents=True)
+        cfg.write_text(json.dumps({"mcp": {"servers": {"other": {"type": "local", "command": ["x"]}}}}))
+        _install_opencode_files()
+        data = json.loads(cfg.read_text())
+        assert set(data["mcp"]) == {"servers"}
+        assert data["mcp"]["servers"]["llm_router"]["command"] == ["llm-router"]
+
+    @pytest.mark.parametrize("fn,rel", [
+        ("_install_opencode_files", (".config", "opencode", "opencode.json")),
+        ("_install_openclaw_files", (".openclaw", "openclaw.json")),
+        ("_install_copilot_cli_files", (".copilot", "mcp-config.json")),
+    ])
+    def test_unparseable_config_is_refused_not_clobbered(self, monkeypatch, tmp_path, fn, rel):
+        import llm_router.commands.install as install_mod
+        _patch_home(monkeypatch, tmp_path)
+        cfg = tmp_path.joinpath(*rel)
+        cfg.parent.mkdir(parents=True)
+        original = '{\n  // json5 comment\n  gateway: { port: 1 },\n}\n'
+        cfg.write_text(original)
+        actions = getattr(install_mod, fn)()
+        assert cfg.read_text() == original
+        assert any(a.startswith("SKIP ") for a in actions)
+
+    def test_openclaw_and_copilot_keep_other_keys(self, monkeypatch, tmp_path):
+        from llm_router.commands.install import _install_copilot_cli_files, _install_openclaw_files
+        _patch_home(monkeypatch, tmp_path)
+        oc = tmp_path / ".openclaw" / "openclaw.json"
+        oc.parent.mkdir(parents=True)
+        oc.write_text(json.dumps({"gateway": {"port": 1}, "mcp": {"servers": {"a": {"command": "a"}}}}))
+        cp = tmp_path / ".copilot" / "mcp-config.json"
+        cp.parent.mkdir(parents=True)
+        cp.write_text(json.dumps({"mcpServers": {"b": {"command": "b"}}}))
+        _install_openclaw_files()
+        _install_copilot_cli_files()
+        od = json.loads(oc.read_text())
+        assert od["gateway"] == {"port": 1} and set(od["mcp"]["servers"]) == {"a", "llm_router"}
+        assert set(json.loads(cp.read_text())["mcpServers"]) == {"b", "llm_router"}
+
+    def test_manifest_uninstall_removes_only_our_entries(self, monkeypatch, tmp_path):
+        from llm_router import install_manifest
+        from llm_router.commands.install import (
+            _install_copilot_cli_files, _install_openclaw_files, _install_opencode_files,
+        )
+        _patch_home(monkeypatch, tmp_path)
+        monkeypatch.setenv("LLM_ROUTER_HOME", str(tmp_path / ".llm-router"))
+        oc = tmp_path / ".openclaw" / "openclaw.json"
+        oc.parent.mkdir(parents=True)
+        oc.write_text(json.dumps({"gateway": {"port": 1}}))
+        op = tmp_path / ".config" / "opencode" / "opencode.json"
+        op.parent.mkdir(parents=True)
+        op.write_text(json.dumps({"theme": "ayu", "instructions": ["AGENTS.md"]}))
+        _install_opencode_files()
+        _install_openclaw_files()
+        _install_copilot_cli_files()
+        install_manifest.apply_uninstall()
+        assert json.loads(oc.read_text()) == {"gateway": {"port": 1}, "mcp": {"servers": {}}}
+        od = json.loads(op.read_text())
+        assert od["theme"] == "ayu" and od["instructions"] == ["AGENTS.md"] and od["mcp"] == {}
+        cp = tmp_path / ".copilot" / "mcp-config.json"
+        assert json.loads(cp.read_text())["mcpServers"] == {}
+
+    def test_legacy_uninstall_cleans_new_and_old_locations(self, monkeypatch, tmp_path):
+        from llm_router.commands.install import uninstall_host_integrations
+        _patch_home(monkeypatch, tmp_path)
+        for rel, body in {
+            (".config", "opencode", "opencode.json"): {"mcp": {"llm_router": {}, "keep": {}}},
+            (".config", "opencode", "config.json"): {"mcpServers": {"llm_router": {}}},
+            (".openclaw", "openclaw.json"): {"mcp": {"servers": {"llm_router": {}, "keep": {}}}},
+            (".copilot", "mcp-config.json"): {"mcpServers": {"llm_router": {}, "keep": {}}},
+        }.items():
+            f = tmp_path.joinpath(*rel)
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(json.dumps(body))
+        uninstall_host_integrations()
+        assert json.loads((tmp_path / ".config/opencode/opencode.json").read_text())["mcp"] == {"keep": {}}
+        assert json.loads((tmp_path / ".openclaw/openclaw.json").read_text())["mcp"]["servers"] == {"keep": {}}
+        assert json.loads((tmp_path / ".copilot/mcp-config.json").read_text())["mcpServers"] == {"keep": {}}
+        assert json.loads((tmp_path / ".config/opencode/config.json").read_text())["mcpServers"] == {}

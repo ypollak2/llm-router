@@ -49,6 +49,8 @@ import pytest
 def _patch_home(monkeypatch, tmp_path):
     monkeypatch.setattr(pathlib.Path, "home", classmethod(lambda cls: tmp_path))
     monkeypatch.setenv("HOME", str(tmp_path))
+    for var in ("COPILOT_HOME", "OPENCLAW_CONFIG_PATH", "OPENCLAW_WORKSPACE_DIR"):
+        monkeypatch.delenv(var, raising=False)
 
 
 # Keys that would indicate a "forced default / active provider" write —
@@ -81,11 +83,11 @@ def test_opencode_install_only_registers_mcp_server(monkeypatch, tmp_path):
     _patch_home(monkeypatch, tmp_path)
     actions = _install_opencode_files()
 
-    config_json = tmp_path / ".config" / "opencode" / "config.json"
+    config_json = tmp_path / ".config" / "opencode" / "opencode.json"
     _assert_json_has_no_forced_default_keys(config_json)
     data = json.loads(config_json.read_text())
-    assert set(data.keys()) == {"mcpServers"}
-    assert data["mcpServers"]["llm_router"] == {"command": "llm-router", "args": []}
+    assert set(data.keys()) == {"mcp", "instructions"}
+    assert data["mcp"]["llm_router"] == {"type": "local", "command": ["llm-router"]}
     assert any("llm_router MCP server" in a for a in actions)
 
 
@@ -96,7 +98,7 @@ def test_opencode_install_is_idempotent_and_additive(monkeypatch, tmp_path):
 
     _patch_home(monkeypatch, tmp_path)
     _install_opencode_files()
-    config_json = tmp_path / ".config" / "opencode" / "config.json"
+    config_json = tmp_path / ".config" / "opencode" / "opencode.json"
     first = json.loads(config_json.read_text())
 
     _install_opencode_files()
@@ -163,7 +165,7 @@ def test_copilot_cli_install_only_registers_mcp_server(monkeypatch, tmp_path):
     _patch_home(monkeypatch, tmp_path)
     _install_copilot_cli_files()
 
-    mcp_json = tmp_path / ".config" / "gh" / "copilot" / "mcp.json"
+    mcp_json = tmp_path / ".copilot" / "mcp-config.json"
     _assert_json_has_no_forced_default_keys(mcp_json)
     data = json.loads(mcp_json.read_text())
     assert set(data.keys()) == {"mcpServers"}
@@ -178,10 +180,10 @@ def test_openclaw_install_only_registers_mcp_server(monkeypatch, tmp_path):
     _patch_home(monkeypatch, tmp_path)
     _install_openclaw_files()
 
-    mcp_json = tmp_path / ".openclaw" / "mcp.json"
+    mcp_json = tmp_path / ".openclaw" / "openclaw.json"
     _assert_json_has_no_forced_default_keys(mcp_json)
     data = json.loads(mcp_json.read_text())
-    assert set(data.keys()) == {"mcpServers"}
+    assert set(data.keys()) == {"mcp"}
 
 
 # ── Trae IDE ──────────────────────────────────────────────────────────────
@@ -281,9 +283,9 @@ def test_cursor_install_only_registers_mcp_server(monkeypatch, tmp_path):
 @pytest.mark.parametrize(
     "installer_name,relative_json_paths",
     [
-        ("_install_opencode_files", [(".config", "opencode", "config.json")]),
-        ("_install_copilot_cli_files", [(".config", "gh", "copilot", "mcp.json")]),
-        ("_install_openclaw_files", [(".openclaw", "mcp.json")]),
+        ("_install_opencode_files", [(".config", "opencode", "opencode.json")]),
+        ("_install_copilot_cli_files", [(".copilot", "mcp-config.json")]),
+        ("_install_openclaw_files", [(".openclaw", "openclaw.json")]),
         ("_install_cursor_files", [(".cursor", "mcp.json")]),
     ],
 )

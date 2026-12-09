@@ -716,6 +716,11 @@ ENV_REGISTRY: dict[str, tuple[str, str, int]] = {
     "OLLAMA_MODELS": ("external_tool", "model_discovery.py", 1),
     "OLLAMA_HOST": ("external_tool", "hooks/playwright-compress.py", 1),
     "OLLAMA_URL": ("external_tool", "commands/doctor.py", 2),
+    # Host config locations `install --host copilot-cli|openclaw` and doctor follow
+    # (PARITY-HOST-INSTALL-PATHS): the hosts' own documented overrides, never ours to default.
+    "COPILOT_HOME": ("external_tool", "commands/install.py", 2),
+    "OPENCLAW_CONFIG_PATH": ("external_tool", "commands/install.py", 2),
+    "OPENCLAW_WORKSPACE_DIR": ("external_tool", "commands/install.py", 1),
     "OTEL_EXPORTER_OTLP_ENDPOINT": ("external_tool", "observability.py", 2),
     "OTEL_EXPORTER_OTLP_INSECURE": ("external_tool", "tracing.py", 1),
     "OTEL_SERVICE_NAME": ("external_tool", "observability.py", 2),

@@ -50,9 +50,9 @@ _HOSTS: dict[str, tuple[str, str]] = {
 #: Files llm-router's own installer writes in a host's config dir. A dir holding
 #: only these (or nothing) does not count as the host being installed.
 _ROUTER_FILES: dict[str, frozenset[str]] = {
-    "opencode": frozenset({"config.json", "instructions.md"}),
-    "copilot-cli": frozenset({"mcp.json", "instructions.md"}),
-    "openclaw": frozenset({"mcp.json", "instructions.md"}),
+    "opencode": frozenset({"config.json", "opencode.json", "instructions.md"}),
+    "copilot-cli": frozenset({"mcp.json", "mcp-config.json", "instructions.md", "copilot-instructions.md"}),
+    "openclaw": frozenset({"mcp.json", "openclaw.json", "instructions.md", "workspace"}),
     "trae": frozenset({"mcp.json"}),
     "cursor": frozenset({"mcp.json", "rules"}),
 }

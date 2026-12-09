@@ -2061,7 +2061,9 @@ def _remove_json_mcp_block(
         existing = _json.loads(config_path.read_text())
     except Exception:
         return actions
-    servers = existing.get(root_key)
+    servers = existing
+    for part in root_key.split("."):
+        servers = servers.get(part) if isinstance(servers, dict) else None
     if isinstance(servers, dict) and server_name in servers:
         del servers[server_name]
         try:
@@ -2115,9 +2117,13 @@ def uninstall_host_integrations() -> list[str]:
     json_targets = [
         (home / ".gemini" / "settings.json", "mcpServers"),
         (home / ".cursor" / "mcp.json", "mcpServers"),
-        (home / ".config" / "gh" / "copilot" / "mcp.json", "mcpServers"),
-        (home / ".openclaw" / "mcp.json", "mcpServers"),
-        (home / ".config" / "opencode" / "config.json", "mcpServers"),  # RED2-9-01
+        (home / ".config" / "gh" / "copilot" / "mcp.json", "mcpServers"),  # pre-PARITY-HOST-INSTALL-PATHS
+        (home / ".openclaw" / "mcp.json", "mcpServers"),  # pre-PARITY-HOST-INSTALL-PATHS
+        (home / ".config" / "opencode" / "config.json", "mcpServers"),  # RED2-9-01 (never read by OpenCode)
+        (_copilot_home() / "mcp-config.json", "mcpServers"),
+        (_openclaw_config_path(), "mcp.servers"),
+        (_opencode_dir() / "opencode.json", "mcp"),
+        (_opencode_dir() / "opencode.json", "mcp.servers"),
         (home / ".pi" / "agent" / "mcp.json", "mcpServers"),  # P212-6 (D-315)
     ]
     if sys.platform == "darwin":
@@ -2295,18 +2301,128 @@ def _copy_hook_script(hook_filename: str, dest_dir) -> tuple[str, list[str]]:
     return str(dest), actions
 
 
-def _install_opencode_files() -> list[str]:
-    """Write OpenCode-specific config files and return a list of actions taken."""
+# ── Host config paths (PARITY-HOST-INSTALL-PATHS) ───────────────────────────────
+#
+# Each path below is the one the host's own CLI reads, checked 2026-12-09 against the
+# installed binary (`<host> mcp list` showed the entry) and the host docs:
+#   OpenCode 1.19.6   ~/.config/opencode/opencode.json  mcp.<name> {type:"local", command:[...]}
+#                     (the v2 docs put the same entry under mcp.servers.<name>; see _opencode_mcp_key)
+#   OpenClaw 2026.12  ~/.openclaw/openclaw.json         mcp.servers.<name> {command, args}
+#   Copilot CLI 1.0   ~/.copilot/mcp-config.json        mcpServers.<name> {type:"local", command, args, tools}
+# The files this installer used to write (opencode config.json, ~/.openclaw/mcp.json,
+# ~/.config/gh/copilot/*) are read by none of them; see doctor's "Host configs" section.
+
+
+def _opencode_dir():
+    import pathlib
+    return pathlib.Path.home() / ".config" / "opencode"
+
+
+def _openclaw_config_path():
+    import pathlib
+    override = os.environ.get("OPENCLAW_CONFIG_PATH")
+    return pathlib.Path(override).expanduser() if override else pathlib.Path.home() / ".openclaw" / "openclaw.json"
+
+
+def _copilot_home():
+    import pathlib
+    override = os.environ.get("COPILOT_HOME")
+    return pathlib.Path(override).expanduser() if override else pathlib.Path.home() / ".copilot"
+
+
+def _json_object_or_refusal(path) -> tuple[dict, str | None]:
+    """(config, None); a missing file is an empty config. ({}, why) for a file that must not
+    be rewritten: unreadable, not a JSON object, or JSON5/JSONC the stdlib cannot round-trip
+    (rewriting it would drop the user's comments and keys)."""
+    import json as _json
+
+    if not path.exists():
+        return {}, None
+    try:
+        data = _json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        return {}, f"{path} is not plain JSON ({_clip(exc)}); left unchanged. Add the llm_router entry by hand"
+    if not isinstance(data, dict):
+        return {}, f"{path} is not a JSON object; left unchanged"
+    return data, None
+
+
+def _merge_json_nested(config_path, key_path: tuple[str, ...], name: str, entry: dict) -> list[str]:
+    """Merge ``entry`` at ``key_path + (name,)`` into a host's JSON config, keeping every other
+    key. Idempotent (an existing ``name`` is left as it is). A file that is not plain JSON, or
+    whose path holds a non-object, is refused (first action ``SKIP ...``), never overwritten."""
+    import json as _json
     import pathlib
 
-    actions: list[str] = []
-    home = pathlib.Path.home()
-    opencode_dir = home / ".config" / "opencode"
-    opencode_dir.mkdir(parents=True, exist_ok=True)
+    config_path = pathlib.Path(config_path)
+    data, refusal = _json_object_or_refusal(config_path)
+    if refusal:
+        return [f"SKIP {refusal}"]
+    node = data
+    for part in key_path:
+        nxt = node.setdefault(part, {})
+        if not isinstance(nxt, dict):
+            return [f"SKIP {config_path}: '{'.'.join(key_path)}' is not an object; left unchanged"]
+        node = nxt
+    if name in node:
+        return [f"  llm_router already in {config_path} (skipped)"]
+    node[name] = entry
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    _write_text_atomic(config_path, _json.dumps(data, indent=2) + "\n")
+    try:
+        from llm_router import install_manifest
+        install_manifest.record("json_mcp", config_path, root_key=".".join(key_path), server=name)
+    except Exception:  # noqa: BLE001 -- best-effort like every manifest write
+        pass
+    return [f"✓ Added llm_router MCP server to {config_path}"]
 
-    # 1. MCP server entry
-    server_entry = {"command": "llm-router", "args": []}
-    actions += _merge_json_mcp_block(opencode_dir / "config.json", "llm_router", server_entry)
+
+def _add_json_list_item(config_path, key: str, item: str) -> list[str]:
+    """Append ``item`` to the top-level list ``key`` of a host's JSON config (created when
+    absent; other entries kept). Same refusals as _merge_json_nested."""
+    import json as _json
+    import pathlib
+
+    config_path = pathlib.Path(config_path)
+    data, refusal = _json_object_or_refusal(config_path)
+    if refusal:
+        return [f"SKIP {refusal}"]
+    items = data.setdefault(key, [])
+    if not isinstance(items, list):
+        return [f"SKIP {config_path}: '{key}' is not a list; left unchanged"]
+    if item in items:
+        return [f"  {item} already in {key} of {config_path} (skipped)"]
+    items.append(item)
+    _write_text_atomic(config_path, _json.dumps(data, indent=2) + "\n")
+    try:
+        from llm_router import install_manifest
+        install_manifest.record("json_list_item", config_path, key=key, item=item)
+    except Exception:  # noqa: BLE001
+        pass
+    return [f"✓ Added {item} to {key} in {config_path}"]
+
+
+def _opencode_mcp_key(config_path) -> tuple[str, ...]:
+    """OpenCode 1.19.6 keeps servers directly under ``mcp``; the v2 docs put them under
+    ``mcp.servers`` and v2 rejects the flat form. No one shape loads in both, so follow the
+    file: an existing ``mcp.servers`` object means v2, anything else means the installed 1.x."""
+    data, _ = _json_object_or_refusal(config_path)
+    mcp = data.get("mcp")
+    return ("mcp", "servers") if isinstance(mcp, dict) and isinstance(mcp.get("servers"), dict) else ("mcp",)
+
+
+def _install_opencode_files() -> list[str]:
+    """Write OpenCode-specific config files and return a list of actions taken."""
+    actions: list[str] = []
+    opencode_dir = _opencode_dir()
+    opencode_dir.mkdir(parents=True, exist_ok=True)
+    config = opencode_dir / "opencode.json"
+    instructions = opencode_dir / "instructions.md"
+
+    # 1. MCP server entry: OpenCode wants {type:"local", command:[argv...]}.
+    actions += _merge_json_nested(
+        config, _opencode_mcp_key(config), "llm_router", {"type": "local", "command": ["llm-router"]}
+    )
 
     # 2. Hook script
     hook_dest, hook_actions = _copy_hook_script(
@@ -2314,8 +2430,10 @@ def _install_opencode_files() -> list[str]:
     )
     actions += hook_actions
 
-    # 3. Routing rules
-    actions += _append_routing_rules(opencode_dir / "instructions.md", "opencode-rules.md")
+    # 3. Routing rules, then point opencode.json `instructions` at them (OpenCode reads no
+    #    instructions.md by itself).
+    actions += _append_routing_rules(instructions, "opencode-rules.md")
+    actions += _add_json_list_item(config, "instructions", str(instructions))
 
     return actions
 
@@ -2742,21 +2860,18 @@ def pi_row() -> dict:
 
 def _install_copilot_cli_files() -> list[str]:
     """Write GitHub Copilot CLI config files and return a list of actions taken."""
-    import pathlib
-
     actions: list[str] = []
-    home = pathlib.Path.home()
+    copilot_dir = _copilot_home()
 
-    # Copilot CLI MCP config — ~/.config/gh/copilot/mcp.json
-    copilot_dir = home / ".config" / "gh" / "copilot"
-    copilot_dir.mkdir(parents=True, exist_ok=True)
+    # MCP config: ~/.copilot/mcp-config.json (what `copilot mcp list` reads)
+    actions += _merge_json_nested(
+        copilot_dir / "mcp-config.json", ("mcpServers",), "llm_router",
+        {"type": "local", "command": "llm-router", "args": [], "tools": ["*"]},
+    )
 
-    server_entry = {"command": "llm-router", "args": []}
-    actions += _merge_json_mcp_block(copilot_dir / "mcp.json", "llm_router", server_entry)
-
-    # Routing rules → ~/.config/gh/copilot/instructions.md
+    # Personal instructions the CLI loads in every session
     actions += _append_routing_rules(
-        copilot_dir / "instructions.md", "copilot-cli-rules.md"
+        copilot_dir / "copilot-instructions.md", "copilot-cli-rules.md"
     )
 
     return actions
@@ -2767,13 +2882,15 @@ def _install_openclaw_files() -> list[str]:
     import pathlib
 
     actions: list[str] = []
-    home = pathlib.Path.home()
-    openclaw_dir = home / ".openclaw"
-    openclaw_dir.mkdir(parents=True, exist_ok=True)
-
-    server_entry = {"command": "llm-router", "args": []}
-    actions += _merge_json_mcp_block(openclaw_dir / "mcp.json", "llm_router", server_entry)
-    actions += _append_routing_rules(openclaw_dir / "instructions.md", "openclaw-rules.md")
+    # `openclaw mcp list` reads mcp.servers in openclaw.json (what `openclaw mcp set` writes).
+    actions += _merge_json_nested(
+        _openclaw_config_path(), ("mcp", "servers"), "llm_router", {"command": "llm-router", "args": []}
+    )
+    # OpenClaw reads AGENTS.md from the agent workspace, not an instructions.md.
+    workspace = os.environ.get("OPENCLAW_WORKSPACE_DIR")
+    agents_md = (pathlib.Path(workspace).expanduser() if workspace
+                 else pathlib.Path.home() / ".openclaw" / "workspace") / "AGENTS.md"
+    actions += _append_routing_rules(agents_md, "openclaw-rules.md")
 
     return actions
 

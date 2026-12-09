@@ -151,7 +151,7 @@ def test_a_bare_command_is_recognised_as_unresolvable():
 
 @pytest.mark.parametrize("host_file,key_path", [
     (Path.home() / ".cursor" / "mcp.json", ("mcpServers",)),
-    (Path.home() / ".config" / "opencode" / "config.json", ("mcpServers",)),
+    (Path.home() / ".config" / "opencode" / "opencode.json", ("mcp",)),
 ])
 def test_live_host_config_is_startable(host_file, key_path):
     """Against this machine's real config, when it exists.
@@ -173,6 +173,8 @@ def test_live_host_config_is_startable(host_file, key_path):
         pytest.skip(f"no {SERVER_KEY} entry in this host's config")
     for name, entry in entries.items():
         command = entry.get("command", "")
+        if isinstance(command, list):  # OpenCode: command is the argv
+            command = command[0] if command else ""
         assert _resolvable_from_gui(command), (
             f"{host_file}: server {name!r} spawns {command!r}, which a "
             f"GUI-launched host cannot resolve (PATH={GUI_PATH})"

@@ -24,9 +24,13 @@ import tempfile as _tempfile  # noqa: E402
 # LLM_ROUTER_RUN_PERF=1 could never take effect and tests/qa/test_performance.py
 # was skipped in every environment.
 _RUN_PERF = os.environ.get("LLM_ROUTER_RUN_PERF") == "1"
+# PARITY-HOST-INSTALL-PATHS: same for the host-loads-it smoke test's binary prefix.
+_HOST_PREFIX = os.environ.get("LLM_ROUTER_TEST_HOST_PREFIX", "")
 for _k in [k for k in os.environ if k.startswith("LLM_ROUTER_")]:
     del os.environ[_k]
 os.environ["LLM_ROUTER_HOME"] = _tempfile.mkdtemp(prefix="llm_router-suite-home-")
+if _HOST_PREFIX:
+    os.environ["LLM_ROUTER_TEST_HOST_PREFIX"] = _HOST_PREFIX
 # Importing llm_router.server starts the map re-discovery poller thread (30 s tick, probes
 # Ollama on 127.0.0.1:11434). Left on, it outlives its test and fires inside whichever test
 # runs next in the worker: it made test_synthetic_replay fail on CI only (violations
@@ -1603,6 +1607,9 @@ _HOME_INSTALL_TARGETS = (
     ".cursor/mcp.json",
     ".gemini/settings.json",
     ".config/opencode/config.json",
+    ".config/opencode/opencode.json",
+    ".copilot/mcp-config.json",
+    ".openclaw/openclaw.json",
     ".claude/settings.json",
     ".claude.json",
     "Library/Application Support/Claude/claude_desktop_config.json",
