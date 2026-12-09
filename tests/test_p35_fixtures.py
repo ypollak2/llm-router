@@ -166,14 +166,20 @@ def test_units_table_oracle(kind, what, value, fig_kind, n_basis, plain, with_n)
     assert show(fig, unit=kind, quantity=what, with_n=True) == with_n
 
 
-def test_measured_is_apart_from_estimated():
+def test_compact_is_the_bound_never_the_measured_or_estimated_totals(monkeypatch):
+    """UX-MONEY-1: P35-1 kept the verified part apart from the estimate; the owner rule now allows neither
+    in text. ``Summary.compact()`` is the one upper-bound fragment (or ``""``), whatever totals it holds."""
+    from llm_router import ledger_view as lv
     from llm_router.dashboard_data import Summary
 
     s = Summary(period="today", baseline_model="x", realized_usd=2.0, realized_n=3,
                 unverified_usd=5.0, unverified_n=4, routed_n=9, unmeasured_n=0)
+    monkeypatch.setattr(lv, "upper_bound", lambda **kw: "")
+    assert s.compact() == ""
+    monkeypatch.setattr(lv, "upper_bound", lambda **kw: "up to $7.77 (upper bound) \u00b7 today")
     text = s.compact()
-    assert "$2.00 verified saved" in text and "~$5.00 est. saved" in text, text   # two segments, never the merged $7.00
-    assert "$7.00" not in text, text
+    assert text == "up to $7.77 (upper bound) \u00b7 today", text
+    assert "verified" not in text and "est." not in text and "$2.00" not in text and "$5.00" not in text
 
 
 async def test_quota_rate_median_per_active_hour(p35):

@@ -122,7 +122,7 @@ def test_classified_rows_with_unclassified_but_no_paid_prints_no_paid_calls(home
 def test_the_hook_pair_is_identical_at_current_version():
     top = (ROOT / "hooks" / "session-end.py").read_bytes()
     assert top == HOOK.read_bytes()
-    assert top.splitlines()[1] == b"# llm_router-hook-version: 53"
+    assert top.splitlines()[1] == b"# llm_router-hook-version: 54"
 
 
 def test_provider_class_docstring_names_the_wall_clock_default():
@@ -221,12 +221,11 @@ def test_aggregate_known_zero_cost_is_not_unknown(home):
 
 # -- F116 / D-247: the cumulative panel and dashboard never print one merged saved figure --------
 
-def test_split_text_segments_each_with_own_n_and_na_never_merged(home):
+def test_the_split_text_helper_is_gone_and_no_dollar_split_is_rendered(home):
+    """UX-MONEY-1: ``_split_text`` (the "$X verified (n=) · ~$Y est. (n=)" pair) was deleted: neither
+    segment is a savings figure the owner rule allows in text."""
     mod = _mod("f116_split")
-    assert mod._split_text([2.0, 2, 5.0, 4]) == "$2.00 verified (n=2) · ~$5.00 est. (n=4)"
-    assert mod._split_text(None) == "verified n/a · est. n/a"
-    assert mod._split_text([2.0, 2, None, None]) == "$2.00 verified (n=2) · est. n/a"
-    assert "7.00" not in mod._split_text([2.0, 2, 5.0, 4])
+    assert not hasattr(mod, "_split_text") and not hasattr(mod, "_ledger_cumulative_split")
 
 
 def test_query_cumulative_split_reads_both_sides_from_the_ledger(home):
@@ -238,9 +237,9 @@ def test_query_cumulative_split_reads_both_sides_from_the_ledger(home):
     assert ver_n == 0 and est_n >= 1 and ver_usd == 0.0     # usage rows are estimated, never verified
 
 
-def test_dashboard_savings_text_is_split_and_unknown_is_na(home, monkeypatch):
+def test_dashboard_savings_carries_tokens_and_the_one_bound_text(home, monkeypatch):
     mod = _mod("f116_dash")
-    monkeypatch.setattr(mod, "_ledger_cumulative_split", lambda: {"today": [1.0, 1, 2.0, 3]})
+    monkeypatch.setattr(mod, "_ledger_compact", lambda w: "up to $7.77 (upper bound) \u00b7 today")
     cumulative = [("today", 4, 100, 0, 3.0), ("all time", 9, 900, 0, 9.0)]
     seen: dict = {}
 
@@ -259,12 +258,14 @@ def test_dashboard_savings_text_is_split_and_unknown_is_na(home, monkeypatch):
     monkeypatch.setattr(ss, "SessionSummaryDashboard", _Dash)
     with pytest.raises(_Stop):
         mod._render_rich_summary(time.time() - 60, [], [], [], {}, None, None, False, cumulative)
-    assert seen["today_text"] == "$1.00 verified (n=1) · ~$2.00 est. (n=3)" and seen["today"] == 1.0
-    assert seen["lifetime_text"] == "verified n/a · est. n/a" and "lifetime" not in seen   # unknown: absent, not 0
-    assert 3.0 not in seen.values() and 9.0 not in seen.values()                      # the merged tuple figure is gone
+    assert seen["today_tokens"] == 100 and seen["lifetime_tokens"] == 900
+    assert seen["bound_text"] == "up to $7.77 (upper bound) \u00b7 today"
+    assert "week_tokens" not in seen                       # unknown window: absent, not 0
+    assert not [k for k in seen if k.endswith("_text") and k != "bound_text"]   # no per-window dollar text
+    assert 3.0 not in seen.values() and 9.0 not in seen.values()              # the per-window dollar tuple is gone
 
 
-def test_rich_panel_prints_the_text_not_a_single_figure():
+def test_rich_panel_prints_the_bound_and_tokens_not_a_dollar_split():
     from io import StringIO
 
     from rich.console import Console
@@ -273,10 +274,8 @@ def test_rich_panel_prints_the_text_not_a_single_figure():
 
     buf = StringIO()
     SessionSummaryDashboard(console=Console(file=buf, width=200, force_terminal=False)).print_dashboard(
-        timestamp="t", decisions=[], savings={"lifetime_text": "verified n/a · est. n/a", "lifetime_tokens": 5,
-                                              "today_text": "$1.00 verified (n=1) · ~$2.00 est. (n=3)"})
-    out = buf.getvalue()
-    top = out.split("14-DAY")[0]          # the 70-column panel wraps the long text; fragments stay whole
-    for frag in ("verified n/a ·", "est. n/a", "$1.00 verified", "(n=1) · ~$2.00 est. (n=3)"):
-        assert frag in top, (frag, top)
-    assert "$0.00" not in top
+        timestamp="t", decisions=[], savings={"bound_text": "up to $7.77 (upper bound) \u00b7 today",
+                                              "lifetime_tokens": 5, "today_tokens": 3})
+    top = buf.getvalue().split("14-DAY")[0]
+    assert "up to $7.77 (upper" in top and "bound) \u00b7 today" in top, top   # the 70-column panel wraps it
+    assert "verified" not in top and "est." not in top and "$0.00" not in top, top

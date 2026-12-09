@@ -1,6 +1,7 @@
-"""F119 / D-247 guard: every user-visible savings surface, rendered from a fixture with KNOWN
-verified, estimated and unknown values, must (a) never print the merged sum, (b) label what it
-prints verified or est., (c) print unknown as n/a and never as 0.
+"""F119 / D-247 guard, rewritten for UX-MONEY-1: every user-visible savings surface, rendered from a
+fixture with KNOWN verified, estimated and unknown values, must (a) never print the merged sum, (b) print
+no verified / est. / saved dollar figure (the owner rule of 2026-12-08: the only savings text is
+``up to $X (upper bound)``, or ``no bound yet`` / ``n/a``), (c) print unknown as n/a and never as 0.
 
 Behavioural, not a source lint: each test renders the surface and reads the text.
 Fixture: verified $2.00 (n=2) and est. $5.00 (n=4) -- their sum, $7.00, must appear nowhere.
@@ -43,13 +44,9 @@ def _no_merge(text: str) -> None:
 
 # ── session-end Stop hook ──────────────────────────────────────────────────────
 
-def test_split_text_two_segments_negative_and_unknown(se):
-    text = se._split_text([2.0, 2, 5.0, 4])
-    assert "$2.00 verified (n=2)" in text and "~$5.00 est. (n=4)" in text
-    _no_merge(text)
-    assert "-$1.00 est." in se._split_text([2.0, 2, -1.0, 3]) and "$-" not in se._split_text([2.0, 2, -1.0, 3])
-    assert se._split_text(None) == "verified n/a · est. n/a"
-    assert "est. n/a" in se._split_text([2.0, 2, None, None]) and "$2.00 verified" in se._split_text([2.0, 2, None, None])
+def test_split_text_is_gone(se):
+    """The "$X verified (n=) . ~$Y est. (n=)" pair was deleted with its helper (UX-MONEY-1)."""
+    assert not hasattr(se, "_split_text")
 
 
 def test_complexity_breakdown_unknown_cost_is_na_not_free(se, monkeypatch):
@@ -118,7 +115,7 @@ def test_dashboard_models_panel_unknown_cost_is_na_partial_is_k_of_n():
     total = next(ln for ln in text.splitlines() if ln.strip().startswith("│") and "total" in ln)
     assert "n/a" in unknown and "$0" not in unknown
     assert "$1.50 (2 of 4)" in part
-    assert "(2 of 7)" in total and "saved n/a" in total          # no per-model saving is known
+    assert "(2 of 7)" in total and "saved" not in total          # the panel carries cost only, no saving column
 
 
 def test_dashboard_models_panel_all_unknown_total_is_na():
@@ -128,34 +125,33 @@ def test_dashboard_models_panel_all_unknown_total_is_na():
     assert "n/a" in total and "$0.00" not in total
 
 
-def test_dashboard_savings_split_missing_window_and_est_only_period():
-    sav = {
-        "lifetime_text": "$2.00 verified (n=2) · ~$5.00 est. (n=4)", "lifetime": 2.0,
-        # today absent entirely: the ledger could not be read
-        "14d_text": "$0.00 verified (n=0) · ~$3.00 est. (n=2)", "14d": 0.0,
-    }
+def test_dashboard_savings_panel_is_the_bound_and_tokens_with_missing_window_absent():
+    sav = {"bound_text": "up to $7.77 (upper bound) \u00b7 today", "lifetime_tokens": 2000,
+           # today absent entirely: the ledger could not be read
+           "14d_tokens": 3000}
     text = _render(main=dict(savings=sav))
-    _no_merge(text)
-    assert "$2.00 verified" in text and "~$5.00 est." in text
     flat = re.sub(r"\s+", " ", text)
-    assert "today verified n/a" in flat                                  # missing window: n/a, not $0.00
-    assert "today $0.00" not in flat
-    assert "14-day $0.00 verified" in flat and "~$3.00 est." in flat      # est.-only period is shown
+    assert "up to $7.77 (upper" in flat and "bound) \u00b7 today" in flat
+    assert "lifetime 2.0k tok" in flat and "14-day 3.0k tok" in flat
+    assert "today no tokens" in flat                                       # missing window: stated, not a $0.00
+    for banned in ("verified", "est.", "$0.00", "7.00"):
+        assert banned not in flat, (banned, flat)
+    _no_merge(text)
 
 
-def test_dashboard_empty_period_hidden_and_bare_numeric_is_labelled():
-    sav = {"lifetime": 2.0, "today": 1.0, "week_text": "$0.00 verified (n=0) · ~$0.00 est. (n=0)", "week": 0.0}
+def test_dashboard_savings_panel_without_a_bound_says_so_and_skips_empty_periods():
+    sav = {"lifetime_tokens": 2000, "today_tokens": 1000, "week_tokens": 0}
     flat = re.sub(r"\s+", " ", _render(main=dict(savings=sav)))
-    assert "lifetime $2.00 verified" in flat and "est. n/a" in flat       # bare numeric = verified only
+    assert "no bound yet" in flat and "lifetime 2.0k tok" in flat
     assert "week" not in flat.split("SAVINGS")[1]                         # a known-empty period is skipped
+    assert "$" not in flat.split("SAVINGS")[1].split("QUOTA")[0].split("MODELS")[0]
 
 
-def test_dashboard_14_day_footer_is_labelled_verified_and_unknown_is_na():
+def test_dashboard_14_day_footer_carries_no_saved_dollars():
     base = dict(daily_calls=[1, 2], daily_tokens=[10, 20], daily_costs=[0.5, 1.5])
-    text = _render(main={}, act=dict(base, total_saved=2.0))
-    assert "$2.00 verified saved over 2 days" in text and "verified saved/day" in text
-    none = _render(main={}, act=dict(base, total_saved=None))
-    assert "n/a verified saved over" in none and "$0.00" not in none
+    for saved in (2.0, None):
+        text = _render(main={}, act=dict(base, total_saved=saved))
+        assert "verified saved" not in text and "$2.00" not in text and "n/a verified" not in text, text   # tokens saved/day is a count
 
 
 def test_dashboard_negative_usd_sign_before_dollar():
@@ -173,60 +169,53 @@ def _window(**kw):
     return lv.LedgerWindow(**{**base, **kw})
 
 
-def test_status_bar_money_part_two_segments_never_merged():
+def test_status_bar_has_no_money_part():
+    """UX-MONEY-1: the ``D:~$ est n= . $ ver n=`` segment and its helper are gone from the status bar."""
     sb = _hook("status-bar.py", "f119_status_bar")
-    from llm_router import ledger_view as lv
-
-    both = _window(verified_usd=2.0, verified_n=2, unverified_usd=5.0, unverified_n=4,
-                   saved_usd=7.0, saved_n=6)
-    text = _plain(sb._money_part(lv, "D", both))
-    _no_merge(text)
-    assert "~$5.00 est n=4" in text and "$2.00 ver n=2" in text
-    est_only = _plain(sb._money_part(lv, "D", _window(
-        verified_usd=0.0, verified_n=0, unverified_usd=3.0, unverified_n=2, saved_usd=3.0, saved_n=2)))
-    assert "~$3.00 est n=2" in est_only and "ver" not in est_only
-    half = _plain(sb._money_part(lv, "D", _window(
-        verified_usd=None, verified_n=None, unverified_usd=3.0, unverified_n=2)))
-    assert "~$3.00 est n=2" in half and "ver n/a" in half
-    assert _plain(sb._money_part(lv, "D", None)) == "D:n/a"
-    assert _plain(sb._money_part(lv, "D", _window())) == "D:n/a"       # nothing known: n/a, not $0
+    assert not hasattr(sb, "_money_part") and not hasattr(sb, "_usd_seg")
 
 
 # ── retrospective / snapshot / replay / cyber-grid / clawcode / tui ─────────────
 
-def test_retrospective_saved_is_est_or_na():
-    from llm_router.retrospective import analyze_facts, format_saved
+def test_retrospective_saved_is_gone_and_unknown_cost_stays_na():
+    from llm_router import retrospective
+    from llm_router.retrospective import analyze_facts
 
-    assert format_saved(None) == "est. n/a" and format_saved(0.0033) == "est. $0.0033"
-    assert format_saved(-1.0) == "est. -$1.0000"
-    assert analyze_facts([], [])["total_saved"] is None
+    assert not hasattr(retrospective, "format_saved")                  # no saved column (UX-MONEY-1)
+    assert analyze_facts([], [])["total_saved"] is None                # the raw field stays for JSON readers
 
 
-def test_snapshot_status_unknown_saved_is_na():
+def test_snapshot_status_carries_cost_only_and_unknown_is_na():
     from llm_router.commands.snapshot import format_snapshot_status
 
     text = _plain(format_snapshot_status({"facts": {"total_calls": 2, "total_cost": 0.5}}))
-    assert "Saved: est. n/a" in text and "$0.00" not in text.split("Saved")[1]
+    assert "Saved" not in text and "Cost: " in text
     known = _plain(format_snapshot_status({"facts": {"total_calls": 2, "total_cost": 1.0, "total_saved": 1.0}}))
-    assert "Saved: est. $1.0000 (50%)" in known
+    assert "Saved" not in known and "saved" not in known and "est. " not in known and "50%" not in known
+    assert "Cost: $1.00" in known
 
 
-def test_replay_summary_unknown_is_na(capsys):
+def test_replay_summary_unknown_cost_is_na_and_no_saved(capsys, monkeypatch):
+    from llm_router import ledger_view
     from llm_router.commands import replay
 
+    monkeypatch.setattr(ledger_view, "upper_bound", lambda **kw: "")
     base = {"timestamp": "2026-10-19T10:00:00", "model": "m", "task_type": "code", "confidence": 0.9}
     replay.print_session_replay([dict(base), dict(base)])
     out = _plain(capsys.readouterr().out)
-    assert "Cost: n/a" in out and "Saved: est. n/a" in out
+    assert "Cost: n/a" in out and "no bound yet" in out and "Saved" not in out
     replay.print_session_replay([dict(base, cost_usd=0.5, saved_usd=1.5), dict(base)])
     out = _plain(capsys.readouterr().out)
-    assert "Cost: $0.50 (1 of 2 recorded)" in out and "Saved: est. $1.50" in out
+    assert "Cost: $0.50 (1 of 2 recorded)" in out and "Saved" not in out and "1.50" not in out
 
 
-def test_cyber_grid_cumulative_is_labelled_verified_and_missing_is_na():
+def test_cyber_grid_cumulative_is_the_bound_and_counts_and_missing_is_na(monkeypatch):
     from rich.console import Console
 
+    from llm_router import ledger_view
     from llm_router.hooks import cyber_grid
+
+    monkeypatch.setattr(ledger_view, "upper_bound", lambda **kw: "up to $7.77 (upper bound) \u00b7 today")
 
     def text_of(data):
         buf = io.StringIO()
@@ -235,10 +224,11 @@ def test_cyber_grid_cumulative_is_labelled_verified_and_missing_is_na():
 
     cum = [("today", 1, 10, 0, 0.5), ("all time", 3, 30, 0, 2.0)]
     shown = text_of({"cumulative": cum})
-    assert "lifetime verified" in shown and "$2.0000" in shown or "$2.00" in shown
-    assert "verified saved" in shown
+    assert "up to $7.77 (upper bound)" in shown
+    assert "verified" not in shown and "$2.00" not in shown and "$0.50" not in shown
+    monkeypatch.setattr(ledger_view, "upper_bound", lambda **kw: "")
     missing = text_of({"cumulative": []})
-    assert "n/a" in missing and "$0.0000" not in missing
+    assert "n/a" in missing and "$0.0000" not in missing and "no bound yet" in missing or "$" not in missing
 
 
 def test_clawcode_free_section_no_invented_tokens():
@@ -264,37 +254,12 @@ def test_tui_sparkline_panel_labels_verified():
 
 # ── F119 repair 1: empty-known window, hook matrix ─────────────────────────────
 
-def test_status_bar_known_empty_window_is_a_real_zero_not_a_crash():
-    """Regression: est 0.0/n=0 and ver 0.0/n=0 (ledger_view's COALESCE on a day with no calls)
-    left ``segs`` empty and raised IndexError, which froze the refresher on a stale line."""
+def test_status_bar_with_empty_or_unknown_ledger_windows_prints_no_money_and_does_not_crash():
+    """Regression kept: an empty-known window (est 0.0/n=0, ver 0.0/n=0) once raised IndexError and froze
+    the refresher. UX-MONEY-1 removed the segment; the bar must still format, with no money in it."""
     sb = _hook("status-bar.py", "f119_status_bar_empty")
-    from llm_router import ledger_view as lv
-
-    empty = _window(verified_usd=0.0, verified_n=0, unverified_usd=0.0, unverified_n=0,
-                    saved_usd=0.0, saved_n=0)
-    text = _plain(sb._money_part(lv, "D", empty))
-    assert text == "D:~$0.00 est n=0 calls ·today"
-    assert "n/a" not in text
-
-
-def test_status_bar_known_unknown_matrix():
-    sb = _hook("status-bar.py", "f119_status_bar_matrix")
-    from llm_router import ledger_view as lv
-
-    def part(**kw):
-        return _plain(sb._money_part(lv, "D", _window(**kw)))
-
-    both_unknown = part(verified_usd=None, verified_n=None, unverified_usd=None, unverified_n=None)
-    assert both_unknown == "D:n/a"
-    est_unknown = part(verified_usd=2.0, verified_n=2, unverified_usd=None, unverified_n=None)
-    assert "$2.00 ver n=2" in est_unknown and "est n/a" in est_unknown
-    ver_unknown = part(verified_usd=None, verified_n=None, unverified_usd=5.0, unverified_n=4)
-    assert "~$5.00 est n=4" in ver_unknown and "ver n/a" in ver_unknown
-    both_known = part(verified_usd=2.0, verified_n=2, unverified_usd=5.0, unverified_n=4)
-    assert "~$5.00 est n=4" in both_known and "$2.00 ver n=2" in both_known
-    _no_merge(both_known)
-    both_empty = part(verified_usd=0.0, verified_n=0, unverified_usd=0.0, unverified_n=0)
-    assert both_empty == "D:~$0.00 est n=0 calls ·today"
+    out = _plain(sb._format_status())
+    assert "$" not in out and "D:" not in out and "W:" not in out, out
 
 
 def test_status_bar_hook_pair_byte_identical():
@@ -360,10 +325,10 @@ def test_dashboard_server_unknown_saved_is_na_and_labelled():
     assert stats["savings"]["total_saved_usd"] in (None,) or isinstance(stats["savings"]["total_saved_usd"], float)
 
 
-def test_digest_saved_is_est(monkeypatch):
+def test_digest_carries_the_bound_not_a_saved_figure(monkeypatch):
     import asyncio
 
-    from llm_router import digest
+    from llm_router import digest, ledger_view
 
     data = {"calls": 3, "cost": 1.0, "saved": 2.0, "total_in": 1, "total_out": 1,
             "paid_calls": 0, "paid_cost_n": 0,
@@ -381,13 +346,15 @@ def test_digest_saved_is_est(monkeypatch):
     monkeypatch.setattr(digest, "_fetch_period_data", fetch)
     monkeypatch.setattr(digest, "detect_spend_spike", spike)
     monkeypatch.setattr(digest, "simulate_without_routing", sim)
+    monkeypatch.setattr(ledger_view, "upper_bound", lambda **kw: "up to $7.77 (upper bound) \u00b7 week")
     text = asyncio.run(digest.format_digest("week"))
-    assert "est. $2.0000 vs Claude baseline" in text and "est. $2.0000 saved" in text
-    assert "saved est. 66%" in text
+    assert "up to $7.77 (upper bound)" in text
+    for banned in ("2.0000", "saved", "66%", "baseline", "est."):
+        assert banned not in text, (banned, text)
     _no_merge(text)
 
 
-def test_savings_report_per_model_saved_is_est(tmp_path, monkeypatch):
+def test_savings_report_per_model_has_calls_and_cost_but_no_saved(tmp_path, monkeypatch):
     from llm_router.commands import savings_report as sr
 
     db = tmp_path / "usage.db"
@@ -399,7 +366,7 @@ def test_savings_report_per_model_saved_is_est(tmp_path, monkeypatch):
     monkeypatch.setattr(sr, "_query", lambda *_a, paid=False, **_k: stats if not paid else
                         {**stats, "calls": 0, "by_model": {}})
     text = sr.render_savings_report("all")
-    assert "saved $2.0000 (est.) vs Claude" in text and "saved $2.0000 (est.)" in text.split("ollama/m")[1]
+    assert "ollama/m" in text and "saved $" not in text and "(est.)" not in text and "2.0000" not in text
     _no_merge(text)
 
 
@@ -562,30 +529,40 @@ def test_quota_savings_unreadable_ledger_is_none_not_zero(tmp_path):
     assert q._sum_saved_usd_since(__import__("pathlib").Path(db), datetime.now(timezone.utc)) is None
 
 
-def test_team_label_is_est_and_telegram_paid_unknown_is_na():
-    from llm_router import team
+def test_team_label_is_the_bound_and_telegram_paid_unknown_is_na(monkeypatch):
+    from llm_router import ledger_view, team
 
-    assert team._savings_label({"provenance": "measured", "baseline_equivalent_avoided_usd": 2.0,
-                                "real_dollars_avoided_usd": 0.0}).startswith("est. $2.0000")
+    monkeypatch.setattr(ledger_view, "upper_bound", lambda **kw: "up to $7.77 (upper bound) \u00b7 today")
+    label = team._savings_label({"provenance": "measured", "baseline_equivalent_avoided_usd": 2.0,
+                                 "real_dollars_avoided_usd": 0.0})
+    assert label == "up to $7.77 (upper bound) \u00b7 today" and "2.0000" not in label
+    monkeypatch.setattr(ledger_view, "upper_bound", lambda **kw: "")
+    assert team._savings_label({"baseline_equivalent_avoided_usd": 2.0}) == "no bound yet"
     msg = team._telegram_message({"provenance": "unknown", "actual_usd": 0.0}, "1")["text"]
     assert "paid n/a" in msg and "paid \\$0.0000" not in msg
 
 
-def test_agentic_savings_render_is_est():
+def test_agentic_savings_render_is_spend_and_the_bound_never_a_saving(monkeypatch):
+    from llm_router import ledger_view
     from llm_router.agentic.savings import Savings
 
-    assert Savings(1.0, 3.0, 2.0, 3.0).render().startswith("est. saved +$2.0000")
+    monkeypatch.setattr(ledger_view, "upper_bound", lambda **kw: "")
+    assert Savings(1.0, 3.0, 2.0, 3.0).render() == "spent $1.0000 \u00b7 no bound yet"
+    monkeypatch.setattr(ledger_view, "upper_bound", lambda **kw: "up to $7.77 (upper bound) \u00b7 today")
+    out = Savings(1.0, 3.0, 2.0, 3.0).render()
+    assert out == "spent $1.0000 \u00b7 up to $7.77 (upper bound) \u00b7 today"
+    assert "saved" not in out and "2.0000" not in out and "\u00d7" not in out
 
 
-def test_explain_dashboard_total_not_merged(tmp_path, monkeypatch):
+def test_explain_dashboard_total_not_merged_and_carries_no_saved_dollars(tmp_path, monkeypatch):
     from llm_router.commands import explain_dashboard as ed
 
     db = _usage_db(tmp_path, [("openai", "gpt", 10, 10, None), ("openai", "gpt", 10, 10, 0.5)])
     monkeypatch.setattr(ed, "_db_path", lambda: __import__("pathlib").Path(db))
     text = _plain("\n".join(ed._savings_panel_block()))
-    assert "1 of 2 recorded" in text and "est. saved (platform tables)" in text
-    assert "verified saved (savings_stats)" in text
-    assert "  saved:" not in text
+    assert "1 of 2 recorded" in text
+    assert "est. saved" not in text and "verified saved" not in text and "  saved:" not in text
+    assert "the one upper bound" in text
 
 
 def test_kpi_o1_gate_uses_larger_segment_n_not_a_sum(monkeypatch):

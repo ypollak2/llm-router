@@ -295,36 +295,6 @@ def _get_explain_mode() -> str:
         return "footer"
 
 
-def _savings_info(resp: LLMResponse) -> tuple[str, float]:
-    """Calculate savings vs host (Opus) baseline. Returns (display_str, saved_usd)."""
-    # WP-03: ask llm_router.pricing first. It already normalises "anthropic/x", "x"
-    # and family aliases, so the three-step key hunt below is only needed for
-    # ids the price table does not know at all. Resolving against the table's
-    # literal keys was silently wrong once those keys moved: a model missing
-    # from the dict fell through to _HOST_COST, i.e. "exactly as expensive as
-    # Opus", and so reported no saving rather than an unknown one.
-    actual_cost = _pricing.output_per_1k(resp.model)
-
-    if actual_cost is None:
-        model_key = resp.model if resp.model in _COST_PER_1K else None
-        if model_key is None:
-            # Try without provider prefix
-            for k in _COST_PER_1K:
-                if k.endswith("/" + resp.model) or k == resp.model:
-                    model_key = k
-                    break
-        # family_lookup lets a new version (opus-4-8, opus-5, …) inherit its
-        # family's cost instead of silently falling back to the host baseline.
-        actual_cost = (
-            family_lookup(_COST_PER_1K, model_key, _HOST_COST) if model_key else _HOST_COST
-        )
-    if actual_cost < _HOST_COST and actual_cost > 0:
-        ratio = _HOST_COST / actual_cost
-        saved = resp.cost_usd * (ratio - 1) / ratio if resp.cost_usd else 0.0
-        return f"{ratio:.0f}x cheaper", saved
-    return "", 0.0
-
-
 def _routing_explanation(resp: LLMResponse, task: str) -> str:
     """Build routing explanation string based on configured mode.
 
@@ -348,7 +318,6 @@ def _routing_explanation(resp: LLMResponse, task: str) -> str:
         return f"\n─────\n→ {compact}"
 
     model_short = resp.model.split("/")[-1] if resp.model else "unknown"
-    savings_label, saved_usd = _savings_info(resp)
     cost_str = f"${resp.cost_usd:.5f}" if resp.cost_usd else "$0"
 
     # Context optimization stats (v8.3.0)
@@ -372,10 +341,7 @@ def _routing_explanation(resp: LLMResponse, task: str) -> str:
             f"→ Model: {resp.model} (via {method}, {conf_str} confidence)",
             f"→ Task: {task}/{complexity}",
         ]
-        if savings_label:
-            lines.append(f"→ Cost: {cost_str} ({savings_label}, saved ${saved_usd:.5f})")
-        else:
-            lines.append(f"→ Cost: {cost_str}")
+        lines.append(f"→ Cost: {cost_str}")
         if resp.chain_attempts:
             chain_display = []
             for m in resp.chain_attempts[:-1]:
@@ -393,8 +359,6 @@ def _routing_explanation(resp: LLMResponse, task: str) -> str:
     if resp.complexity:
         parts.append(resp.complexity)
     parts.append(cost_str)
-    if savings_label:
-        parts.append(f"({savings_label})")
     if removed:
         parts.append(f"{removed} tool-call block(s) removed")
     compact = " · ".join(parts) + ctx_info

@@ -341,41 +341,30 @@ def _build_financial(data: dict) -> Table:
     tbl.add_row(Text())
 
     cumulative = data.get("cumulative", [])
-    period_map = {label: (calls, ti, to, saved) for label, calls, ti, to, saved in cumulative}
-    # D-247 / F119: the cumulative saving is the VERIFIED figure (the est. side is not in this
-    # data), so every figure says "verified" and a window the data lacks prints n/a -- never $0.
-    all_time = period_map.get("all time")
-    today_d = period_map.get("today")
+    # UX-MONEY-1 (owner decision 2026-12-08): one money line, the v2 upper bound; the period grid is
+    # calls and tokens only (no per-period verified-saved dollars, no lifetime hero figure).
+    def _bound() -> str:
+        try:
+            from llm_router.ledger_view import upper_bound
 
-    def _usd(v: float | None) -> str:
-        if v is None:
-            return "n/a"
-        sign, v = ("-", -v) if v < 0 else ("", v)
-        return f"{sign}${v:.2f}" if v >= 1.0 else f"{sign}${v:.4f}"
+            return upper_bound(window="today") or "no bound yet"
+        except Exception:  # noqa: BLE001 -- a panel never breaks the hook
+            return "no bound yet"
 
-    # Hero number
     hero = Text()
-    hero.append(f" {_usd(all_time[3] if all_time else None)}", style=_NEON_GREEN_BOLD)
-    hero.append("  lifetime verified", style=_LABEL)
+    hero.append(f" {_bound()}", style=_NEON_GREEN_BOLD)
     tbl.add_row(hero)
-
-    today_line = Text()
-    today_line.append(f" {_usd(today_d[3] if today_d else None)}", style=_WHITE)
-    today_line.append("  today verified", style=_LABEL)
-    tbl.add_row(today_line)
     tbl.add_row(Text())
 
     # Period grid with token counts
-    tbl.add_row(Text(" verified saved", style=_DIM_GRAY))
-    for label, calls, ti, to, saved in cumulative:
+    tbl.add_row(Text(" routed", style=_DIM_GRAY))
+    for label, calls, ti, to, _saved in cumulative:
         short = {"today": "today", "this week": "week", "this month": "month",
                  "all time": "all"}.get(label, label)
-        s = _usd(saved)
         tok_total = ti + to
         tok_str = _fmt_tok(tok_total) if tok_total > 0 else ""
         row = Text()
         row.append(f" {short:<6}", style=_LABEL)
-        row.append(f" {s:>8}", style=_WHITE)
         row.append(f" {calls:>5}", style=_DIM_GRAY)
         if tok_str:
             row.append(f" {tok_str:>6}", style=_MUTED)

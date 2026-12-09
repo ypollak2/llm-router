@@ -198,7 +198,7 @@ Independent of routing, keep replies tight:
 
 - **Skip preamble** ("I'll help", "Let me", "Great question", "Certainly").
 - **Lead with the result**; reasoning only if asked or non-obvious.
-- **Fragments are fine**: ✓ "Routed → Gemini Flash. Saved ~$0.012." over a full sentence.
+- **Fragments are fine**: ✓ "Routed → Gemini Flash." over a full sentence. Never state a dollar saving yourself; the only savings figure is `up to $X (upper bound)`, printed by the router.
 - **Drop unnecessary articles** (a/an/the) when omitting them doesn't change meaning.
 - **No trailing summaries** restating what you just did.
 - **≥3 items → table or bullets**, not prose.

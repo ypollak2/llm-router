@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# llm_router-hook-version: 53
+# llm_router-hook-version: 54
 """Stop hook — unified session summary: CC subscription delta + external routing costs.
 
 Also registered on SessionEnd, where it only archives the session context store.
@@ -679,21 +679,6 @@ def _query_cumulative_split(window_totals: dict | None = None) -> dict[str, list
     for label, t in _cumulative_totals(window_totals):
         out[label] = [t.saved_usd, t.verified_calls, t.unverified_saved_usd, t.unverified_calls]
     return out
-
-
-def _split_text(split: list | tuple | None) -> str:
-    """``$2.00 verified (n=2) · ~$5.00 est. (n=4)``; a side the ledger could not give prints
-    ``n/a`` (``verified n/a`` / ``est. n/a``) -- never the merged sum, never $0 for unknown."""
-    def _num(v):
-        return isinstance(v, (int, float)) and not isinstance(v, bool)
-
-    def _usd(v):                      # sign before the "$": an est. can be negative ("-$1.00")
-        return f"-${-v:,.2f}" if v < 0 else f"${v:,.2f}"
-
-    ok = isinstance(split, (list, tuple)) and len(split) == 4
-    ver = f"{_usd(split[0])} verified (n={int(split[1]):,})" if ok and _num(split[0]) and _num(split[1]) else "verified n/a"
-    est = f"~{_usd(split[2])} est. (n={int(split[3]):,})" if ok and _num(split[2]) and _num(split[3]) else "est. n/a"
-    return f"{ver} · {est}"
 
 
 def _split_unclassified(paid_rows: list[dict]) -> tuple[list[dict], list[dict]]:
@@ -1602,19 +1587,19 @@ def _sparkline(values: list[float]) -> str:
 
 
 def _format_cumulative_section(periods: list[tuple[str, int, int, int, float]]) -> list[str]:
-    """Format cumulative savings with sparkline and rich colors."""
+    """Format cumulative routing activity with a sparkline and rich colors.
+
+    UX-MONEY-1: calls and tokens per period; the ONE money figure is the upper bound
+    (``_ledger_compact``), never a per-period split, a projection (``/mo``, per year) or a
+    "verified saved" total."""
     if not periods or all(p[1] == 0 for p in periods):
         return []
 
-    # F116 / D-247: the verified and the estimated saving are never one figure. Each period
-    # prints both, with its own n; a period the ledger cannot split prints n/a.
-    split = _ledger_cumulative_split()
-
+    bound = _ledger_compact("today")
     lines: list[str] = [
         f"  {_BOLD}Savings{_RESET}",
         "",
-        f"    {_C_GREEN}{_BOLD}lifetime{_RESET}  {_split_text(split.get('all time'))}",
-        f"    {_C_WHITE}today{_RESET}     {_split_text(split.get('today'))}",
+        f"    {_C_GREEN}{_BOLD}{bound or 'no bound yet'}{_RESET}",
         "",
     ]
 
@@ -1625,43 +1610,7 @@ def _format_cumulative_section(periods: list[tuple[str, int, int, int, float]]) 
         lines.append(
             f"    {short_label:<6}"
             f"  {call_str:>6} calls"
-            f"  {_C_WHITE}{_split_text(split.get(label))}{_RESET}"
-        )
-
-    # Yearly projection — prefer 14-day rolling average for stability
-    from datetime import datetime as _dt
-    days_this_month = max(1, _dt.now().day)
-    period_map = {label: (calls, ti, to) for label, calls, ti, to, _saved in periods}
-
-    def _ver(label: str) -> float:
-        # The projection extrapolates the VERIFIED saving only (never est. + verified);
-        # a period without a ledger split contributes nothing (unknown, not $0 projected).
-        sp = split.get(label)
-        return float(sp[0]) if isinstance(sp, (list, tuple)) and len(sp) == 4 and isinstance(sp[0], (int, float)) else 0.0
-
-    zero = (0, 0, 0)
-    data_14d, month_d = period_map.get("14 days", zero), period_map.get("this month", zero)
-    weekly_data, today_d = period_map.get("this week", zero), period_map.get("today", zero)
-    month_saved, weekly_saved = _ver("this month"), _ver("this week")
-    today_saved, saved_14d = _ver("today"), _ver("14 days")
-    tok_14d = data_14d[1] + data_14d[2]
-    month_tok = month_d[1] + month_d[2]
-    weekly_tok = weekly_data[1] + weekly_data[2]
-    today_tok = today_d[1] + today_d[2]
-    rate_usd = 0.0
-    if saved_14d > 0:
-        rate_usd, rate_tok, basis = saved_14d / 14, tok_14d / 14, "14-day avg"
-    elif month_saved > 0:
-        rate_usd, rate_tok, basis = month_saved / days_this_month, month_tok / days_this_month, "30-day avg"
-    elif weekly_saved > 0:
-        rate_usd, rate_tok, basis = weekly_saved / 7, weekly_tok / 7, "7-day avg"
-    elif today_saved > 0:
-        rate_usd, rate_tok, basis = today_saved, today_tok, "today"
-    if rate_usd > 0:
-        proj_mo = rate_usd * 30
-        proj_yr = rate_usd * 365
-        lines.append(
-            f"    ≈ ${proj_mo:.2f}/mo · ${proj_yr:.0f}/yr · {_fmt_tok(int(rate_tok * 365))} tok/yr  {_C_MUTED}(verified, {basis}){_RESET}"
+            f"  {_C_WHITE}{_fmt_tok(_ti + _to)} tok{_RESET}"
         )
 
     # 14-day sparkline
@@ -1669,17 +1618,14 @@ def _format_cumulative_section(periods: list[tuple[str, int, int, int, float]]) 
     if daily_14d:
         total_calls = sum(d[1] for d in daily_14d)
         total_tokens = sum(d[2] for d in daily_14d)
-        total_14d_saved = sum(d[3] for d in daily_14d)
         avg_calls = total_calls // max(len(daily_14d), 1)
         spark_values = [float(d[1]) for d in daily_14d]
         spark = _sparkline(spark_values)
         lines.append("")
         lines.append(f"  {_BOLD}14 Days{_RESET}  {_C_CYAN}{spark}{_RESET}")
-        saved_14 = f"${total_14d_saved:.2f}" if total_14d_saved >= 1.0 else f"${total_14d_saved:.4f}"
         lines.append(
             f"    {_C_WHITE}{total_calls}{_RESET} calls · "
             f"{_C_WHITE}{_fmt_tok(total_tokens)}{_RESET} tok · "
-            f"{_C_GREEN}{saved_14}{_RESET} verified saved · "
             f"avg {_C_WHITE}{avg_calls}{_RESET}/day"
         )
 
@@ -1860,21 +1806,12 @@ def _format_provider_section(table: str, title: str, emoji: str) -> list[str]:
     lines: list[str] = [f"  {_BOLD}{emoji} {title} (today){_RESET}"]
     total_calls = 0
     total_tokens = 0
-    total_gross = 0.0
-    total_overhead = 0.0
-    for model, cnt, toks, gross, overhead in rows:
+    for model, cnt, toks, _gross, _overhead in rows:
         total_calls += cnt
         total_tokens += toks
-        total_gross += gross or 0.0
-        total_overhead += overhead or 0.0
-        gross_tag = f"+${gross:.4f}" if gross > 0 else (f"-${-gross:.4f}" if gross < 0 else "$0.0000")
-        lines.append(f"    {model:<22} {cnt:>3}×  {toks:>6} tok  est. saved {gross_tag}")
-    realized = total_gross - total_overhead
-    lines.append(
-        f"    {total_calls} routed · {total_tokens} tok · "
-        f"est. gross ${total_gross:.4f} · overhead ${total_overhead:.4f} · "
-        f"realized ${realized:.4f}"
-    )
+        lines.append(f"    {model:<22} {cnt:>3}×  {toks:>6} tok")
+    # UX-MONEY-1: counts and tokens only; the one money line is the upper bound in the Stop line.
+    lines.append(f"    {total_calls} routed · {total_tokens} tok")
     return lines
 
 
@@ -1918,22 +1855,11 @@ def _format_codex_section() -> list[str]:
     lines.append(f"  {_BOLD}🔷 Codex CLI (today){_RESET}")
     total_calls = 0
     total_tokens = 0
-    total_gross = 0.0
-    total_overhead = 0.0
-    for model, cnt, toks, gross, overhead in rows:
+    for model, cnt, toks, _gross, _overhead in rows:
         total_calls += cnt
         total_tokens += toks
-        total_gross += gross or 0.0
-        total_overhead += overhead or 0.0
-        gross_tag = f"+${gross:.4f}" if gross > 0 else (f"-${-gross:.4f}" if gross < 0 else "$0.0000")
-        lines.append(f"    {model:<14} {cnt:>3}×  {toks:>6} tok  est. saved {gross_tag}")
-    realized = total_gross - total_overhead
-    summary = (
-        f"    {total_calls} routed · {total_tokens} tok · "
-        f"est. gross ${total_gross:.4f} · overhead ${total_overhead:.4f} · "
-        f"realized ${realized:.4f}"
-    )
-    lines.append(summary)
+        lines.append(f"    {model:<14} {cnt:>3}×  {toks:>6} tok")
+    lines.append(f"    {total_calls} routed · {total_tokens} tok")
     return lines
 
 
@@ -2203,12 +2129,10 @@ def _condense(summary: str) -> str:
     `dashboard_data.summary()` fixed that (PR #178) — a bare, unlabelled
     `lifetime $X` may not appear again.
 
-    History: the 2026-09-27 decision merged verified and unverified into ONE
-    estimate; P35-1 (D-220) reversed it and F103 relabelled the parts. Each
-    window now prints two segments, never added, via `Summary.compact()`:
-    "today ~$X est. saved · $Y verified saved (n=N, today) · lifetime ...".
-    A segment with no money is left out. Neither is "measured": both are
-    counterfactual savings, not metered spend.
+    History: UX-MONEY-1 (owner decision 2026-12-08) replaced the est./verified
+    segments and the lifetime total with the ONE savings v2 upper bound,
+    "up to $X.XX (upper bound) · <window>" (`ledger_view.upper_bound`); a window
+    with no bound prints no money.
     """
     plain = _ANSI_RE.sub("", summary)
 
@@ -2255,18 +2179,13 @@ def _condense(summary: str) -> str:
     # disturbing them.
     if executed_header or used_5h is not None or used_wk is not None:
         try:
-            # P35-1/F103: two labelled segments per window ("~$X est. saved ·
-            # $Y verified saved"), never merged — Summary.compact() is the
-            # single implementation this line and the statusline share. On the
-            # Stop the fragment is the child's cached ``Summary.compact()``
-            # (D-171 S1): absent on a first run, then the line carries no
-            # money figures.
-            for label, window in (("today", "today"), ("lifetime", "lifetime")):
-                compact = _ledger_compact(window)
-                if compact:
-                    # The cached today figure ends "(n=N, today)" (or "n/a (today)"): the label
-                    # leads, so the window is not said twice.
-                    bits.append(f"{label} {compact.replace(f', {label})', ')').replace(f' ({label})', '')}")
+            # UX-MONEY-1: ONE money figure, the v2 upper bound (``ledger_view.upper_bound``,
+            # "up to $X.XX (upper bound) · <window>"), via the child's cached fragment (D-171 S1):
+            # absent on a first run, or when no bound exists, then the line carries no money.
+            # No lifetime total, no floor, no "est. saved" / "verified saved".
+            compact = _ledger_compact("today")
+            if compact:
+                bits.append(compact)
         except Exception:
             pass
 
@@ -2560,25 +2479,15 @@ def _local_day() -> str:
 
 
 def _today_compact(wt) -> str | None:
-    """The Stop's money fragment for today: the estimated and the verified saving as two
-    segments, each with its OWN n and the window (``~$1.25 est. saved (n=7, today) · $0.50
-    verified saved (n=1, today)``). D-247 / F114: never one merged figure or one merged n. A
-    segment the ledger cannot split (an older cache) prints ``n/a``, never the merged total;
-    None when the ledger has no usage database (n/a, never $0)."""
+    """The Stop's money fragment: the ONE ``up to $X.XX (upper bound) · <window>`` line
+    (``ledger_view.upper_bound``), or None when the ledger has no usage database or no bound exists
+    (n/a, never $0). UX-MONEY-1: the est./verified segments are gone; ``wt`` (today's
+    ``LedgerWindow``) only gates "the ledger is readable"."""
     if wt is None or wt.saved_usd is None or wt.saved_n is None:
         return None
-    est = (wt.unverified_usd, wt.unverified_n)
-    ver = (wt.verified_usd, wt.verified_n)
-    segs = []
-    if None not in est and (est[0] or est[1]):
-        segs.append(f"~${est[0]:,.2f} est. saved (n={est[1]:,}, {wt.window})")
-    if None not in ver and (ver[0] or ver[1]):
-        segs.append(f"${ver[0]:,.2f} verified saved (n={ver[1]:,}, {wt.window})")
-    if None in est:
-        segs.insert(0, f"est. saved n/a ({wt.window})")
-    if None in ver and None not in est:
-        segs.append(f"verified saved n/a ({wt.window})")
-    return " · ".join(segs) or f"~$0.00 est. saved (n=0, {wt.window})"
+    from llm_router import ledger_view as _lv
+
+    return _lv.upper_bound(window="today", db_path=_db_path()) or None
 
 
 def _compute_ledger_aggregates() -> dict:
@@ -2623,21 +2532,6 @@ def _compute_ledger_aggregates() -> dict:
         pass
     try:
         out["daily_14d"] = [list(r) for r in _query_daily_14d()]
-    except Exception:  # noqa: BLE001
-        pass
-    try:
-        if "lifetime" in totals:
-            out["lifetime_compact"] = _dd.summary(
-                "lifetime", db_path=db, totals=totals["lifetime"]
-            ).compact()
-    except Exception:  # noqa: BLE001
-        pass
-    try:
-        if "lifetime" in totals:
-            from llm_router.savings import unverified_note
-
-            lt = totals["lifetime"]
-            out["lifetime_note"] = unverified_note(lt.unverified_saved_usd, lt.unverified_calls) or ""
     except Exception:  # noqa: BLE001
         pass
     return out
@@ -2782,18 +2676,6 @@ def _ledger_cumulative() -> list[tuple[str, int, int, int, float]]:
     return _cached_rows("cumulative", 5)
 
 
-def _ledger_cumulative_split() -> dict[str, list]:
-    """F116: {period label: [verified_usd, verified_n, est_usd, est_n]}; ``{}`` when the ledger
-    (or an older cache) has no split -- the renderers then print ``n/a``, never a merged sum."""
-    if _STOP_LEDGER is _LEDGER_LIVE:
-        return _query_cumulative_split()
-    try:
-        d = _STOP_LEDGER.get("cumulative_split")  # type: ignore[union-attr]
-        return d if isinstance(d, dict) else {}
-    except Exception:  # noqa: BLE001
-        return {}
-
-
 def _daily_14d_for_render() -> list[tuple[str, int, int, float, int]]:
     if _STOP_LEDGER is _LEDGER_LIVE:
         return _query_daily_14d()
@@ -2801,7 +2683,8 @@ def _daily_14d_for_render() -> list[tuple[str, int, int, float, int]]:
 
 
 def _ledger_compact(window: str) -> str | None:
-    """``Summary.compact()`` for ``today`` or ``lifetime``; None when not cached."""
+    """The ONE money fragment (``up to $X.XX (upper bound) · <window>``) for ``today`` or
+    ``lifetime``; None when no bound exists or it is not cached."""
     if _STOP_LEDGER is _LEDGER_LIVE:
         if window == "today":
             from llm_router import ledger_view as _lv
@@ -2811,18 +2694,6 @@ def _ledger_compact(window: str) -> str | None:
 
         return _dd.summary(window).compact()
     v = _STOP_LEDGER.get(f"{window}_compact")  # type: ignore[union-attr]
-    return v if isinstance(v, str) and v else None
-
-
-def _ledger_lifetime_note() -> str | None:
-    """The lifetime unverified-savings note, or None."""
-    if _STOP_LEDGER is _LEDGER_LIVE:
-        from llm_router.dashboard_data import query_window as _qw
-        from llm_router.savings import unverified_note
-
-        _lt = _qw("lifetime")
-        return unverified_note(_lt.unverified_saved_usd, _lt.unverified_calls)
-    v = _STOP_LEDGER.get("lifetime_note")  # type: ignore[union-attr]
     return v if isinstance(v, str) and v else None
 
 
@@ -3042,20 +2913,16 @@ def _render_rich_summary(session_start, paid_rows, cc_rows, free_rows, tools,
 
         failopen.record("CHZ-FO-STOP-EXECUTED-ROUTES", _exc)
 
-    # F116 / D-247: each window carries its verified and estimated saving as separate text
-    # ("<key>_text"); the numeric key is set only when the ledger split is known, and then to the
-    # VERIFIED figure alone (never the est. + verified sum). Unknown stays absent, so it prints n/a.
+    # UX-MONEY-1: the dashboard carries tokens per window plus the ONE money line, the upper bound
+    # (``bound_text``); no per-window verified/estimated dollars.
     dashboard_savings = {}
-    _split = _ledger_cumulative_split()
     for label, calls, total_tokens, _, _saved_usd in cumulative:
         key = {"today": "today", "this week": "week", "14 days": "14d",
                "this month": "month", "all time": "lifetime"}.get(label)
         if key is None:
             continue
-        dashboard_savings[f"{key}_text"] = _split_text(_split.get(label))
         dashboard_savings[f"{key}_tokens"] = total_tokens
-        if label in _split:
-            dashboard_savings[key] = _split[label][0]
+    dashboard_savings["bound_text"] = _ledger_compact("today") or ""
 
     # Redirect to StringIO so Rich doesn't pollute stdout.
     # Console(record=True) without file= defaults to sys.stdout AND records;
@@ -3124,17 +2991,6 @@ def _render_rich_summary(session_start, paid_rows, cc_rows, free_rows, tools,
     claude_session_resets_at = current.get("session_resets_at", "") if current else ""
     gemini_quota_pct = 0.0  # Placeholder for future Gemini integration
     claude_remaining = current.get("session_resets_at", "Unknown") if current else "Unknown"
-
-    # If the session reset time is unknown, fall back to showing weekly
-    # savings. Pull the "this week" bucket and label it truthfully.
-    # Previously this summed the "all time" row but printed "saved this
-    # week" — the mislabel that made the SessionEnd figure disagree with
-    # the llm_savings weekly bucket by the lifetime/weekly ratio
-    # (RETROSPECTIVE B-6). Value and label must name the same window.
-    if not claude_remaining or claude_remaining == "Unknown":
-        _wk = _ledger_cumulative_split().get("this week")
-        if _wk and (_wk[0] or _wk[1] or _wk[2] or _wk[3]):
-            claude_remaining = f"saved this week: {_split_text(_wk)}"
 
     gemini_remaining = "Unknown"
 
@@ -3416,16 +3272,6 @@ def main() -> None:
         # Rich dashboard not available, use legacy ANSI formatting
         final_summary_output = _format(tools, cc_rows, free_rows, paid_rows, start, current, is_live, cumulative, session_start)
 
-    _laps.next("unverified_note")
-    # savings_stats money nobody observed being used is kept OUT of the figures
-    # above (savings.VERIFIED_SAVED_SQL) and shown here, labelled, instead.
-    try:
-        _note = _ledger_lifetime_note()
-        if _note:
-            final_summary_output += f"\n  lifetime {_note}\n"
-    except Exception:
-        pass
-
     # Append session spend + real savings panel (v8.8.0)
     _laps.next("spend")
     spend = _read_session_spend()
@@ -3446,19 +3292,18 @@ def main() -> None:
         per_model = spend.get("per_model", {}) or {}
         rollups = []
         try:
-            from llm_router.tiers import render_tier_table, summarize_tiers, total_savings
+            from llm_router.tiers import render_tier_table, summarize_tiers
             if per_model:
                 rollups = summarize_tiers(per_model)
         except Exception:
             rollups = []
 
         if rollups:
-            _actual, _baseline, _saved = total_savings(rollups)
-            pct = (_saved / _baseline * 100) if _baseline > 0 else 0
-            bar_len = 20
-            filled = int(pct / 100 * bar_len)
-            bar = _C_GREEN + "━" * filled + "\033[90m" + "─" * (bar_len - filled) + _RESET
-            lines.append(f"  Routing saved    {bar} {pct:.0f}% of baseline (est. ${_saved:.4f})")
+            # UX-MONEY-1: no "% of baseline" bar and no dollar saving here; the one money line is
+            # the upper bound (``_ledger_compact``), the tier table below carries calls/tokens/spend.
+            _bound = _ledger_compact("today")
+            if _bound:
+                lines.append(f"  Routing          {_bound}")
             if tokens_reclaimed > 0:
                 tok_k = tokens_reclaimed / 1000
                 lines.append(f"  {tok_k:.0f}K tokens reclaimed" + (f" · +{ext_min:.0f}min runway" if ext_min >= 1 else ""))

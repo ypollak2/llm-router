@@ -448,8 +448,10 @@ def test_statusline_delegates_rather_than_computing_savings():
     script = ((root / "hooks" / "statusline-command.sh").read_text()
               + (root / "statusline_segments.py").read_text())
 
-    assert "dashboard_data import" in script and "summary" in script, (
-        "statusline no longer delegates to dashboard_data.summary() — it is "
+    # UX-MONEY-1: the statusline's one money figure is ledger_view's upper bound (savings_line /
+    # honest_footer), never a figure it computes itself.
+    assert "ledger_view" in script and "savings_line" in script, (
+        "statusline no longer delegates to ledger_view.savings_line() — it is "
         "computing savings itself again, which under-reports by reading one "
         "table when the value spans five."
     )

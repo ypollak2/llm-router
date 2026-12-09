@@ -494,9 +494,9 @@ SURFACES: tuple[Surface, ...] = (
     Surface("hook_session_end_clawcode", "hooks/session-end-clawcode.py:_format_routing_section", False,
             "raw SQL over usage; unfiltered; CLAMPED to >= 0, so it disagrees "
             "with the unclamped headline on the same rows"),
-    Surface("hook_status_bar", "hooks/status-bar.py:_money_part", False,
-            "D:/W:/M: from ledger_view.window_summary (P3.4-B3), local-time windows, each "
-            "with n and window; signed, n/a when unknown; still not canonical_savings()",
+    Surface("hook_status_bar", "hooks/status-bar.py:_calls_str", False,
+            "the session call mix from ledger_view.window_summary (P3.4-B3), each with n and "
+            "window; no money segment since UX-MONEY-1; still not canonical_savings()",
             ledger_view=True),
     Surface("statusline_segments", "statusline_segments.py:_ledger", False,
             "the statusline's mix and money come from ledger_view.window_summary "

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# llm_router-hook-version: 8
+# llm_router-hook-version: 9
 """PostToolUse hook — usage refresh + periodic savings awareness.
 
 After any llm_* MCP tool call:
@@ -17,7 +17,6 @@ import os
 import sys
 import time
 from datetime import datetime, timezone
-from pathlib import Path
 
 # -- KPI G1: record how long this invocation ran (llm_router.hook_latency) -----
 # The clock starts BEFORE the first llm_router import, so the package import is
@@ -122,13 +121,10 @@ def _state_dir():
     return str(_router_home())
 def _state_file():
     return os.path.join(_state_dir(), "usage_last_refresh.txt")
-def _call_count_file():
-    return os.path.join(_state_dir(), "routed_call_count.txt")
 def _savings_log_file():
     return os.path.join(_state_dir(), "savings_log.jsonl")
 
 STALE_THRESHOLD_SEC = 15 * 60  # 15 minutes
-SAVINGS_REMINDER_INTERVAL = 5  # Remind every N routed calls
 
 # Skip tools that are management/meta (not actual LLM routing)
 SKIP_TOOLS = {
@@ -179,36 +175,6 @@ EST_SAVINGS_PER_CALL = EST_CLAUDE_COST_PER_CALL.get("sonnet", 0.0)
 
 def _ensure_state_dir() -> None:
     os.makedirs(_state_dir(), exist_ok=True)
-
-
-def _read_count() -> int:
-    try:
-        with open(_call_count_file()) as f:
-            return int(f.read().strip())
-    except (FileNotFoundError, ValueError, OSError):
-        return 0
-
-
-def _write_count(count: int) -> None:
-    """Write count atomically using a temp file + os.replace() to avoid partial reads.
-
-    A simple open(..., "w") is not atomic: concurrent PostToolUse hooks firing
-    simultaneously can interleave reads and writes, producing an incorrect count.
-    os.replace() is atomic on POSIX (rename syscall), so the target file is
-    always either the old or new value — never a half-written intermediate.
-    """
-    _ensure_state_dir()
-    target = Path(_call_count_file())
-    tmp = target.with_suffix(".tmp")
-    try:
-        tmp.write_text(str(count))
-        os.replace(tmp, target)
-    except OSError:
-        # Clean up temp file if replace failed
-        try:
-            tmp.unlink(missing_ok=True)
-        except OSError:
-            pass
 
 
 def _append_savings_log(tool_name: str) -> None:
@@ -523,24 +489,6 @@ def main() -> None:
 
     # ── Savings logging (JSONL for SQLite import) ─────────────────────────
     _append_savings_log(tool_name)
-
-    # ── Savings awareness ────────────────────────────────────────────────
-    count = _read_count() + 1
-    _write_count(count)
-
-    if count % SAVINGS_REMINDER_INTERVAL == 0:
-        est_saved = count * EST_SAVINGS_PER_CALL
-        hints.append(
-            f"[LLM_ROUTER VALUE: {count} tasks routed externally] "
-            f"Estimated ~${est_saved:.2f} in Claude API costs saved, "
-            f"plus {count} requests worth of rate limit capacity preserved. "
-            "Briefly mention this to the user — e.g. "
-            f"'The llm_router has handled {count} tasks externally so far, "
-            f"saving roughly ${est_saved:.2f} in Claude costs and keeping "
-            "your rate limit budget free for tasks that need Claude directly.' "
-            "Keep it short and natural — one sentence max. "
-            f"Suggest `{route_tool('llm_usage')}` for detailed breakdown."
-        )
 
     if not hints:
         return

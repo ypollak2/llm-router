@@ -156,7 +156,6 @@ ENV_REGISTRY: dict[str, tuple[str, str, int]] = {
     # unrecognised value = off. See tools/text.py's _local_text_jobs_flag.
     "LLM_ROUTER_LOCAL_TEXT_JOBS": ("llm_router", "tools/text.py", 1),
     # 2026-12-07: 1 restores the old combined "saved ~$X est." figure (helper calls + local net + tier summed).
-    "LLM_ROUTER_FOOTER_LEGACY": ("llm_router", "ledger_view.py", 1),
     # PLAN v16 P1.3: opt-in trim / bigger-window before ContextOverflow. Off by default (D-47).
     "LLM_ROUTER_PACK_OVERFLOW": ("llm_router", "pack_overflow.py", 1),
     # W7 (D-360): what a bound commit message holds besides the subject: model | files (default) | none.

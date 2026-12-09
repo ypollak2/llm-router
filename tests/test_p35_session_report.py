@@ -214,7 +214,7 @@ async def test_the_stop_line_does_not_carry_the_block(p35):  # noqa: F811
 
 def test_the_hook_pair_is_byte_identical_at_current_version():
     a, b = (ROOT / "hooks" / "session-end.py").read_bytes(), HOOK.read_bytes()
-    assert a == b and b.splitlines()[1] == b"# llm_router-hook-version: 53"
+    assert a == b and b.splitlines()[1] == b"# llm_router-hook-version: 54"
 
 
 @pytest.mark.parametrize("bad", [None, []])
@@ -234,28 +234,29 @@ def _wt(**kw):
                            verified_usd=2.0, verified_n=2, **kw)
 
 
-def test_today_compact_gives_each_segment_its_own_n():
+def test_today_compact_is_the_one_bound_line_whatever_the_split_holds(monkeypatch):
+    """UX-MONEY-1 (F114 reversed): no est./verified segments, with or without the split — the fragment is
+    ``ledger_view.upper_bound`` for today, and the window's own dollars never appear."""
+    from llm_router import ledger_view as lv
+
     mod = _hook()
-    assert mod._today_compact(_wt()) == "~$5.00 est. saved (n=4, today) · $2.00 verified saved (n=2, today)"
+    monkeypatch.setattr(lv, "upper_bound", lambda **kw: "up to $7.77 (upper bound) \u00b7 today")
+    out = mod._today_compact(_wt())
+    assert out == "up to $7.77 (upper bound) \u00b7 today"
+    for banned in ("est.", "verified", "7.00", "5.00", "2.00"):
+        assert banned not in out, out
 
 
-def test_today_compact_without_a_split_is_na_never_the_merged_total():
+def test_today_compact_is_none_when_the_ledger_is_unreadable_or_has_no_bound(monkeypatch):
     from dataclasses import replace
 
-    mod = _hook()
-    out = mod._today_compact(replace(_wt(), unverified_usd=None, unverified_n=None,
-                                     verified_usd=None, verified_n=None))
-    assert out == "est. saved n/a (today)" and "7.00" not in out
-    half = mod._today_compact(replace(_wt(), verified_usd=None, verified_n=None))
-    assert half == "~$5.00 est. saved (n=4, today) · verified saved n/a (today)"
-
-
-def test_today_compact_with_no_savings_is_a_zero_estimate_with_n_zero():
-    from dataclasses import replace
+    from llm_router import ledger_view as lv
 
     mod = _hook()
-    z = replace(_wt(), unverified_usd=0.0, unverified_n=0, verified_usd=0.0, verified_n=0, saved_usd=0.0, saved_n=0)
-    assert mod._today_compact(z) == "~$0.00 est. saved (n=0, today)"
+    unknown = replace(_wt(), saved_usd=None, saved_n=None)
+    assert mod._today_compact(unknown) is None and mod._today_compact(None) is None
+    monkeypatch.setattr(lv, "upper_bound", lambda **kw: "")          # no v2-priced step: no bound, never $0
+    assert mod._today_compact(_wt()) is None
 
 
 def test_session_id_is_refused_when_invalid_never_rewritten():

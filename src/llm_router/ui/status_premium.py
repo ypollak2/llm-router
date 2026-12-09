@@ -144,6 +144,7 @@ class PremiumStatusCommand:
             ]
 
             any_data = False
+            seen_text: set[str] = set()
             for label, window in windows:
                 # ONE canonical function — the same `dashboard_data.summary()`
                 # `llm-router savings-report`, `llm-router gain`, and the
@@ -161,7 +162,13 @@ class PremiumStatusCommand:
                 # its docstring). `s.display()` already carries its own `n`
                 # and baseline; no separate label_money/unverified_note call
                 # is made here any more.
-                line = f"  [{PALETTE.success}]{label:<15}[/]  [{PALETTE.success}]{s.display()}[/]"
+                # UX-MONEY-1: display() is the ONE upper-bound text; a window that predates W1 reports the
+                # since-W1 bound, so windows with the same text print once (the first, narrowest label).
+                shown = s.display()
+                if shown in seen_text:
+                    continue
+                seen_text.add(shown)
+                line = f"  [{PALETTE.success}]{label:<15}[/]  [{PALETTE.success}]{shown}[/]"
                 lines.append(Text.from_markup(line))
 
             if not any_data:

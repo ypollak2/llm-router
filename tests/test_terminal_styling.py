@@ -255,7 +255,8 @@ class TestFormatFunctions:
         )
         assert Symbol.MONEY.value in card
         assert "$0.18" in card
-        assert "$2.47" in card
+        assert "$2.47" not in card          # UX-MONEY-1: the baseline counterfactual is not shown
+        assert "saved" not in card.lower() and "%" not in card
         assert "╔" in card
         assert "╝" in card
 

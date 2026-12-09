@@ -75,7 +75,7 @@ def _snap(weekly_pp: float, session_pp: float) -> QuotaSavingsSnapshot:
 
 def test_short_form_uses_one_decimal_pp() -> None:
     s = _snap(weekly_pp=7.2, session_pp=3.41)
-    assert s.short_form() == "est. saved 7.2pp wk / 3.4pp 5h"
+    assert s.short_form() == "quota points avoided 7.2pp wk / 3.4pp 5h"
 
 
 def test_is_meaningful_above_threshold() -> None:
@@ -156,7 +156,7 @@ def test_compute_handles_missing_db_gracefully(
         snap = compute_quota_savings()
     assert snap is not None
     assert snap.weekly_saved_usd is None and snap.session_saved_usd is None
-    assert snap.short_form() == "est. saved n/a (ledger unreadable)"
+    assert snap.short_form() == "quota points avoided n/a (ledger unreadable)"
     assert snap.weekly_current_pct == pytest.approx(40.0)
     assert snap.session_current_pct == pytest.approx(1.0)
 
@@ -226,7 +226,7 @@ def test_calibration_without_config_is_unconfigured_not_a_default_price(
     assert snap.calibration_usd_per_pp is None and snap.calibration_source == "unconfigured"
     assert snap.weekly_pp_saved is None and snap.session_pp_saved is None
     assert snap.weekly_counterfactual_pct is None and not snap.is_meaningful()
-    assert snap.short_form() == "est. saved n/a (no plan configured)"
+    assert snap.short_form() == "quota points avoided n/a (no plan configured)"
 
 
 def test_calibration_follows_the_users_monthly_plan_price(
@@ -324,7 +324,7 @@ async def test_llm_quota_saved_renders_full_breakdown(
     assert "5h" in out
     assert "89.0%" in out
     assert "would be" in out
-    assert "$3.50" in out
+    assert "$3.50" not in out and "avoided" in out      # UX-MONEY-1: quota points, no dollar amount
     # Calibration provenance is documented so the user knows it's
     # configured, not magic.
     assert "Calibration" in out
@@ -365,7 +365,7 @@ def test_route_prefix_includes_savings_when_meaningful(
         ctx = format_echo_context(result, "analyze", "moderate")
     # The route_prefix carrying the savings short-form appears in the
     # injected directive text.
-    assert "saved" in ctx
+    assert "points avoided" in ctx and "saved" not in ctx.split("🎯 LLM Router routed →")[1].split("\n")[0]
     assert "pp wk" in ctx
 
 
@@ -629,5 +629,5 @@ async def test_llm_quota_saved_without_a_plan_value_prints_na_not_a_guess(
         return_value=_FakeCachedUsage(weekly=0.89, session=0.01),
     ):
         out = await llm_quota_saved()
-    assert "89.0%" in out and "saved n/a (no plan value configured)" in out
+    assert "89.0%" in out and "points avoided n/a (no plan value configured)" in out
     assert "would be" not in out and "0.0pp" not in out

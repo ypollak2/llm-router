@@ -97,30 +97,22 @@ def _bar(pct: float, width: int = 8) -> str:
 
 
 def _savings_label(report: dict[str, Any]) -> str:
-    """Honest savings string (INV-SAVE-005): never an unqualified "Saved: $X".
-
-    Shows baseline-equivalent avoided (a counterfactual quota/token figure) and, only
-    when the host is genuinely metered, the real dollars avoided. On a flat-rate
-    subscription real dollars ≈ $0, so broadcasting baseline-avoided as cash (the prior
-    behavior) overstated savings to external recipients (audit P0-2).
+    """The one savings string on every team channel (UX-MONEY-1, owner decision 2026-12-08):
+    ``up to $X (upper bound) · <window>`` from ``ledger_view.upper_bound``, or ``no bound yet``.
+    Never a baseline-equivalent, a "real dollars" or an estimated figure: an external recipient
+    must not read ledger arithmetic as cash (audit P0-2, INV-SAVE-005).
     """
-    # #24 / RED2-02: an unreadable ledger returns zeros. Rendering them as
-    # "$0.0000 vs baseline" tells a Slack channel the same thing a genuinely
-    # quiet week does. llm_router.provenance.Measured already encodes this rule --
-    # its render() never prints a number for unknown -- so use it rather than
-    # inventing a second convention.
+    # #24 / RED2-02: an unreadable ledger returns zeros. llm_router.provenance.Measured already
+    # encodes the rule that unknown never prints a number, so use it rather than a second convention.
     if report.get("provenance") == "unknown":
         from llm_router.provenance import Measured
 
         detail = report.get("provenance_detail") or "ledger unreadable"
         return Measured.unknown(detail).render()
 
-    baseline = report.get("baseline_equivalent_avoided_usd",
-                          report.get("saved_usd", 0.0))
-    real = report.get("real_dollars_avoided_usd", 0.0)
-    if real > 0:
-        return f"${real:.4f} real · est. ${baseline:.4f} vs baseline"
-    return f"est. ${baseline:.4f} vs baseline (≈$0 cash on subscription)"
+    from llm_router import ledger_view as _lv
+
+    return _lv.upper_bound(window=str(report.get("period") or "today")) or "no bound yet"
 
 
 def _slack_payload(report: dict[str, Any]) -> dict:
@@ -146,7 +138,7 @@ def _slack_payload(report: dict[str, Any]) -> dict:
                     {"type": "mrkdwn", "text": f"*Project*\n{project}"},
                     {"type": "mrkdwn", "text": f"*Period*\n{period}"},
                     {"type": "mrkdwn", "text": f"*Calls*\n{calls:,}"},
-                    {"type": "mrkdwn", "text": f"*Avoided*\n{_savings_label(report)}"},
+                    {"type": "mrkdwn", "text": f"*Savings*\n{_savings_label(report)}"},
                     {"type": "mrkdwn", "text": f"*Free tier*\n{free_pct:.0%}  {_bar(free_pct)}"},
                 ],
             },
@@ -182,7 +174,7 @@ def _discord_payload(report: dict[str, Any]) -> dict:
                 {"name": "Project", "value": project, "inline": True},
                 {"name": "Period", "value": period, "inline": True},
                 {"name": "Calls", "value": str(calls), "inline": True},
-                {"name": "Avoided", "value": _savings_label(report), "inline": True},
+                {"name": "Savings", "value": _savings_label(report), "inline": True},
                 {"name": "Free tier", "value": f"{free_pct:.0%}  {_bar(free_pct)}", "inline": True},
                 {"name": "Top models", "value": model_text, "inline": False},
             ],
@@ -223,7 +215,7 @@ def _telegram_message(report: dict[str, Any], chat_id: str) -> dict:
         # formatting baseline/real again here. Two renderers meant a fix applied
         # to one and not the other -- the same "fixed some surfaces, assumed
         # global" shape as AUD-06 itself. One renderer, escaped for MarkdownV2.
-        f"💰 *Avoided:* {_esc(_savings_label(report))}"
+        f"💰 *Savings:* {_esc(_savings_label(report))}"
         + f"  ·  paid {paid_text}\n"
         f"🆓 *Free tier:* {free_pct:.0%}  {_esc(_bar(free_pct))}\n\n"
         f"🏆 *Top models:*\n{model_lines}\n\n"

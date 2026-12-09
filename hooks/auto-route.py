@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# llm_router-hook-version: 81
+# llm_router-hook-version: 82
 """UserPromptSubmit hook — scoring classifier with Ollama + API fallback chain.
 
 Classification chain (stops at first success):
@@ -247,7 +247,7 @@ def route_call(logical: str, *args: str) -> str:
 # Cursor/Windsurf/Codex never start the MCP server so check_and_update_hooks()
 # never fires. This check emits a stderr warning when the installed hook is
 # older than the bundled one. The user sees it in their IDE's output panel.
-_THIS_VERSION_LINE = "# llm_router-hook-version: 81"
+_THIS_VERSION_LINE = "# llm_router-hook-version: 82"
 try:
     _PKG_HOOK = Path(__file__).resolve()
     _INSTALLED_HOOK = Path.home() / ".claude" / "hooks" / "llm_router-auto-route.py"
@@ -6818,9 +6818,8 @@ def main() -> None:
         write_pending = True
     else:
         # enforce / hard (default)
-        # Calculate estimated savings for this task
-        _cost_estimate = _estimate_cost(task_type, complexity)
-        _savings = _cost_estimate.get("savings", "$0.001") if isinstance(_cost_estimate, dict) else "$0.001"
+        # UX-MONEY-1: no `saves :` row. This box is model-facing context, and a per-task dollar figure
+        # in it was two distinct constants, not a measurement, that the model could repeat to the user.
 
         # v13: Strengthened directive — previous version was ignored by model
         # on action-oriented prompts (model jumped to file editing).
@@ -6838,7 +6837,6 @@ def main() -> None:
             f"║  task  : {task_complexity:35} ║\n"
             f"║  action: call {tool_disp:32} ║\n"
             f"║  via   : {method:39} ║\n"
-            f"║  saves : {_savings:39} ║\n"
             f"╚══════════════════════════════════════════════════╝\n"
             f"\n"
             f"⚠ ENFORCEMENT ACTIVE (hard, or smart on a Q&A task): the PreToolUse hook\n"

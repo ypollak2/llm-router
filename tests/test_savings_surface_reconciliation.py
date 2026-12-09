@@ -75,8 +75,9 @@ def test_sessionend_no_alltime_labelled_weekly():
     assert 'd[0] == "all time"' not in txt or "saved this week" not in txt, (
         "session-end must not label an all-time total 'saved this week'"
     )
-    # the weekly fallback reads the weekly bucket (F116: its verified / est. split, never a merged sum)
-    assert '.get("this week")' in txt and "saved this week:" in txt
+    # UX-MONEY-1: the Stop prints no weekly (or any windowed) money split at all, so there is no
+    # "saved this week" string left for an all-time total to be mislabelled into
+    assert "saved this week" not in txt and "saved this month" not in txt
 
 
 def test_sessionstart_digest_uses_opus_not_sonnet_baseline():

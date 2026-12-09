@@ -97,31 +97,32 @@ def _spy(monkeypatch):
     return seen
 
 
-def test_the_refresher_asks_the_ledger_for_today_7d_month_and_the_session(hook, monkeypatch, tmp_path):
+def test_the_refresher_asks_the_ledger_only_for_the_session(hook, monkeypatch, tmp_path):
+    """UX-MONEY-1: the D:/W:/M: money windows are gone, so the refresher asks the ledger for the session's
+    call mix only (full mode); compact prints no ledger figure at all."""
     (tmp_path / "state" / "proxy_calls.jsonl").write_text("")
     seen = _spy(monkeypatch)
     hook._format_status()
-    assert sorted(seen) == ["7d", "month", "session", "today"], seen
+    assert sorted(seen) == ["session"], seen
     seen.clear()
     monkeypatch.setattr(hook, "STATUS_MODE", "compact")
     hook._format_status()
-    assert sorted(seen) == ["7d", "today"], seen            # compact prints D and W only
+    assert seen == [], seen
 
 
-def test_a_home_with_no_ledger_prints_na_never_zero(hook):
+def test_a_home_with_no_ledger_prints_no_money_and_never_zero(hook):
     for mode in ("compact", "full"):
         hook.STATUS_MODE = mode
         line = ANSI.sub("", hook._format_status())
-        assert "D:n/a" in line and "W:n/a" in line, line
-        assert "$0" not in line and "sub:" not in line, line
-    assert "M:n/a" in line                                  # full mode, last iteration
+        assert "D:" not in line and "W:" not in line and "M:" not in line, line
+        assert "$" not in line and "sub:" not in line, line
 
 
 def test_an_empty_window_with_a_ledger_is_a_counted_zero_with_its_n(hook, tmp_path):
     (tmp_path / "state" / "proxy_calls.jsonl").write_text("")
-    # a proxy ledger exists but there is no usage.db: money is unknown (n/a), not "$0.00"
+    # a proxy ledger exists but there is no usage.db: no money segment at all (UX-MONEY-1), never "$0.00"
     line = ANSI.sub("", hook._format_status())
-    assert "D:n/a" in line and "$0.00" not in line, line
+    assert "D:" not in line and "$" not in line, line
 
 
 _STANDALONE = """
@@ -147,8 +148,8 @@ def test_a_copy_without_llm_router_prints_na_and_scans_nothing(tmp_path):
                        capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr
     line = ANSI.sub("", r.stdout)
-    assert "\U0001f4b0 n/a" in line, line
-    assert "D:" not in line and "$" not in line and "sub:" not in line, line
+    assert "D:" not in line and "$" not in line and "sub:" not in line, line     # UX-MONEY-1: no money slot
+    assert "\U0001f4ca" in line, line                       # the bar still renders
 
 
 def test_the_sync_path_still_reads_only_the_cache(hook, monkeypatch, tmp_path, capsys):
@@ -197,8 +198,8 @@ def test_a_non_import_error_in_the_ledger_import_degrades_to_na_and_is_counted(h
     for mode in ("compact", "full"):
         hook.STATUS_MODE = mode
         line = ANSI.sub("", hook._format_status())
-        assert "\U0001f4b0 n/a" in line or "D:n/a" in line, line
-        assert "$0" not in line, line
+        assert "D:" not in line and "$" not in line, line     # no money slot to degrade (UX-MONEY-1)
+        assert line, line
 
 
 def test_the_refresher_replaces_a_stale_line_when_the_ledger_import_breaks(hook, monkeypatch, tmp_path):
@@ -208,7 +209,7 @@ def test_the_refresher_replaces_a_stale_line_when_the_ledger_import_breaks(hook,
     hook._refresh_cache()
     line, _age = hook._read_cache()
     assert line is not None and "STALE LINE" not in line, line
-    assert "n/a" in ANSI.sub("", line) and "$9.99" not in line, line
+    assert "$9.99" not in line and "D:" not in line, line
 
 
 def test_an_import_error_is_still_the_silent_standalone_case(hook, monkeypatch):

@@ -248,33 +248,25 @@ def test_ledger_view_names_no_plan_or_model():
     assert set(lv.SEAT_ALIASES) == {"anthropic", "claude", "codex", "gemini_cli"}   # the vocabulary
 
 
-def test_line_never_merges_estimate_and_verified():
-    """D-247: with both parts present the line prints two segments; the sum appears nowhere."""
+def test_line_carries_no_saved_money_and_the_split_stays_in_the_data():
+    """UX-MONEY-1 (D-247 reversed): the line prints counts and mix only. The est./verified pair is not
+    rendered (a floor and a "verified saved" figure are both forbidden text), but the window still carries
+    both parts (and their n) for ``--json`` readers, and the sum appears nowhere."""
     lw = lv.LedgerWindow(as_of="x", window="24h", source="s", estimated=True, n=3,
                          executed=(("ollama", 3),), local_n=3, subscription_n=0, paid_n=0,
                          unclassified_n=0, saved_usd=47.5, saved_n=6, verified_usd=0.5,
                          unverified_usd=47.0, verified_n=1, unverified_n=5)
     line = lw.line()
-    assert "est. saved $47.00 (n=5 calls) · verified saved $0.50 (n=1 calls)" in line, line
-    assert "47.50" not in line and "n=6" not in line, line
-    only_est = lv.LedgerWindow(as_of="x", window="24h", source="s", estimated=True, n=1,
-                               saved_usd=2.0, saved_n=2, verified_usd=0.0, unverified_usd=2.0,
-                               verified_n=0, unverified_n=2)
-    assert "est. saved $2.00 (n=2 calls)" in only_est.line() and "verified" not in only_est.line()
+    assert line.startswith("ledger 24h: 3 executed (ollama 3)"), line
+    for banned in ("saved", "est.", "verified", "$", "47.50", "47.00"):
+        assert banned not in line, (banned, line)
+    d = json.loads(lw.to_json())
+    assert (d["verified_usd"], d["verified_n"], d["unverified_usd"], d["unverified_n"]) == (0.5, 1, 47.0, 5)
     old_cache = lv.LedgerWindow(as_of="x", window="24h", source="s", estimated=True, n=1,
                                 saved_usd=2.5, saved_n=3)          # cache without the split
-    assert "est. saved n/a" in old_cache.line() and "2.50" not in old_cache.line()
+    assert "saved" not in old_cache.line() and "2.50" not in old_cache.line()
 
 
-def test_saved_segments_half_unknown_split_prints_the_known_segment_and_na_for_the_other():
-    """F114: a window whose verified half is unknown (older cache) still shows the estimate with its
-    own n, and says n/a for the verified half; never a merged figure."""
-    from dataclasses import replace
-
-    from llm_router import ledger_view as lv
-
-    base = lv.LedgerWindow(as_of="T", source="usage", estimated=True, window="today", saved_usd=7.0, saved_n=6, unverified_usd=5.0, unverified_n=4,
-                           verified_usd=None, verified_n=None)
-    assert lv._saved_segments(base) == "est. saved $5.00 (n=4 calls) · verified saved n/a"
-    flipped = replace(base, unverified_usd=None, unverified_n=None, verified_usd=2.0, verified_n=2)
-    assert lv._saved_segments(flipped) == "verified saved $2.00 (n=2 calls) · est. saved n/a"
+def test_saved_segments_helper_is_gone():
+    """F114's half-unknown split rendering (``_saved_segments``) was deleted with the segments."""
+    assert not hasattr(lv, "_saved_segments")

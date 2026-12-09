@@ -219,15 +219,12 @@ def test_stop_line_north_star_uses_the_strict_rule(monkeypatch):
     assert strict == 10
 
 
-def test_status_bar_baseline_label_names_the_priced_model(monkeypatch):
-    """P3.4-B3: the label is ``pricing.savings_baseline_model()`` (the private Opus constants are gone)."""
-    from llm_router import pricing
-
+def test_status_bar_holds_no_baseline_label_or_host_rate(monkeypatch):
+    """P3.4-B3 / UX-MONEY-1: the private Opus constants are gone, and so is the ``(vs <model>)`` label:
+    the bar prints no money, so it names no baseline model and holds no price."""
     hook = _load_hook("status-bar.py", "_p08_status_bar")
     assert not hasattr(hook, "HOST_BASELINE_LABEL") and not hasattr(hook, "HOST_INPUT_PER_M")
-    monkeypatch.delenv("LLM_ROUTER_SAVINGS_BASELINE", raising=False)
-    assert hook._baseline_label() == pricing.savings_baseline_model() == pricing.SAVINGS_BASELINE_MODEL
-    assert "sonnet" not in hook._baseline_label().lower()
+    assert not hasattr(hook, "_baseline_label")
 
 
 def test_cc_usage_track_session_rule_matches_call_identity():

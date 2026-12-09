@@ -196,6 +196,12 @@ def _fmt_tok(n: int) -> str:
     return str(n)
 
 
+def _bound_text(period: str) -> str:
+    from llm_router import ledger_view as _lv
+
+    return _lv.upper_bound(window=period.replace(" ", "_").replace("all_time", "lifetime"), long=True) or "no bound yet"
+
+
 async def format_digest(period: str = "week") -> str:
     """Format a savings digest for the given period.
 
@@ -207,7 +213,6 @@ async def format_digest(period: str = "week") -> str:
     """
     data = await _fetch_period_data(period)
     is_spike, today_usd, avg_7day = await detect_spend_spike()
-    actual, baseline, savings_pct = await simulate_without_routing(period)
 
     W = 64
     lines: list[str] = [
@@ -216,7 +221,8 @@ async def format_digest(period: str = "week") -> str:
         "",
         f"  Calls:      {data['calls']:>6}",
         f"  Actual cost: {_cost_text(data['cost'], data['paid_cost_n'], data['paid_calls'])}",
-        f"  Saved:       est. ${data['saved']:.4f} vs Claude baseline",
+        # UX-MONEY-1 (owner decision 2026-12-08): the one savings figure is the v2 upper bound.
+        f"  {_bound_text(period)}",
     ]
     if data["paid_cost_n"] < data["paid_calls"]:
         lines.append(f"               (excludes {data['paid_calls'] - data['paid_cost_n']} paid call(s) "
@@ -227,17 +233,10 @@ async def format_digest(period: str = "week") -> str:
         lines.append("  By provider:")
         for provider, pd in sorted(data["by_provider"].items(), key=lambda x: -x[1]["calls"]):
             p_cost = _cost_text(pd["cost"], pd["cost_n"], pd["calls"] if pd["paid"] else 0)
-            p_saved = "est. n/a" if pd["paid"] and pd["cost_n"] == 0 else f"est. ${pd['saved']:.4f}"
             lines.append(
                 f"    {provider:<12}  {pd['calls']:>4} calls  "
-                f"{p_cost} cost  {p_saved} saved"
+                f"{p_cost} cost"
             )
-
-    # What if router was off?
-    if baseline > 0:
-        lines.append("")
-        lines.append(f"  📊 Without routing: ~${baseline:.4f} (Claude baseline)")
-        lines.append(f"     Routing saved est. {savings_pct:.0f}% of potential cost")
 
     # Spend spike alert
     if is_spike:

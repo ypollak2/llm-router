@@ -9,7 +9,6 @@ from unittest.mock import patch
 from llm_router.tools.text import (
     _get_explain_mode,
     _routing_explanation,
-    _savings_info,
     _format_response,
 )
 from llm_router.types import LLMResponse
@@ -62,39 +61,29 @@ class TestExplainMode:
             assert _get_explain_mode() == "footer"
 
 
-# ── Savings calculation ──────────────────────────────────────────────────────
+# ── No savings in the footer (UX-MONEY-1) ────────────────────────────────────
+# ``_savings_info`` (the "Nx cheaper" ratio and the "saved $X" figure vs an Opus baseline) was deleted:
+# the footer carries the model and the REAL cost of the call, never a ratio or a saving.
 
 
-class TestSavingsInfo:
-    def test_cheaper_model_shows_ratio(self):
-        resp = _make_response(model="gemini/gemini-2.5-flash", cost_usd=0.0002)
-        label, saved = _savings_info(resp)
-        assert "cheaper" in label
-        assert saved > 0
+class TestFooterHasNoSavings:
+    def test_no_savings_info_helper_remains(self):
+        import llm_router.tools.text as text
 
-    def test_sonnet_cheaper_than_opus(self):
-        resp = _make_response(model="anthropic/claude-sonnet-4-6", cost_usd=0.015)
-        label, saved = _savings_info(resp)
-        # Sonnet is 5x cheaper than Opus baseline
-        assert "cheaper" in label
-        assert saved > 0
+        assert not hasattr(text, "_savings_info")
 
-    def test_unknown_model_no_savings(self):
-        resp = _make_response(model="unknown/mystery-model", cost_usd=0.001)
-        label, saved = _savings_info(resp)
-        assert label == ""
+    def test_cheap_and_expensive_models_print_model_and_real_cost_only(self):
+        for model, cost in (("gemini/gemini-2.5-flash", 0.0002), ("anthropic/claude-sonnet-4-6", 0.015),
+                            ("anthropic/claude-opus-4-6", 0.075), ("unknown/mystery-model", 0.001)):
+            with patch.dict(os.environ, {"LLM_ROUTER_EXPLAIN": "footer"}):
+                out = _routing_explanation(_make_response(model=model, cost_usd=cost), "query")
+            assert model.split("/")[-1] in out and f"${cost:.5f}" in out
+            assert "cheaper" not in out and "saved" not in out
 
     def test_zero_cost_no_crash(self):
-        resp = _make_response(model="gemini/gemini-2.5-flash", cost_usd=0.0)
-        label, saved = _savings_info(resp)
-        assert "cheaper" in label
-        assert saved == 0.0
-
-    def test_opus_more_expensive(self):
-        resp = _make_response(model="anthropic/claude-opus-4-6", cost_usd=0.075)
-        label, saved = _savings_info(resp)
-        # Opus is more expensive than Sonnet, no "cheaper" label
-        assert label == ""
+        with patch.dict(os.environ, {"LLM_ROUTER_EXPLAIN": "footer"}):
+            out = _routing_explanation(_make_response(cost_usd=0.0), "query")
+        assert "$0" in out and "cheaper" not in out
 
 
 # ── Routing explanation ──────────────────────────────────────────────────────
@@ -155,12 +144,13 @@ class TestRoutingExplanation:
             assert "94%" in result
             assert "heuristic" in result
 
-    def test_verbose_shows_savings(self):
+    def test_verbose_shows_cost_but_no_savings(self):
         with patch.dict(os.environ, {"LLM_ROUTER_EXPLAIN": "verbose"}):
             resp = _make_response(model="gemini/gemini-2.5-flash", cost_usd=0.0002)
             result = _routing_explanation(resp, "query")
-            assert "cheaper" in result
-            assert "saved" in result
+            assert "→ Cost: $0.00020" in result
+            assert "cheaper" not in result
+            assert "saved" not in result
 
 
 # ── Format response integration ──────────────────────────────────────────────

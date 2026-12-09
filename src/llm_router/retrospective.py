@@ -533,14 +533,6 @@ def format_cost(facts: dict) -> str:
     return text
 
 
-def format_saved(saved: float | None) -> str:
-    """The session saving as printed: always labelled an estimate, ``n/a`` when unknown, the sign
-    before the ``$`` (D-247). One place so the three retrospective surfaces cannot drift."""
-    if saved is None:
-        return "est. n/a"
-    return f"est. {'-' if saved < 0 else ''}${abs(saved):.4f}"
-
-
 def _derive_savings(start: datetime, end: datetime) -> float | None:
     """Session savings from the canonical aggregation layer (INV-COST-004).
 
@@ -648,7 +640,6 @@ type: feedback
 - **Duration**: {facts.get('duration_min', 0)} minutes
 - **Routed calls**: {facts.get('total_calls', 0)}
 - **Cost**: {format_cost(facts)}
-- **Saved**: {format_saved(facts.get('total_saved'))}
 - **Manual corrections**: {facts.get('correction_count', 0)}
 - **Avg confidence**: {facts.get('avg_confidence', 0)*100:.0f}% (over {facts.get('confidence_measured', 0)} of {facts.get('total_calls', 0)} decisions that recorded one)
 - **Accuracy**: {accuracy_str}
@@ -974,8 +965,7 @@ def format_full_report(retro: dict) -> str:
     lines.append("【FACTS】")
     lines.append(
         f"  Calls: {facts.get('total_calls', 0)}  |  "
-        f"Cost: {format_cost(facts)}  |  "
-        f"Saved: {format_saved(facts.get('total_saved'))}"
+        f"Cost: {format_cost(facts)}"
     )
     lines.append(
         f"  Accuracy: {_format_accuracy_pct(facts)}  |  "

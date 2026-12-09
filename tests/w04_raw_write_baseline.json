@@ -54,7 +54,7 @@
  "hooks/status-bar.py": 2,
  "hooks/subagent-start.py": 2,
  "hooks/tool_intercept.py": 1,
- "hooks/usage-refresh.py": 4,
+ "hooks/usage-refresh.py": 3,
  "hosts/cursor.py": 2,
  "hosts/gemini_cli.py": 2,
  "install_hooks.py": 15,

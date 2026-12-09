@@ -25,8 +25,8 @@ The headline now comes from ``dashboard_data.summary()`` — the SAME function
 `llm-router status`, `llm-router gain`, and the statusline call — so this
 report can no longer print a different verified/unverified figure or a
 different baseline model than any other surface reading the same database.
-(2026-09-27: the headline itself calls ``Summary.display()``, which shows
-the estimated and the verified saving as two labelled segments, never one sum.)
+(UX-MONEY-1: the headline itself calls ``Summary.display()``, which shows the ONE savings v2
+upper bound, ``up to $X (upper bound)``, the same text ``llm-router savings`` prints.)
 
 The per-model free/paid breakdown below still comes from `savings_stats` (the
 only table carrying it), via ``dashboard_data.query_model_savings`` — the
@@ -42,7 +42,8 @@ per-model total can therefore differ from the headline by that much and no
 more.
 
 Usage:
-    llm-router savings                     — per-source history: today / 7d / 30d / since each source's first row
+    llm-router savings                     — the honest footer per window (up to $X (upper bound))
+    llm-router savings --detail            — plus the per-source counts behind it (no dollar column)
     llm-router savings-report              — full report (all time)
     llm-router savings-report --period week — weekly report
     llm-router savings-report --period day  — today only
@@ -108,9 +109,8 @@ def _canonical_headline(period: str, db_path: Path) -> str:
     try:
         from llm_router.dashboard_data import summary
 
-        # 2026-09-27: display(), not headline() — user-facing surfaces show
-        # ONE labelled estimate, never "verified"/"unverified" (see
-        # Summary.display()'s docstring).
+        # display(), not headline() — user-facing surfaces show the ONE upper bound, never
+        # "verified"/"unverified" (see Summary.display()'s docstring).
         return summary(period, db_path=db_path).display()
     except Exception as exc:  # noqa: BLE001
         from llm_router import failopen
@@ -143,9 +143,9 @@ def render_savings_report(period: str = "all") -> str:
             return
         spent = "$0.0000" if free_section else f"${s['cost']:.4f}"
         out.append(f"│  {title}")
-        out.append(f"│    {s['calls']:>4} calls · saved ${s['saved']:.4f} (est.) vs Claude · {spent} spent")
+        out.append(f"│    {s['calls']:>4} calls · {spent} spent")
         for model, d in sorted(s["by_model"].items(), key=lambda x: -x[1]["saved"])[:10]:
-            out.append(f"│      {model:<26} {d['calls']:>3}×   saved ${d['saved']:.4f} (est.)")
+            out.append(f"│      {model:<26} {d['calls']:>3}×")
         out.append("│")
 
     section("FREE / LOCAL  (ollama · codex · gemini-cli)", free, True)
@@ -157,11 +157,16 @@ def render_savings_report(period: str = "all") -> str:
     return "\n".join(out)
 
 
-def render_history(now: float | None = None) -> str:
-    """Per-source saving history (D-614): today, 7 d and since W1 (``savings_v2.V2_BOUND_SINCE``, replacing 30 d: the v2 bound's validated window) and
-    since each source's earliest row, each through ``ledger_view.combined_saved`` (the one figure the status
-    line prints). Every source row carries its n, its start date and the rows it excluded as unpriced.
-    A window the proxy rollup has not built yet prints ``n/a`` for the proxy sources and the total."""
+def render_history(now: float | None = None, *, detail: bool = False) -> str:
+    """The savings history (D-614): today, 7 d, since W1 (``savings_v2.V2_BOUND_SINCE``, the v2 bound's
+    validated window) and since the earliest row, each through ``ledger_view.combined_saved``.
+
+    UX-MONEY-1 (owner decision 2026-12-08): the default output is the honest footer of each window and
+    nothing else, the same text ``llm-router status`` prints for the window, so the two never
+    contradict (UX-16). ``detail`` adds the per-source rows behind it (A hook/MCP/delegation, B proxy
+    local-served, C proxy tier rewrite) as COUNTS with their unpriced/excluded rows and first-row day:
+    they are ledger arithmetic, not savings, so no dollar column (no floor, no signed figure) is
+    printed. A window the proxy rollup has not built yet prints ``n/a`` for the proxy sources."""
     import time as _time
 
     from llm_router import ledger_view as lv
@@ -171,10 +176,10 @@ def render_history(now: float | None = None) -> str:
     rollup = paths.state_path("savings_rollup.json")
     windows = (lv.resolve("today", now=now), lv.calendar_bounds(7, now=now), lv.v2_bound_bounds(now=now),
                lv.resolve("lifetime", now=now))
-    legacy = lv.footer_legacy()
-    out = ["Savings history (est. USD; each source from its own ledger; A = usage.db hook/MCP/delegation calls, "
-           "B = proxy local-served runs net of the re-cache write, C = proxy tier rewrites)"
-           + ("" if legacy else "; helper calls (A) are a count, not savings, and C is a counterfactual estimate")]
+    out = ["Savings history (one figure: up to $X, the savings v2 upper bound; helper calls (A) are a count, "
+           "not savings"
+           + ("; per-source counts below, ledger arithmetic, not savings)" if detail
+              else "; `llm-router savings --detail` shows the per-source counts)")]
     for b in windows:
         fig, p = lv.combined_saved(b, db_path=db, proxy_path=proxy, rollup_path=rollup)
         label = "since earliest row" if b.name == "lifetime" else b.label
@@ -183,34 +188,35 @@ def render_history(now: float | None = None) -> str:
         up = p["proxy_available"]
         why = f"n/a ({p['proxy_na_reason']})"
         a, bb, c = p["A"], p["B"], p["C"]
-        rows = (
-            ("A hook/MCP/delegation", f"{lv._signed(a['usd'])}" if legacy else "not savings", f"n={a['n']:,} calls", a["excluded"], a["since"]),
-            ("B proxy local-served", f"{lv._signed(bb['usd'])}" if up else "n/a",
-             f"n={bb['n']:,} steps/{bb['runs']:,} runs" if up else why, bb["excluded"], bb["since"]),
-            ("C proxy tier rewrite" + ("" if legacy else " (est.)"), f"{lv._signed(c['usd'])}" if up else "n/a",
-             f"n={c['n']:,} rewritten" if up else why, c["excluded"], c["since"]),
-        )
-        for name, usd, n, excl, since in rows:
-            out.append(f"  {name:<24} {usd:>10}  {n:<28} unpriced/excluded: {excl:<5} first row: {since or 'n/a'}")
-        cp = p.get("C_parts") if up else None
-        if cp:   # C = rewrites gross + the other tier rows' cost (D-626); the figure above is unchanged
-            out.append(f"    C parts: rewrites gross {lv._signed(cp['rewrites_gross'])} (n={cp['rewrites_n']:,} priced) · "
-                       f"non-rewritten tier_switch cost {lv._signed(cp['tier_switch_cost'])} (n={cp['tier_switch_n']:,}) · "
-                       f"net {lv._signed(cp['net'])}")
-            out.append(f"    C rewrites below zero: n={cp['rewrites_negative_n']:,} {lv._signed(cp['rewrites_negative_usd'])} · "
-                       f"unpriced rewrites {cp['unpriced_rewritten']:,}; other tier rows unpriced: "
-                       f"usage unknown {cp['unpriced_other_usage_unknown']:,}, model not in price table "
-                       f"{cp['unpriced_other_unknown_model']:,}")
-            for f, t, n, usd in cp["rewrite_pairs"]:
-                out.append(f"    C pair {f} -> {t}: n={n:,} {lv._signed(usd)}")
-        out.append(f"  {'combined' if legacy else 'honest footer':<24} {lv.render_saved(fig, p)}")
-        if bb.get("late_old_rows"):
-            out.append(f"  (B: {bb['late_old_rows']:,} served rows arrived for days older than 3 d and are priced as their "
-                       "own run: +/- about one run's net per row, |error| <= $0.05 on 5 samples, 2026-11-25)")
-        if a["verified_n"]:
-            out.append(f"  (verified, shown apart: ${a['verified_usd']:,.2f}, n={a['verified_n']:,})")
-        if p["dedup_dropped"]:
-            out.append(f"  (proxy rows already in usage.db, dropped: {p['dedup_dropped']:,})")
+        if detail:
+            rows = (
+                ("A hook/MCP/delegation", f"n={a['n']:,} calls", a["excluded"], a["since"]),
+                ("B proxy local-served",
+                 f"n={bb['n']:,} steps/{bb['runs']:,} runs" if up else why, bb["excluded"], bb["since"]),
+                ("C proxy tier rewrite (est.)",
+                 f"n={c['n']:,} rewritten" if up else why, c["excluded"], c["since"]),
+            )
+            for name, n, excl, since in rows:
+                out.append(f"  {name:<28} {n:<28} unpriced/excluded: {excl:<5} first row: {since or 'n/a'}")
+            cp = p.get("C_parts") if up else None
+            if cp:   # C = rewrites + the other tier rows' cost (D-626); counts only
+                out.append(f"    C parts: rewrites n={cp['rewrites_n']:,} priced · "
+                           f"non-rewritten tier_switch n={cp['tier_switch_n']:,} · "
+                           f"rewrites below zero n={cp['rewrites_negative_n']:,} · "
+                           f"unpriced rewrites {cp['unpriced_rewritten']:,}; other tier rows unpriced: "
+                           f"usage unknown {cp['unpriced_other_usage_unknown']:,}, model not in price table "
+                           f"{cp['unpriced_other_unknown_model']:,}")
+                for f, t, n, _usd in cp["rewrite_pairs"]:
+                    out.append(f"    C pair {f} -> {t}: n={n:,}")
+        out.append(f"  {lv.render_saved(fig, p)}")
+        if detail:
+            if bb.get("late_old_rows"):
+                out.append(f"  (B: {bb['late_old_rows']:,} served rows arrived for days older than 3 d and are priced "
+                           "as their own run)")
+            if a["verified_n"]:
+                out.append(f"  (verified rows, shown apart: n={a['verified_n']:,})")
+            if p["dedup_dropped"]:
+                out.append(f"  (proxy rows already in usage.db, dropped: {p['dedup_dropped']:,})")
     return "\n".join(out)
 
 
@@ -233,7 +239,7 @@ def history_main(argv: list[str] | None = None) -> int:
     if argv and argv[0] == "rewrite-quality":
         print(render_rewrite_quality(int(argv[1]) if len(argv) > 1 and argv[1].isdigit() else 30))
         return 0
-    print(render_history())
+    print(render_history(detail="--detail" in (argv or [])))
     return 0
 
 

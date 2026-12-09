@@ -257,7 +257,7 @@ def test_a_stop_run_names_its_phases(hook, state, monkeypatch, tmp_path, armed):
     _run_main(hook, monkeypatch)
     ph = set(armed._phases)
     assert {"import", "session_io", "session_data", "cc_usage", "savings_sync", "cumulative",
-            "render", "unverified_note", "spend", "trends", "notes", "quota_timeline",
+            "render", "spend", "trends", "notes", "quota_timeline",
             "routing_section", "northstar", "quality_breaker", "judge_summary", "quota_sample", "bg_spawn",
             "emit"} <= ph, ph
 
@@ -266,7 +266,7 @@ def test_a_stop_run_names_its_phases(hook, state, monkeypatch, tmp_path, armed):
 #: test_kpi_hook_latency does for auto-route and session-start).
 _PHASE_NAMES = {
     "session-end": {"session_io", "session_data", "cc_usage", "savings_sync", "cumulative",
-                    "render", "unverified_note", "spend", "trends", "notes", "quota_timeline",
+                    "render", "spend", "trends", "notes", "quota_timeline",
                     "routing_section", "northstar", "quality_breaker", "judge_summary", "quota_sample",
                     "bg_spawn",
                     "emit"},

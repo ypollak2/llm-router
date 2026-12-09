@@ -1053,33 +1053,35 @@ class Summary:
         """THE single user-facing money string for "longer" surfaces —
         ``llm-router status``, ``savings-report``, ``gain``, and the MCP
         ``llm_router_status`` gain view. One implementation; no surface
-        formats its own money string. F103: the estimate and the verified
-        savings are two segments with their own n, never one merged sum
-        (``est. saved $5.00 (n=4) · $2.00 verified saved (n=1) vs <baseline>``);
-        a segment with no rows is left out."""
-        parts = []
-        if self.unverified_usd or self.unverified_n:
-            parts.append(f"est. saved ${self.unverified_usd:,.2f} (n={self.unverified_n:,})")
-        if self.realized_usd or self.realized_n:
-            parts.append(f"${self.realized_usd:,.2f} verified saved (n={self.realized_n:,})")
-        if not parts:
-            parts.append("est. saved $0.00 (n=0)")
-        return " · ".join(parts) + f" vs {self.baseline_model}"
+        formats its own money string.
+
+        UX-MONEY-1 (owner decision 2026-12-08): the string is the ONE cap in the footer form
+        ``llm-router savings`` prints (``Local today: 12 steps served, 9 runs priced · up to $7.77
+        (upper bound) · helper calls 4 (not savings)``, ``ledger_view.upper_bound(long=True)``), so
+        ``status`` and ``savings`` carry the same n and the same bound (UX-16); ``no bound yet`` when
+        v2 priced nothing in the period. The verified/estimated segments this
+        used to print are ledger arithmetic — ``realized_usd`` / ``unverified_usd`` stay in this
+        dataclass, in ``headline()`` (doctor) and in ``--json``, and are never rendered as money
+        the user got back."""
+        from llm_router import ledger_view as _lv
+
+        bound = _lv.upper_bound(window=self.period, long=True)
+        return bound or f"no bound yet ({self.period})"
 
     def compact(self) -> str:
         """THE single user-facing money FRAGMENT for space-constrained surfaces — the statusline
-        and the Stop line (``session-end.py`` / ``codex-stop.py``). No row count, no baseline name,
-        no trailing punctuation: a caller that needs a period or an emoji prefix adds it at the
-        call site.
+        and the Stop line (``session-end.py`` / ``codex-stop.py``). ``up to $X.XX (upper bound)``,
+        or ``""`` when no bound exists (no bound is never rendered as ``$0.00``). No row count, no
+        window label, no trailing punctuation: a caller that needs a period or an emoji prefix adds
+        it at the call site.
 
-        P35-1 (D-220) reverses the 2026-09-27 merge: verified savings (``realized_usd``) and the
-        estimate (``unverified_usd``) are two segments and are never added —
-        ``~$5.00 est. saved · $2.00 verified saved``. A segment with no money in it is left out;
-        with neither, ``~$0.00 est. saved``. F103: both are counterfactual SAVINGS, so neither
-        is labelled "measured" (that reads as money spent)."""
+        UX-MONEY-1: the two-segment ``~$X est. saved · $Y verified saved`` form is gone — a floor
+        and a "verified saved" figure are both forbidden in text. The window's own bound comes from
+        ``ledger_view.upper_bound``; the cached totals this method used to format are ledger
+        arithmetic and stay in the dataclass and in ``--json``."""
         from llm_router import ledger_view as _lv
 
-        return _lv.money_fragment(self.realized_usd, self.unverified_usd)
+        return _lv.upper_bound(window=self.period)
 
 
 #: CLI/MCP period strings that don't already match a WindowLiteral.

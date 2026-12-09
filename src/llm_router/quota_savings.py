@@ -115,14 +115,14 @@ class QuotaSavingsSnapshot:
 
     def short_form(self) -> str:
         """Compact suffix for the routing notice line, e.g.
-        ``"est. saved 7pp wk / 3pp 5h"`` (an estimate, D-247); ``n/a`` when no plan is configured
-        or the ledger could not be read."""
+        ``"quota points avoided 7.0pp wk / 3.0pp 5h"`` (a counterfactual in quota points, never
+        dollars: UX-MONEY-1); ``n/a`` when no plan is configured or the ledger could not be read."""
         if self.calibration_usd_per_pp is None:
-            return "est. saved n/a (no plan configured)"
+            return "quota points avoided n/a (no plan configured)"
         if self.weekly_pp_saved is None or self.session_pp_saved is None:
-            return "est. saved n/a (ledger unreadable)"
+            return "quota points avoided n/a (ledger unreadable)"
         return (
-            f"est. saved {self.weekly_pp_saved:.1f}pp wk / "
+            f"quota points avoided {self.weekly_pp_saved:.1f}pp wk / "
             f"{self.session_pp_saved:.1f}pp 5h"
         )
 

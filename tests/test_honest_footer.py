@@ -1,4 +1,5 @@
-"""Honest savings footer: helper calls are never money; local net (B) only when known and > 0."""
+"""Honest savings footer: helper calls are never money; the only money in the text is the v2 upper bound
+(UX-MONEY-1, owner decision 2026-12-08), never a floor, a validated net or a tier estimate."""
 from __future__ import annotations
 
 import pytest
@@ -19,11 +20,6 @@ def _fig(parts):
     return lv.Figure(parts["A"]["usd"] + parts["B"]["usd"] + parts["C"]["usd"], 10, "today", "t", "s", "estimated")
 
 
-@pytest.fixture(autouse=True)
-def _no_legacy(monkeypatch):
-    monkeypatch.delenv("LLM_ROUTER_FOOTER_LEGACY", raising=False)
-
-
 @pytest.fixture
 def validated(monkeypatch):
     monkeypatch.setattr(savings_v2, "VALIDATION", "PASS")
@@ -34,7 +30,7 @@ def test_b_negative_shows_no_money(validated):
     f = lv.honest_footer(p)
     assert f["local_money"] is False and f["local_net_usd"] == -0.3
     t = lv.render_saved(_fig(p), p)
-    assert "net n/a" in t and "$" not in t.replace("(not savings)", "")
+    assert "bound n/a" in t and "$" not in t.replace("(not savings)", "")
 
 
 def test_b_unknown_is_none_not_zero():
@@ -48,20 +44,23 @@ def test_helper_calls_positive_b_zero_shows_no_money():
     p = _parts(a_usd=2.0, a_n=7, b_usd=0.0)
     t = lv.render_saved(_fig(p), p)
     assert "helper calls 7 (not savings)" in t and "$2" not in t and "saved" not in t
-    assert lv.render_saved(_fig(p), p, short=True) == "today net n/a"
+    assert lv.render_saved(_fig(p), p, short=True) == "today bound n/a"
 
 
-def test_b_positive_shows_money_and_tier_labelled(validated):
+def test_b_positive_prints_no_net_and_no_tier_estimate(validated):
+    """A validated positive net is ledger arithmetic, not the upper bound: the text has no figure."""
     p = _parts(b_usd=1.09, c_usd=0.4)
     t = lv.render_saved(_fig(p), p)
-    assert "~$1.09 net (est.)" in t and "tier ~$0.40 est. (counterfactual" in t
-    assert lv.render_saved(_fig(p), p, short=True) == "~$1.09 net est. today"
+    assert "$" not in t and "tier" not in t and "net" not in t and "est." not in t
+    assert lv.render_saved(_fig(p), p, short=True) == "today bound n/a"
 
 
-def test_legacy_flag_restores_combined(monkeypatch):
+def test_legacy_flag_is_gone_and_does_not_restore_the_combined_text(monkeypatch):
     monkeypatch.setenv("LLM_ROUTER_FOOTER_LEGACY", "1")
     p = _parts(a_usd=2.0, b_usd=1.0, c_usd=0.0)
-    assert lv.render_saved(_fig(p), p).startswith("saved ~$3.00 est.")
+    assert not hasattr(lv, "footer_legacy")
+    t = lv.render_saved(_fig(p), p)
+    assert "up to $1.00 (upper bound)" in t and "saved ~" not in t and "est." not in t
 
 
 def test_malformed_parts_never_raise():
@@ -69,16 +68,11 @@ def test_malformed_parts_never_raise():
     assert lv.honest_footer(None) is None
 
 
-def test_b_below_one_cent_prints_lt_cent(validated):
-    p = _parts(b_usd=0.003)
-    assert "<$0.01 net (est.)" in lv.render_saved(_fig(p), p)
-    assert lv.render_saved(_fig(p), p, short=True) == "<$0.01 net est. today"
-
-
-def test_b_between_half_and_one_cent_prints_the_figure(validated):
-    p = _parts(b_usd=0.007)
-    assert "~$0.01 net (est.)" in lv.render_saved(_fig(p), p)
-    assert lv.render_saved(_fig(p), p, short=True) == "~$0.01 net est. today"
+@pytest.mark.parametrize("b_usd", [0.003, 0.007])
+def test_a_sub_cent_net_prints_no_figure(validated, b_usd):
+    p = _parts(b_usd=b_usd)
+    assert "$" not in lv.render_saved(_fig(p), p)
+    assert lv.render_saved(_fig(p), p, short=True) == "today bound n/a"
 
 
 def test_steps_served_but_no_run_priced_is_na_not_zero(validated):
@@ -86,7 +80,7 @@ def test_steps_served_but_no_run_priced_is_na_not_zero(validated):
     f = lv.honest_footer(p)
     assert f["local_net_usd"] is None and f["local_money"] is False
     t = lv.render_saved(_fig(p), p)
-    assert "10 steps served, 0 runs priced" in t and "net n/a" in t
+    assert "10 steps served, 0 runs priced" in t and "bound n/a" in t
 
 
 @pytest.fixture
@@ -165,8 +159,7 @@ def test_fail_footer_stays_within_the_status_surface_width(failed):
     p["window"] = "lifetime"
     t = lv.render_saved(_fig(p), p)
     want = ("Local lifetime: 98,765 steps served, 4,321 runs priced · "
-            "up to $12,345.68 (upper bound) · helper calls 1,234 (not savings) · "
-            "tier ~$0.40 est. (counterfactual, n=2)")
+            "up to $12,345.68 (upper bound) · helper calls 1,234 (not savings)")
     assert t == want, t                            # something to check: every label is present
     assert len(t) <= FOOTER_MAX_CHARS, (len(t), t)
     assert lv.render_saved(_fig(p), p, short=True) == "up to $12,345.68 (upper bound) · lifetime"
@@ -205,9 +198,9 @@ def test_unvalidated_shows_no_local_money_even_when_b_is_positive(monkeypatch):
     assert f["local_money"] is False and f["local_net_usd"] is None and f["local_validated"] is False
     assert f["local_upper_usd"] is None and f["local_steps"] == 10 and f["local_runs"] == 5
     t = lv.render_saved(_fig(p), p)
-    assert "10 steps served, 5 runs priced · net n/a (v2 unvalidated)" in t
+    assert "10 steps served, 5 runs priced · bound n/a" in t
     assert "1.09" not in t and "7.77" not in t and "net (est.)" not in t
-    assert lv.render_saved(_fig(p), p, short=True) == "today net n/a"
+    assert lv.render_saved(_fig(p), p, short=True) == "today bound n/a"
 
 
 def test_validated_shows_the_v2_net_not_the_one_call_credit(validated):
@@ -215,8 +208,8 @@ def test_validated_shows_the_v2_net_not_the_one_call_credit(validated):
     f = lv.honest_footer(p)
     assert f["local_validated"] is True and f["local_money"] is True and f["local_net_usd"] == 0.42
     t = lv.render_saved(_fig(p), p)
-    assert "~$0.42 net (est.)" in t and "1.09" not in t
-    assert lv.render_saved(_fig(p), p, short=True) == "~$0.42 net est. today"
+    assert "$" not in t and "1.09" not in t and "0.42" not in t      # the dict carries it; the text does not
+    assert lv.render_saved(_fig(p), p, short=True) == "today bound n/a"
 
 
 def test_validated_v2_negative_or_unknown_is_na(validated):

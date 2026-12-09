@@ -34,6 +34,7 @@ all call, over the SAME fixture database.
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from datetime import datetime, timezone
 
@@ -143,64 +144,26 @@ def test_by_model_reconciles_with_the_headline_when_nothing_is_simulated(fixture
 # ── Cross-surface agreement ────────────────────────────────────────────────
 
 
-_MONEY = (r"est\. saved \$([\d,.]+) \(n=([\d,]+)\)"
-          r"(?: · \$([\d,.]+) verified saved \(n=([\d,]+)\))? vs (\S+)")
-
-
-def _figs(m):
-    """(est_usd, est_n, verified_usd, verified_n, baseline): F103 -- two segments, never one sum."""
-    num = lambda g: float(g.replace(",", "")) if g is not None else 0.0  # noqa: E731
-    return (num(m.group(1)), int(num(m.group(2))), num(m.group(3)), int(num(m.group(4))), m.group(5))
-
-
-def _status_figures(db_path):
-    """(estimated_usd, estimated_n, baseline) as `llm-router status` renders
-    them for the "Today" row — read straight off the `rich.console.Group`'s
-    `Text` renderables (`.plain`), not off console-rendered/wrapped text, so
-    a narrow terminal width can't corrupt the parse.
-
-    2026-09-27: the panel shows ONE labelled estimate (`Summary.display()`),
-    not a separate verified/unverified pair — see `Summary.estimated_usd`'s
-    docstring for why "verified"/"unverified" no longer reach this surface.
-    """
+def _status_text(db_path):
+    """The `llm-router status` routing-savings panel as plain text, read off the ``Text`` renderables
+    (``.plain``) so a narrow terminal cannot wrap the parse."""
     from llm_router.ui.status_premium import PremiumStatusCommand
 
     cmd = PremiumStatusCommand()
     cmd.db_path = db_path
-    group = cmd.render_routing_savings()
-    lines = [r.plain for r in group.renderables]
-    text = "\n".join(lines)
-
-    import re
-
-    m = re.search(
-        r"Today\s+" + _MONEY,
-        text,
-    )
-    assert m, f"could not find Today's estimate in:\n{text}"
-    return _figs(m)
+    return "\n".join(r.plain for r in cmd.render_routing_savings().renderables)
 
 
-def _savings_report_figures(period="day"):
-    import re
-
+def _savings_report_text(period="day"):
     from llm_router.commands.savings_report import render_savings_report
 
-    text = render_savings_report(period)
-    m = re.search(_MONEY, text)
-    assert m, f"could not find the canonical headline in:\n{text}"
-    return _figs(m)
+    return render_savings_report(period)
 
 
-def _gain_figures(period="today"):
-    import re
-
+def _gain_text(period="today"):
     from llm_router.commands.gain import show_gain
 
-    text = show_gain(period)
-    m = re.search(_MONEY, text)
-    assert m, f"could not find the canonical headline in gain's output:\n{text}"
-    return _figs(m)
+    return show_gain(period)
 
 
 def _statusline_figures(db_path):
@@ -217,25 +180,25 @@ def _statusline_figures(db_path):
 
 
 def test_four_surfaces_report_identical_figures(fixture_home):
+    """UX-MONEY-1 (UX-16): every surface prints the ONE ``Summary.display()`` text (the upper bound, or
+    ``no bound yet`` when v2 priced no step), never its own est./verified pair; the dollars stay in the
+    ``Summary`` fields and ``--json``. The fixture has no proxy ledger, so the text is ``no bound yet``."""
     _, db = fixture_home
     canonical = dashboard_data.summary("today", db_path=db)
+    assert canonical.display() == "no bound yet (today)"
 
-    status = _status_figures(db)
-    report = _savings_report_figures("day")
-    gain = _gain_figures("today")
+    status = _status_text(db)
+    report = _savings_report_text("day")
+    gain = _gain_text("today")
+    assert "Today" in status and canonical.display() in status, status
+    assert "no bound yet" in report, report
+    assert canonical.display() in gain, gain
+    for label, text in (("status", status), ("savings-report", report), ("gain", gain)):
+        assert "est. saved" not in text and "verified saved" not in text, label
+        assert not re.search(r"saved \$|\$0\.15|\$0\.05", text), (label, text)
+
+    # the statusline reads the same totals: the two segments are still there for JSON readers
     statusline = _statusline_figures(db)
-
-    for label, (usd, n, vusd, vn, baseline) in (
-        ("status", status), ("savings-report", report), ("gain", gain),
-    ):
-        assert usd == pytest.approx(canonical.unverified_usd), label
-        assert n == canonical.unverified_n, label
-        assert vusd == pytest.approx(canonical.realized_usd), label
-        assert vn == canonical.realized_n, label
-        assert baseline == canonical.baseline_model, label
-
-    # statusline: the same two segments, read directly off query_window (what
-    # Summary.compact() prints) rather than parsed text -- never one merged total.
     assert statusline[0] == pytest.approx(canonical.unverified_usd)
     assert statusline[1] == canonical.unverified_n
     assert statusline[2] == pytest.approx(canonical.realized_usd)

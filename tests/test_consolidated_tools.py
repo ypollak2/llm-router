@@ -190,7 +190,9 @@ async def test_llm_router_status_gain_view_shows_the_estimate_not_the_split(
     conn.close()
 
     out = await consolidated.llm_router_status("gain", period="today")
-    assert "$1.25 verified saved (n=1) vs" in out, out
+    # UX-MONEY-1: the gain view's savings line is the upper bound (or "no bound yet"), never the ledger figure
+    assert "no bound yet" in out or "upper bound" in out, out
+    assert "$1.25" not in out and "verified saved" not in out and "est. saved" not in out, out
     assert "unverified" not in out.lower() and "measured" not in out.lower(), (
         f"'unverified'/'measured' must not reach the MCP gain view: {out!r}"
     )

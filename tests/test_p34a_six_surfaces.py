@@ -168,20 +168,24 @@ async def six(home, tmp_path_factory):  # noqa: F811 -- pytest fixture name
 
 
 def _expected_line_six(window: str) -> str:
-    """The identity line with this home's hand mix (the A home's mix does not apply: Claude-only seat)."""
+    """The identity line with this home's hand mix (the A home's mix does not apply: Claude-only seat).
+    UX-MONEY-1: no money — the line carries counts and mix; the bound is ``_expected_bound_six``."""
     ex = EXPECTED_EXEC[window]
     loc, sub, paid, unc = MIX_SIX[window]
     assert loc + sub + paid + unc == sum(ex.values())
-    usd, n = _saved_six(window)
-    # D-247: verified is its own segment. S1 ($0.50) is verified everywhere; the extra B2 row
-    # (gemini_cli, $4.00) is verified too and sits only in the 24h/7d windows.
-    ver_usd, ver_n = (0.5 + EXTRA_SAVED_USD, 2) if window in ("24h", "7d") else (0.5, 1)
     by = " ".join(f"{p} {c}" for p, c in sorted(ex.items(), key=lambda kv: (-kv[1], kv[0])))
     # W8: the subscription bucket shows its seat split; by the table above every subscription row of this home is
     # a Claude-seat row (anthropic, auth oauth) and the home has no other subscription seat.
     return (f"ledger {window}: {sum(ex.values())} executed ({by}) · mix local {loc} / "
-            f"subscription {sub} (Claude seat {sub} + other seats 0) / paid {paid} / unclassified {unc} · "
-            f"est. saved ${usd - ver_usd:,.2f} (n={n - ver_n:,} calls) · verified saved ${ver_usd:,.2f} (n={ver_n:,} calls)")
+            f"subscription {sub} (Claude seat {sub} + other seats 0) / paid {paid} / unclassified {unc}")
+
+
+def _expected_bound_six(window: str) -> str:
+    """The money line of ``window`` on this home, by hand. UX-MONEY-1: the ONLY figure is the v2 upper
+    bound (``ledger_view.upper_bound``, ``render_honest`` short form). This home's clock is 2026-10-17,
+    before ``V2_BOUND_SINCE`` (2026-12-07), and no proxy row is a local step with a size estimate, so v2
+    priced no step: no bound exists and the text says so rather than printing a figure."""
+    return f"{window} bound n/a"
 
 
 def _ungrounded(text: str, sep: str) -> list[str]:
@@ -213,18 +217,21 @@ VERIFIED_TODAY_USD, VERIFIED_TODAY_N = 0.5, 1
 
 
 def test_statusline_money_is_the_today_oracle(six, monkeypatch):
+    """UX-MONEY-1: the money slot of the statusline is the today bound or nothing, and the only other
+    figure is helper calls \u2014 A's count, labelled not-savings, never money."""
     monkeypatch.delenv("LLM_ROUTER_FOOTER_LEGACY", raising=False)
     usd, n = _saved_six("today")
     line = _statusline(six)
-    est_n = n - VERIFIED_TODAY_N
     # 2026-12-07: helper calls (A) are a count labelled not-savings; the served rows price $0, so B shows no money
+    est_n = n - VERIFIED_TODAY_N
     assert f"helper calls {est_n} (not savings)\u00b7today" in line, line
-    assert "est. saved" not in line and "local net" not in line, line
-    assert "verified saved" not in line, line               # measured part of helper-call figure A: legacy only
-    assert f"~${usd:,.2f} est" not in line, line
+    for banned in ("est. saved", "verified saved", "local net", "net n/a", f"~${usd:,.2f}"):
+        assert banned not in line, line
+    assert "$" not in line, line                            # no bound on this pre-W1 clock: no dollar at all
     # the extra row is outside today but inside 24h: a wrong window would print the 24h helper count
     n24 = _saved_six("24h")[1] - VERIFIED_TODAY_N
     assert n24 != est_n and f"helper calls {n24} (not savings)" not in line, line
+    assert _expected_bound_six("today") == "today bound n/a"
 
 
 def test_statusline_prints_the_upper_bound_without_the_floor_never_saved(tmp_path_factory):
@@ -256,10 +263,14 @@ def test_statusline_prints_the_upper_bound_without_the_floor_never_saved(tmp_pat
     assert "saved" not in line, line
 
 
-def test_statusline_legacy_flag_restores_verified_segment(six, monkeypatch):
+def test_statusline_legacy_flag_no_longer_restores_a_saving(six, monkeypatch):
+    """UX-MONEY-1: ``LLM_ROUTER_FOOTER_LEGACY`` is gone \u2014 a flag that turns the owner's rule off is not a
+    detail flag. Setting it must not bring the old two-segment saving back: the statusline carries only
+    the bound, and this clock predates W1, so there is no money slot at all."""
     monkeypatch.setenv("LLM_ROUTER_FOOTER_LEGACY", "1")
     line = _statusline(six)
-    assert f"${VERIFIED_TODAY_USD:,.2f} verified saved\u00b7today n={VERIFIED_TODAY_N}" in line, line
+    assert "verified saved" not in line and "est. saved" not in line, line
+    assert "upper bound" not in line and "$" not in line, line      # no bound on this pre-W1 clock: no money slot
 
 
 def test_statusline_mix_is_the_session_oracle(six):
@@ -271,10 +282,11 @@ def test_statusline_mix_is_the_session_oracle(six):
 
 
 def test_statusline_figures_carry_n_and_window(six, monkeypatch):
-    monkeypatch.setenv("LLM_ROUTER_FOOTER_LEGACY", "1")     # the $ figure (verified saved) prints only in legacy mode
+    monkeypatch.delenv("LLM_ROUTER_FOOTER_LEGACY", raising=False)
     line = _statusline(six)
     assert _ungrounded(line, " · ") == [], line
-    assert "\u2696" in line and "$" in line, line        # something to check: both figures present
+    # something to check: the mix and the helper-call count are both present, each with its n and window
+    assert "\u2696" in line and "helper calls" in line, line
 
 
 # -- surface 2: status-bar hook (formatter in a subprocess, HOME = the fixture) ------------------
@@ -296,19 +308,19 @@ def _status_bar(six) -> str:
 
 
 def test_status_bar_day_is_the_today_oracle(six):
-    # F119 / D-247: the bar prints the estimate and the verified saving apart, each with its n.
+    """UX-MONEY-1: the bar's money segment is gone \u2014 the ``D:`` est./verified figures were exact
+    savings, forbidden in text. The bar keeps the session's call mix, which is counts."""
     usd, n = _saved_six("today")
     bar = _status_bar(six)
-    assert (f"D:~${usd - VERIFIED_TODAY_USD:.2f} est n={n - VERIFIED_TODAY_N} calls "
-            f"\u00b7 ${VERIFIED_TODAY_USD:.2f} ver n={VERIFIED_TODAY_N} calls \u00b7today") in bar, bar
-    assert f"${usd:.2f}" not in bar, bar                    # the merged sum appears nowhere
+    assert "D:" not in bar and "$" not in bar, bar
+    assert f"${usd:.2f}" not in bar, bar
 
 
 def test_status_bar_week_is_the_7d_oracle(six):
+    """UX-MONEY-1: same for the ``W:`` 7d figures \u2014 no money segment at any window."""
     usd, n = _saved_six("7d")
-    ver_usd, ver_n = 0.5 + EXTRA_SAVED_USD, 2
     bar = _status_bar(six)
-    assert (f"W:~${usd - ver_usd:.2f} est n={n - ver_n} calls \u00b7 ${ver_usd:.2f} ver n={ver_n} calls \u00b77d") in bar, bar
+    assert "W:" not in bar and "$" not in bar, bar
     assert f"${usd:.2f}" not in bar, bar
 
 
@@ -322,18 +334,9 @@ def test_status_bar_session_calls_are_the_session_mix_oracle(six):
 def test_status_bar_figures_carry_n_and_window(six):
     line = _status_bar(six)
     assert _ungrounded(line, "\u2502") == [], line
-    assert "D:~$" in line and "claude:" in line, line     # something to check: money and calls present
-    for label, window in (("D", "today"), ("W", "7d"), ("M", "month")):
-        assert re.search(rf"{label}:~\$[\d.]+ est n=\d+ calls \u00b7 \$[\d.]+ ver n=\d+ calls \u00b7{window}", line), line
-
-
-def test_status_bar_baseline_label_is_the_priced_model_not_zero(six):
-    """rv-597: the old private baseline resolved to $0 in the subprocess ("vs Opus:$0")."""
-    from llm_router import pricing
-
-    line = _status_bar(six)
-    assert f"(vs {pricing.savings_baseline_model()})" in line, line
-    assert "vs Opus" not in line and "$0)" not in line, line
+    assert "claude:" in line and "n=" in line, line        # something to check: the call mix and its n
+    # UX-MONEY-1: no money at any window \u2014 the D/W/M est. and verified segments are gone for good
+    assert not re.search(r"[DWM]:~\$", line), line
 
 
 # -- surfaces 3, 4, 5: dashboard summary, `llm-router summary`, kpi (aligned since part A) -------
@@ -400,19 +403,16 @@ def test_session_end_box_prints_the_24h_executed_oracle_proxy_rows_included(six)
     assert "ROUTING  24h  9 executed" in mod._cheap_summary_box(None)
 
 
-def test_session_end_today_money_is_the_oracle(six):
+def test_session_end_today_money_is_the_bound_oracle(six):
+    """UX-MONEY-1: the Stop's today fragment is the ONE bound line or nothing. This home predates W1,
+    so v2 priced no step: no fragment at all (``today_compact`` absent) — never an est./verified pair."""
     usd, n = _saved_six("today")
     agg = _session_end()._compute_ledger_aggregates()
-    # P35-1 (D-220): measured apart from estimated. Hand oracle: S1 is the one verified (measured)
-    # row, 0.50; the rest of the merged figure is the estimate.
-    measured = 0.5
-    # F114 (D-247): each segment carries its OWN n, never the merged one.
-    assert agg["today_compact"] == (f"~${usd - measured:,.2f} est. saved (n={n - VERIFIED_TODAY_N:,}, today)"
-                                    f" · ${measured:,.2f} verified saved (n={VERIFIED_TODAY_N:,}, today)")
-    # rv-597 carry-forward: the 4-dollar row 2 h before NOW is inside 24h and outside today, so a
-    # 24h money window (or the -2h mutant) prints another 2-decimal figure
+    assert "today_compact" not in agg, agg.get("today_compact")
+    # rv-597 carry-forward kept as the regression it was: the $4.00 row 2 h before NOW is inside 24h and
+    # outside today, so no window may print today's figures — and here neither window prints money at all
     usd24, n24 = _saved_six("24h")
-    assert f"{usd24:,.2f}" != f"{usd:,.2f}" and f"~${usd24:,.2f}" not in agg["today_compact"]
+    assert f"{usd24:,.2f}" != f"{usd:,.2f}"
 
 
 def test_session_end_embeds_the_ledger_windows_it_prints_from(six):
@@ -427,10 +427,20 @@ def test_session_end_embeds_the_ledger_windows_it_prints_from(six):
     assert agg["executed_24h"] == lv.LedgerWindow.from_json(agg["window_24h"]).n == 9
 
 
-def test_session_end_money_carries_n_and_window(six):
-    compact = _session_end()._compute_ledger_aggregates()["today_compact"]
-    assert FIGURE.search(compact)                          # something to check
-    assert _ungrounded(compact, "\n") == []
+def test_session_end_money_carries_a_window_or_is_absent(six, monkeypatch):
+    """UX-MONEY-1: the Stop's money fragment is ``up to $X.XX (upper bound) · <window>`` (window and the
+    bound's label always present) or nothing. Absent on this pre-W1 home; present, with its window, when
+    ``upper_bound`` has a figure; and ``None`` without a readable ledger window."""
+    mod = _session_end()
+    assert "today_compact" not in mod._compute_ledger_aggregates()
+    assert mod._today_compact(None) is None
+    from llm_router import ledger_view as lv
+
+    monkeypatch.setattr(lv, "upper_bound", lambda **kw: "up to $7.77 (upper bound) \u00b7 today")
+    wt = lv.window_summary("today", now=NOW)
+    frag = mod._today_compact(wt)
+    assert frag == "up to $7.77 (upper bound) \u00b7 today" and HAS_WINDOW.search(frag)
+    assert "saved" not in frag and "est." not in frag
 
 
 def test_session_end_stale_cache_is_marked_as_of(six):
@@ -693,3 +703,48 @@ def test_kpi_judge_section_parses_the_judge_file_once(six_judge, monkeypatch):
     calls = _count_judge_reads(monkeypatch)
     sec = kpi._judge_quality(14, NOW, None)
     assert len(calls) == 1 and sec["n"] == 5
+
+
+# -- UX-MONEY-1: the one money line is the v2 upper bound, and it is a bound ------------------------
+
+def test_display_says_there_is_no_bound_rather_than_estimating(six):
+    """``Summary.display()`` (``status`` / ``savings-report`` / ``gain``) is the ONE upper-bound text,
+    or the words that say there is none. This home predates W1: ``no bound yet (<window>)``, never a
+    ledger estimate and never a dollar."""
+    from llm_router import dashboard_data as dd
+
+    for window in ("today", "24h"):
+        shown = dd.summary(window, db_path=six.db, now=NOW).display()
+        assert shown == f"no bound yet ({window})", shown
+        assert "$" not in shown, shown
+
+
+def test_bound_is_a_figure_when_v2_prices_a_step(six, monkeypatch):
+    """The other side of the oracle: one local step of a sub-agent conversation inside the v2 window,
+    priced by savings_v2, makes ``ledger_view.upper_bound`` print ``up to $X.XX (upper bound) ·
+    <window>`` with X the v2 net and nothing else — the ledger's own figures (S1's $0.50, the $4.00
+    row, the merged estimate) appear nowhere."""
+    from datetime import datetime, timezone
+
+    from llm_router import dashboard_data as dd, ledger_view as lv, savings_rollup as sr
+
+    now = datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc).timestamp()     # a day after W1
+    step = {"ts": now - 60, "conv": "c-probe", "session_id": "s-main", "decision": "served",
+            "requested_model": "claude-sonnet-5-5", "est_prompt_tokens": 10_000, "n_msgs": 3,
+            "is_main_thread": False, "backend_usage": {"output_tokens": 100}}
+    ledger, rollup = six.home / "proxy_calls.jsonl", six.home / "savings_rollup.json"
+    ledger.write_text(json.dumps(step) + "\n")
+    sr.refresh(ledger=ledger, rollup=rollup, db_path=six.db, now=now, budget_s=60.0)
+    pp = sr.proxy_parts(lv.v2_bound_bounds(now=now), ledger=ledger, rollup=rollup, db_path=six.db)
+    assert pp["available"] and pp["v2_steps"] == 1 and pp["v2_net"] > 0      # the fixture priced a step
+    bound = f"up to ${pp['v2_net']:,.2f} (upper bound)"
+    kw = dict(now=now, db_path=six.db, proxy_path=ledger, rollup_path=rollup)
+    money = lv.upper_bound(window="today", **kw)
+    assert money.startswith(bound) and money.endswith("· today"), money
+    long_form = lv.upper_bound(window="today", long=True, **kw)
+    assert long_form.startswith(f"Local today: {pp['b_steps']} steps served, {pp['b_runs']} runs priced · {bound}"), long_form
+    assert lv.money_fragment(0.5, 4.5) == ""                                 # the old pair renders nothing
+    # ``status``'s money string is the long form of the same figure: the same bound with its counts (UX-16)
+    monkeypatch.setattr(time, "time", lambda: now)        # display() reads the wall clock and the default home
+    shown = dd.summary("today", db_path=six.db, now=now).display()
+    assert shown == long_form, shown
