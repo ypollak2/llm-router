@@ -206,8 +206,7 @@ def test_compact_line_with_route(state_dir):
     assert "⚡ llm_router" in line
     assert "hermes3:8b" in line
     assert "code/moderate" in line
-    assert "+$0.03 unverified" in line
-    assert "saved" not in line  # a codex-host saving is never the headline (A31)
+    assert "$" not in line  # UX-08: the host line carries no money (savings live in `llm-router savings`)
 
 
 def test_compact_line_no_route_is_honest(state_dir):
@@ -233,47 +232,6 @@ def test_terminal_title_is_osc(state_dir):
     assert "hermes3:8b" in title
 
 
-# ── notifications (rate-limit + dedup) ───────────────────────────────────────
-def test_route_notification_then_throttled(state_dir):
-    now = 1_000_000.0
-    _write_log(state_dir, [_rec(saved=0.03, ts=now - 30)])
-    s = ss.compute_status("codex", now=now)
-    first = ss.notification(s, "route", now=now)
-    assert first is not None
-    assert "hermes3:8b" in first["message"]
-    # Immediately again → throttled.
-    second = ss.notification(s, "route", now=now + 5)
-    assert second is None
-    # After the interval → fires again.
-    third = ss.notification(s, "route", now=now + ss.ACTIVE_WINDOW_S + 1)
-    assert third is not None
-
-
-def test_health_notification_only_on_transition(state_dir):
-    now = 1_000_000.0
-    # No provider → down.
-    _write_log(state_dir, [_rec(model="ollama/x", ts=now - ss.ACTIVE_WINDOW_S - 1)])
-    s = ss.compute_status("codex", now=now)
-    assert s.health == ss.HEALTH_DOWN
-    first = ss.notification(s, "health", now=now)
-    assert first is not None
-    assert first["urgency"] == "critical"
-    # Same state again → no repeat.
-    second = ss.notification(s, "health", now=now + 10)
-    assert second is None
-
-
-def test_no_notification_when_healthy(state_dir, monkeypatch):
-    now = 1_000_000.0
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
-    (state_dir / "usage.json").write_text("{}")
-    import os
-    os.utime(state_dir / "usage.json", (now, now))
-    _write_log(state_dir, [_rec(ts=now - 30)])
-    s = ss.compute_status("codex", now=now)
-    assert ss.notification(s, "health", now=now) is None
-
-
 # ── host aliasing ────────────────────────────────────────────────────────────
 def test_host_alias_hyphen_underscore(state_dir):
     now = 1_000_000.0
@@ -291,14 +249,14 @@ def test_claude_code_absorbs_subagent(state_dir):
     assert s.short_model() == "s"
 
 
-# ── emit_indicator (channel writes, no real notifications) ───────────────────
+# ── emit_indicator (channel writes; the OS-notification branch was removed, UX-08) ───────────────────
 def test_emit_indicator_writes_line_and_title(state_dir, monkeypatch):
     import io
     now = 1_000_000.0
     monkeypatch.setenv("LLM_ROUTER_INDICATOR", "on")   # the suite runs with it off (conftest, PR-F F3)
     _write_log(state_dir, [_rec(saved=0.03, ts=now - 30)])
     buf = io.StringIO()
-    s = ss.emit_indicator("codex", now=now, notify=False, stream=buf)
+    s = ss.emit_indicator("codex", now=now, stream=buf)
     out = buf.getvalue()
     assert "\033]2;" in out          # terminal title OSC
     assert "hermes3:8b" in out       # inline line
@@ -311,7 +269,7 @@ def test_emit_indicator_respects_off_switch(state_dir, monkeypatch):
     monkeypatch.setenv("LLM_ROUTER_INDICATOR", "off")
     _write_log(state_dir, [_rec(ts=now - 30)])
     buf = io.StringIO()
-    ss.emit_indicator("codex", now=now, notify=False, stream=buf)
+    ss.emit_indicator("codex", now=now, stream=buf)
     assert buf.getvalue() == ""      # disabled → nothing written
 
 
@@ -329,7 +287,7 @@ def test_emit_indicator_without_a_stream_falls_back_to_stderr_under_the_guard(st
     now = 1_000_000.0
     monkeypatch.setenv("LLM_ROUTER_INDICATOR", "on")
     _write_log(state_dir, [_rec(ts=now - 30)])
-    ss.emit_indicator("codex", now=now, notify=False)
+    ss.emit_indicator("codex", now=now)
     assert "hermes3:8b" in capsys.readouterr().err
 
 

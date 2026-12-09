@@ -590,6 +590,9 @@ class LLMResponse:
     # True when ``cache_creation_input_tokens`` were written with the 1-hour TTL (2.0x input), as the
     # Claude CLI does; cost.log_usage then prices them at that rate. False = the 5-minute rate.
     cache_write_1h: bool = False
+    # UX-09: the daily-spend warning (``LLM_ROUTER_DAILY_SPEND_LIMIT``), set ONCE per threshold crossing. It is shown
+    # in the tool result and never as an OS notification or sound. "" = nothing to say.
+    budget_warning: str = ""
 
     def summary(self) -> str:
         """Format a compact one-line summary for logging and CLI display.
@@ -629,6 +632,8 @@ class LLMResponse:
         parts.append(f"{self.latency_ms:.0f}ms")
         if self.cap_downgraded:  # RED2-2-02 / RED2-3-01
             parts.append(f"⬇ daily cap reached → routed to {self._cap_downgrade_target()}")
+        if self.budget_warning:  # UX-09: in band, once per crossing
+            parts.append(self.budget_warning)
         return " · ".join(parts)
 
     def _cap_downgrade_target(self) -> str:

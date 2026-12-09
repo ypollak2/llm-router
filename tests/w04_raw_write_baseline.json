@@ -79,7 +79,7 @@
  "model_tracking.py": 2,
  "monitoring/periodic.py": 1,
  "northstar.py": 1,
- "observability/surface_status.py": 3,
+ "observability/surface_status.py": 2,
  "okf.py": 3,
  "ollama_watchdog.py": 1,
  "onboard.py": 3,

@@ -89,7 +89,6 @@ async def _run(chain, *, task_cap=None, total_cap=None, spend=9999.0, enforce="h
         p(patch("llm_router.router.get_config", return_value=_Cfg()))
         p(patch("llm_router.router.get_tracker", return_value=tracker))
         p(patch("llm_router.router.log", mock_log))
-        p(patch("llm_router.router._native_notify", lambda *a, **k: None))
         p(patch("llm_router.repo_config.effective_config", return_value=repo_cfg))
         p(patch("llm_router.router.cost.get_monthly_spend", new_callable=AsyncMock, return_value=0.0))
         p(patch("llm_router.router.cost.get_daily_spend", new_callable=AsyncMock, return_value=spend))

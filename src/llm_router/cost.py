@@ -1947,51 +1947,20 @@ async def get_daily_spend_by_task_type(task_type: str, *,
         await db.close()
 
 
-def fire_budget_alert(title: str, message: str) -> None:
-    """Send a desktop notification for budget threshold events.
+def fire_budget_alert(message: str) -> str:
+    """Announce a daily-spend threshold crossing IN BAND: log warning + the text.
 
-    Platform support:
-    - **macOS**: ``osascript`` (built-in, no extra deps).
-    - **Linux**: ``notify-send`` (libnotify, typically pre-installed on GNOME/KDE).
-    - **Windows**: ``win10toast`` if installed, falls back to a log warning.
+    Nothing leaves the terminal — no desktop notification, no sound (UX-01/UX-09:
+    the owner's rule is that the router never raises an OS popup or plays a sound
+    outside the terminal). The router's caller shows this text to the model and the
+    user as part of the tool result.
 
-    Silently swallowed when no notification mechanism is available.
-
-    Args:
-        title: Notification title shown in bold.
-        message: Notification body text.
+    Returns the message unchanged.
     """
-    import subprocess
-    import sys
+    import logging
 
-    try:
-        if sys.platform == "darwin":
-            script = (
-                f'display notification "{message}" '
-                f'with title "{title}" '
-                f'sound name "Glass"'
-            )
-            subprocess.run(["osascript", "-e", script], timeout=3, capture_output=True)
-        elif sys.platform.startswith("linux"):
-            subprocess.run(
-                ["notify-send", "--urgency=normal", title, message],
-                timeout=3, capture_output=True,
-            )
-        elif sys.platform == "win32":
-            try:
-                from win10toast import ToastNotifier  # type: ignore[import]
-                ToastNotifier().show_toast(title, message, duration=5, threaded=True)
-            except ImportError:
-                import logging
-                logging.getLogger("llm_router").warning(
-                    "Budget alert: %s — %s (install win10toast for desktop notifications)",
-                    title, message,
-                )
-    except Exception as exc:
-        # Best-effort by design, but a budget alert that never fires means the
-        # user learns about an overrun from the bill.
-        from llm_router import failopen
-        failopen.record("CHZ-FO-COST-BUDGET-ALERT", exc)
+    logging.getLogger("llm_router.cost").warning("Budget alert: %s", message)
+    return message
 
 
 async def rate_routing_decision(decision_id: int | None, good: bool) -> int | None:

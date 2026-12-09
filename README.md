@@ -151,8 +151,8 @@ is routed; `off` disables that. Full modes and per-host overrides:
   sent to its own model is out of reach. **[The per-door table, details and limits](SECURITY.md#data-handling--storage-mapping)**.
 - **Automatic fallback with circuit breakers.** A provider that fails or
   rate-limits is skipped, not retried into the ground.
-- **You can see it working.** A status line, terminal title and OS
-  notification show the last model routed, savings and health.
+- **You can see it working.** A status line and terminal title
+  show the last model routed and health.
 - **Session-end summary.** Savings vs baseline, tier mix, per-provider cost,
   latency p50/p95/p99 and top routes.
 - **Media and pipelines too.** `llm_image` / `llm_video` / `llm_audio`, and

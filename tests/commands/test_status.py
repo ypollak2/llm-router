@@ -62,7 +62,8 @@ class TestStatusIntegration:
         captured = capsys.readouterr()
         assert "llm-router update" in captured.out
         assert "llm-router doctor" in captured.out
-        assert "llm-router dashboard" in captured.out
+        assert "llm-router savings" in captured.out
+        assert "web dashboard" not in captured.out  # UX-10: no browser pointer
 
     def test_status_handles_missing_pressure_data(self, capsys):
         """status should handle missing subscription pressure data gracefully."""

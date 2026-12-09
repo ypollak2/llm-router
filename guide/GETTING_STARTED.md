@@ -96,7 +96,7 @@ Is it complex? → Claude Opus / o3 ($0.015)
 ```bash
 llm-router gain          # Show cumulative savings
 llm-router budget        # Check current spend
-llm-router dashboard     # Open analytics dashboard
+llm-router dashboard     # Terminal dashboard (TUI)
 ```
 
 ### Configure More Providers
@@ -175,7 +175,7 @@ llm-router snapshot
 # See routed vs actual cost
 llm-router gain
 
-# Open live dashboard
+# Terminal dashboard (TUI)
 llm-router dashboard
 ```
 

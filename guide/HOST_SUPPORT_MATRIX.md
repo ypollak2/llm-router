@@ -226,16 +226,16 @@ If you're already in VS Code/Cursor and want to try llm-router: use it. But for 
 
 ---
 
-### ⚪ Browser / Web UI (Limited)
+### ⚪ Terminal dashboard (Limited)
 
 **Tier: Read-Only**
 
-No MCP support in browsers. You can view analytics and dashboards, but can't route or track live.
+The terminal dashboard is read-only. You can view analytics, but it can't route or track live.
 
 **Activation:**
 ```bash
 llm-router dashboard
-# Opens http://localhost:7337 in your browser
+# Opens the terminal dashboard (TUI); `llm-router status` and `llm-router savings` print text
 ```
 
 **Features:**
@@ -287,7 +287,7 @@ Already installed with `pip install llm-routing`
 → **VS Code MCP** (manual routing, low friction; savings not measured)
 
 ### "I want to check costs after work"
-→ **Web Dashboard** (read-only analytics)
+→ **Terminal dashboard** (`llm-router dashboard`, read-only analytics)
 
 ### "I'm scripting or batch processing"
 → **Local CLI** (explicit routing per call)

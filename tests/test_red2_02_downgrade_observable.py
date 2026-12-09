@@ -31,7 +31,6 @@ async def _run(chain, *, task_cap=None, enforce="hard"):
         ml = MagicMock()
         ml.bind.return_value = MagicMock()
         p(patch("llm_router.router.log", ml))
-        p(patch("llm_router.router._native_notify", lambda *a, **k: None))
         p(patch("llm_router.repo_config.effective_config", return_value=repo_cfg))
         p(patch("llm_router.router.cost.get_monthly_spend", new_callable=AsyncMock, return_value=0.0))
         spend = 9999.0 if task_cap is not None else 0.0

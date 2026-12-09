@@ -154,7 +154,7 @@ Complex? → Opus / o3 ($0.01)
 ```bash
 llm-router snapshot     # See what happened this session
 llm-router replay       # Re-run past decisions
-llm-router dashboard    # Open analytics in browser
+llm-router dashboard    # Terminal dashboard (TUI)
 ```
 
 ### Configure More

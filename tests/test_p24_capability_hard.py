@@ -166,7 +166,6 @@ def route(chain, prompt, *, task=TaskType.CODE, messages=None, system=None, over
         p(patch("llm_router.router.get_config", return_value=tq._Cfg()))
         p(patch("llm_router.router.get_tracker", return_value=tracker))
         p(patch("llm_router.router.log", mock_log))
-        p(patch("llm_router.router._native_notify", lambda *a, **k: None))
         p(patch("llm_router.repo_config.effective_config", return_value=repo_cfg))
         p(patch("llm_router.router.cost.get_monthly_spend", new_callable=AsyncMock, return_value=0.0))
         p(patch("llm_router.router.cost.get_daily_spend", new_callable=AsyncMock, return_value=0.0))
@@ -517,7 +516,6 @@ def _emergency_attempts() -> list[str]:
         p(patch("llm_router.router._build_and_filter_chain", new_callable=AsyncMock, side_effect=build))
         p(patch("llm_router.router.providers.call_llm", new_callable=AsyncMock, side_effect=call_llm))
         p(patch("llm_router.router.cost.log_usage", new_callable=AsyncMock))
-        p(patch("llm_router.router._native_notify", lambda *a, **k: None))
         p(patch("llm_router.router.commit_envelope", new_callable=AsyncMock))
         p(patch("llm_router.router.release_envelope", new_callable=AsyncMock))
         try:
