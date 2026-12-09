@@ -133,7 +133,7 @@ import sys
 from pathlib import Path
 from llm_router.tool_surface import localize# CHZ-SURF-01
 
-from llm_router import paths
+from llm_router import copilot_cli_hooks as _copilot_cli_hooks, paths
 
 
 # ── Helper functions: JSON MCP config management ────────────────────────────────
@@ -660,7 +660,7 @@ def _install_host(host: str) -> None:
         for action in actions:
             print(f"  {action}")
     elif host == "copilot-cli":
-        actions = _install_copilot_cli_files()
+        actions = _install_copilot_cli_files() + _copilot_cli_hooks.install()
         print("GitHub Copilot CLI configuration:")
         for action in actions:
             print(f"  {action}")

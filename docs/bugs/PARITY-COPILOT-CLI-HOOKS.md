@@ -1,0 +1,11 @@
+---
+id: PARITY-COPILOT-CLI-HOOKS
+status: fixed on `feat/parity-copilot-cli` (deploy: re-run `llm-router install --host copilot-cli`); live Copilot turn not measured, needs a GitHub login
+---
+## PARITY-COPILOT-CLI-HOOKS. Copilot CLI had no push routing: no hook was installed although the CLI has hooks
+
+- **Symptom (2026-12-09 host-parity audit).** `llm-router install --host copilot-cli` wrote MCP and rules files only. GitHub Copilot CLI 1.0.123 has `sessionStart`, `userPromptSubmitted` and `preToolUse` command hooks, so a Copilot session could never be told to route and a held tool call was impossible; the model decided on its own whether to call llm-router (PARITY.md section 4 gap 5).
+- **Cause.** No adapter. Copilot's payloads and outputs differ from Claude Code's: camelCase fields unless the event is registered under a Claude name, deny as top-level `permissionDecision`, context as `additionalContext`, and a config-file `userPromptSubmitted` output that the docs say is dropped. A non-zero `preToolUse` exit denies the call, so a copied Claude hook that crashed would block every tool.
+- **Fix.** Dialect `copilot_cli` in `src/llm_router/hooks/hook_payload.py`; entry `src/llm_router/hooks/copilot-cli-hook.py` (session-start, prompt, pre-tool, always exit 0) running the unchanged auto-route.py and enforce-route.py as copies; `src/llm_router/copilot_cli_hooks.py` writes and removes `hooks/llm-router.json`. Events are registered under Claude names so Copilot sends Claude's field and tool names. The prompt hook runs with `LLM_ROUTER_DIRECT_EXECUTION=false`: its answer cannot be delivered, so no model call is spent on it; it only writes the pending route that `preToolUse` enforces.
+- **Known limits.** Copilot's MCP tool name in a hook (`<server>-<tool>` assumed, mapped to `mcp__llm_router__<tool>`) is unproven without a login. The CLI's own `help hooks` says `userPromptSubmitted` may add `additionalContext`, the docs say the output is dropped; the adapter does not rely on either, guidance is sent at `sessionStart`. Live firing was not run.
+- **Test.** `tests/test_copilot_cli_hooks.py`: dialect fixtures copied from the CLI help/docs, real-subprocess hook runs (one JSON object, exit 0 on bad input, deny in hard mode, no hold in off/advise/soft, door call releases), install/uninstall/idempotence/foreign-file safety in a temp HOME.

@@ -337,3 +337,107 @@ def render_output(output: Any, dialect: str, event: str) -> dict | None:
         hso["hookEventName"] = event
         out["hookSpecificOutput"] = hso
     return out
+
+
+# ── GitHub Copilot CLI dialect (``copilot_cli``) ─────────────────────────────
+#
+# Source: ``copilot help hooks`` (GitHub Copilot CLI 1.0.123) and
+# https://docs.github.com/en/copilot/reference/hooks-configuration, both read
+# 2026-12-09.  A hook file registered under a Claude Code event name
+# (``PreToolUse``, ``SessionStart``, ``UserPromptSubmit``) is sent Claude Code's
+# snake_case field names and Claude's tool names (``Bash``, ``Edit``); a hook
+# under a camelCase name (``preToolUse``) gets ``sessionId`` / ``toolName`` /
+# ``toolArgs`` and the runtime's own tool names (``bash``, ``edit``).  The
+# reader below takes both so a hook never depends on which spelling the user's
+# hook file used.
+#
+# What Copilot reads back differs from Claude Code:
+#   preToolUse     {"permissionDecision": "deny"|"allow"|"ask",
+#                   "permissionDecisionReason": str}, exit 0.  A non-zero exit
+#                   (other than a timeout) DENIES the call, so a hook must
+#                   never exit non-zero on its own failure.
+#   sessionStart   {"additionalContext": str}  (the only field consumed).
+#   userPromptSubmitted  docs: output dropped for command hooks; the CLI's own
+#                   help says additionalContext is accepted.  Not relied on.
+COPILOT_CLI = "copilot_cli"
+
+# Copilot runtime tool name -> Claude Code tool name (docs table "Tool names for
+# hook matching").  Names Copilot already sends in Claude form pass through.
+_COPILOT_TO_CLAUDE_TOOL = {
+    "bash": "Bash", "powershell": "Bash", "view": "Read", "create": "Write",
+    "edit": "Edit", "str_replace_editor": "Edit", "apply_patch": "Edit",
+    "grep": "Grep", "rg": "Grep", "glob": "Glob", "web_fetch": "WebFetch",
+    "web_search": "WebSearch", "ask_user": "AskUserQuestion",
+    "update_todo": "TodoWrite", "task": "Agent",
+}
+# An MCP tool reaches a preToolUse hook as "<server>-<tool>" (Copilot's own
+# naming; the exact spelling is unproven without a login), the Claude form is
+# "mcp__<server>__<tool>".  Map both so a routing-door call is recognised.
+_COPILOT_MCP_NAME = re.compile(r"^(?:mcp__)?(llm[_-]router)(?:__|-|_|\.|:|/)(.+)$")
+
+
+def copilot_cli_tool_name(raw: Any) -> str:
+    """Claude-form tool name for a Copilot runtime tool name."""
+    if not isinstance(raw, str) or not raw:
+        return ""
+    if raw in _COPILOT_TO_CLAUDE_TOOL:
+        return _COPILOT_TO_CLAUDE_TOOL[raw]
+    hit = _COPILOT_MCP_NAME.match(raw)
+    if hit:
+        return f"mcp__llm_router__{hit.group(2)}"
+    return raw
+
+
+def copilot_cli_to_claude(payload: Any) -> dict:
+    """A Copilot CLI hook payload (either spelling) in Claude Code's shape.
+
+    Always returns a dict; a non-dict payload gives ``{}``.  Existing snake_case
+    keys win over their camelCase twins.
+    """
+    if not isinstance(payload, dict):
+        return {}
+    out: dict = dict(payload)
+    for camel, snake in (("sessionId", "session_id"), ("toolName", "tool_name"),
+                         ("toolArgs", "tool_input"), ("agentId", "agent_id"),
+                         ("agentType", "agent_type"), ("initialPrompt", "initial_prompt")):
+        if camel in payload and snake not in out:
+            out[snake] = payload[camel]
+    if "tool_name" in out:
+        out["tool_name"] = copilot_cli_tool_name(out["tool_name"])
+    if "tool_input" in out:
+        out["tool_input"] = tool_input({"tool_input": out["tool_input"]})
+    return out
+
+
+def copilot_cli_deny(reason: str) -> dict:
+    """preToolUse output that blocks the call (``permissionDecision`` is required to be a reason-bearing deny)."""
+    reason = reason if isinstance(reason, str) and reason.strip() else "Blocked by llm-router routing policy."
+    return {"permissionDecision": "deny", "permissionDecisionReason": reason}
+
+
+def copilot_cli_context(event: str, text: str) -> dict:
+    """Context injection output for ``sessionStart`` (``additionalContext`` is the only field it consumes)."""
+    if not isinstance(text, str) or not text.strip():
+        return {}
+    return {"additionalContext": text}
+
+
+def claude_output_to_copilot_cli(event: str, out: Any) -> dict:
+    """Translate what a Claude Code hook printed into Copilot's contract.
+
+    ``event`` is ``"PreToolUse"``, ``"SessionStart"`` or ``"UserPromptSubmit"``.
+    Only a deny (PreToolUse) and an ``additionalContext`` survive; everything
+    else (allow, a Claude-only ``decision: block`` on a prompt) becomes ``{}``,
+    which Copilot treats as "no action".
+    """
+    if not isinstance(out, dict):
+        return {}
+    hso = out.get("hookSpecificOutput")
+    hso = hso if isinstance(hso, dict) else {}
+    if event == "PreToolUse":
+        denied = hso.get("permissionDecision") == "deny" or out.get("decision") == "block"
+        if not denied:
+            return {}
+        return copilot_cli_deny(hso.get("permissionDecisionReason") or out.get("reason") or "")
+    ctx = hso.get("additionalContext") or hso.get("contextForAgent") or out.get("additionalContext")
+    return copilot_cli_context(event, ctx) if isinstance(ctx, str) else {}
