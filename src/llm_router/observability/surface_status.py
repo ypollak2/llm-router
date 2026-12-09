@@ -5,11 +5,10 @@ same per-route record to ``~/.llm-router/savings_log.jsonl``, tagged with ``host
 ``model``, ``task_type``/``complexity`` and ``estimated_saved``. Claude Code's
 statusline already surfaces that; the other hosts flush it silently. This module
 turns the shared log into a single :class:`SurfaceStatus` and renders it the
-three ways hosts without a statusline API can show it:
+two ways hosts without a statusline API can show it. Nothing leaves the terminal (no OS notification):
 
-  * :func:`compact_line`     — an inline "⚡ llm_router · 🎯 hermes3:8b code/moderate · $0.03 · ✓" line
+  * :func:`compact_line`     — an inline "⚡ llm_router · 🎯 hermes3:8b code/moderate · ✓" line (no money: the savings figure lives in `llm-router savings`)
   * :func:`terminal_title`   — an OSC escape that sets the terminal title bar
-  * :func:`notification`     — an OS-notification payload (rate-limited), or None
 
 It answers all three indicator questions: *is llm_router active* (``active``),
 *what did it just route* (``last_model``/``last_task``), and *is it actually
@@ -423,7 +422,7 @@ def local_alarm_segment(now: Optional[float] = None) -> str:
 def compact_line(status: SurfaceStatus, color: Optional[bool] = None) -> str:
     """A one-line inline indicator suitable for hosts that print hook stdout.
 
-    Example: ``⚡ llm_router · 🎯 hermes3:8b code/moderate · 💰 $0.03 saved · ✓``
+    Example: ``⚡ llm_router · 🎯 hermes3:8b code/moderate · ✓``
     When the host is down or has never routed, the line says so plainly rather
     than implying a route happened.
     """
@@ -446,11 +445,6 @@ def compact_line(status: SurfaceStatus, color: Optional[bool] = None) -> str:
     else:
         parts.append(c("no route yet", "dim"))
 
-    if status.saved_session > 0:
-        parts.append(f"💰 ${status.saved_session:.2f} verified saved")
-    if status.unverified_session > 0:
-        parts.append(c(f"+${status.unverified_session:.2f} unverified", "dim"))
-
     glyph = c(status.health_glyph(), _HEALTH_COLOR.get(status.health, "dim"))
     if status.health != HEALTH_OK:
         glyph += " " + c(status.health_reason, _HEALTH_COLOR.get(status.health, "dim"))
@@ -466,114 +460,17 @@ def terminal_title(status: SurfaceStatus) -> str:
     """An OSC-2 escape string that sets the terminal window/tab title.
 
     Caller writes the return value to the controlling tty (``/dev/tty``) or
-    stderr. Title stays short: ``⚡ llm_router: hermes3:8b · $0.03 ✓``.
+    stderr. Title stays short: ``⚡ llm_router: hermes3:8b ✓`` (no money).
     """
     model = status.short_model() if status.last_model else "idle"
-    saved = f" · ${status.saved_session:.2f} verified" if status.saved_session > 0 else ""
     _tok = fmt_tokens(status.last_tokens)
     tok = f" · {_tok}" if _tok else ""
-    title = f"⚡ llm_router: {model}{tok}{saved} {status.health_glyph()}"
+    title = f"⚡ llm_router: {model}{tok} {status.health_glyph()}"
     # OSC 2 ; <title> BEL
     return f"\033]2;{title}\007"
 
 
-def notification(
-    status: SurfaceStatus,
-    event: str,
-    now: Optional[float] = None,
-    *,
-    min_interval_s: int = 1800,
-) -> Optional[dict]:
-    """Build an OS-notification payload, or None when it should be suppressed.
-
-    Rate-limited per (host, event-class) via ``~/.llm-router/notify_<host>.json`` so
-    routine "routed" pings fire at most once per ``min_interval_s``. Health
-    transitions to ``down``/``degraded`` are de-duplicated (only fire when the
-    state changes) but never throttled, so failures surface immediately.
-
-    ``event`` is one of: ``"route"`` (a route happened) or ``"health"`` (the
-    health state may have changed). Returns ``{"title", "message", "urgency"}``.
-    """
-    if now is None:
-        now = time.time()
-
-    state_path = _state_dir() / f"notify_{status.host}.json"
-    try:
-        last = json.loads(state_path.read_text())
-    except (OSError, ValueError):
-        last = {}
-
-    payload: Optional[dict] = None
-    if event == "health" and status.health != HEALTH_OK:
-        # Fire only on a state change; not throttled.
-        if last.get("health") != status.health:
-            payload = {
-                "title": f"⚠ LLM Router {status.health} on {status.host}",
-                "message": status.health_reason,
-                "urgency": "critical" if status.health == HEALTH_DOWN else "normal",
-            }
-    elif event == "route" and status.last_model:
-        last_route_at = float(last.get("route_at", 0) or 0)
-        if (now - last_route_at) >= min_interval_s:
-            saved = (
-                f" · verified saved ${status.saved_session:.2f} today"
-                if status.saved_session > 0
-                else ""
-            )
-            payload = {
-                "title": f"⚡ LLM Router routing on {status.host}",
-                "message": f"→ {status.short_model()} ({status.last_task or 'route'}){saved}",
-                "urgency": "low",
-            }
-
-    # Persist dedup/rate-limit state regardless of whether we emit, so the next
-    # call sees the latest health and route time.
-    new_state = dict(last)
-    new_state["health"] = status.health
-    if event == "route" and payload is not None:
-        new_state["route_at"] = now
-    try:
-        state_path.parent.mkdir(parents=True, exist_ok=True)
-        state_path.write_text(json.dumps(new_state))
-    except OSError:
-        pass
-
-    return payload
-
-
 # ── Host-side emitter (used by per-surface post-tool hooks) ──────────────────
-def _send_os_notification(payload: dict) -> None:
-    """Best-effort native notification. Never raises, never blocks for long."""
-    import platform
-    import shutil
-    import subprocess
-
-    title = str(payload.get("title", "LLM Router"))
-    message = str(payload.get("message", ""))
-    try:
-        system = platform.system()
-        if system == "Darwin":
-            # AppleScript string literals are double-quoted; escape accordingly.
-            def _esc(s: str) -> str:
-                return s.replace("\\", "\\\\").replace('"', '\\"')
-
-            script = f'display notification "{_esc(message)}" with title "{_esc(title)}"'
-            subprocess.run(
-                ["osascript", "-e", script], timeout=3, capture_output=True
-            )
-        elif system == "Linux" and shutil.which("notify-send"):
-            urgency = {"critical": "critical", "normal": "normal"}.get(
-                str(payload.get("urgency", "")), "low"
-            )
-            subprocess.run(
-                ["notify-send", "-u", urgency, title, message],
-                timeout=3,
-                capture_output=True,
-            )
-    except Exception:
-        pass
-
-
 def _open_tty():
     """Open the controlling terminal for writing, or None. Writing here makes the
     indicator visible no matter how the host pipes the hook's stdout/stderr."""
@@ -607,7 +504,6 @@ def emit_indicator(
     *,
     line: bool = True,
     title: bool = True,
-    notify: bool = True,
     now: Optional[float] = None,
     stream=None,
     line_min_interval_s: int = 30,
@@ -647,13 +543,6 @@ def emit_indicator(
                 out.close()
             except Exception:
                 pass
-
-    if notify:
-        # Health first (failures must surface), then a throttled route ping.
-        for event in ("health", "route"):
-            payload = notification(status, event, now=_now)
-            if payload is not None:
-                _send_os_notification(payload)
 
     return status
 

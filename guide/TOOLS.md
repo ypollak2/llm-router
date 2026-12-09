@@ -504,12 +504,12 @@ List all configured providers and API status.
 
 ### `llm_dashboard`
 
-Open web dashboard showing real-time routing stats.
+Plain-text routing summary: today's calls, spend and the model mix. Starts nothing and opens no browser.
 
 **Parameters:**
-- `port` (optional) — TCP port for dashboard (default: 7337)
+- `port` (optional) — ignored; kept so existing callers keep working
 
-**Returns:** URL to access dashboard (http://localhost:PORT)
+**Returns:** A text table (for the interactive view, run `llm-router dashboard` in a terminal)
 
 ---
 

@@ -303,7 +303,9 @@ def test_status_bar_hook_pair_byte_identical():
 
 # ── F119 repair 1: remaining surfaces ──────────────────────────────────────────
 
-def test_surface_status_labels_verified_and_unverified_apart(tmp_path, monkeypatch):
+def test_surface_status_line_and_title_carry_no_money(tmp_path, monkeypatch):
+    """UX-08: the cross-host line and terminal title print no verified/floor figure (savings live in
+    `llm-router savings`, upper bound only), however much the log holds."""
     from llm_router.observability import surface_status as ss
 
     monkeypatch.setenv("LLM_ROUTER_STATE_DIR", str(tmp_path))
@@ -312,16 +314,10 @@ def test_surface_status_labels_verified_and_unverified_apart(tmp_path, monkeypat
         last_task="code/simple", last_age_s=1.0, last_tokens=100, routed_count_session=3,
         saved_session=2.0, saved_total=2.0, tokens_session=100, unverified_session=5.0)
     line = _plain(ss.compact_line(st, color=False))
-    assert "$2.00 verified saved" in line and "+$5.00 unverified" in line
-    _no_merge(line)
-    assert "$2.00 verified" in ss.terminal_title(st)
-    note = ss.notification(st, "route", now=1e9)
-    assert "verified saved $2.00" in note["message"]
-    none = _plain(ss.compact_line(ss.SurfaceStatus(
-        host="h", active=False, health=ss.HEALTH_OK, health_reason="", last_model=None, last_task=None,
-        last_age_s=None, last_tokens=None, routed_count_session=0, saved_session=0.0, saved_total=0.0,
-        tokens_session=0), color=False))
-    assert "saved" not in none          # nothing verified: no "$0.00 saved" claim
+    title = ss.terminal_title(st)
+    for text in (line, title):
+        assert "$" not in text and "verified" not in text and "saved" not in text, text
+    assert "m" in line and "code/simple" in line
 
 
 def test_statusline_hud_savings_are_est(monkeypatch):

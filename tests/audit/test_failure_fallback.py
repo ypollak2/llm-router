@@ -53,7 +53,6 @@ def routed_runtime(monkeypatch, temp_db):
         patch("llm_router.router.get_config", return_value=_RouteConfig()),
         patch("llm_router.router.get_tracker", return_value=tracker),
         patch("llm_router.router.log", mock_log),
-        patch("llm_router.router._native_notify", lambda *_args, **_kwargs: None),
         patch("llm_router.router.cost.get_monthly_spend", new_callable=AsyncMock, return_value=0.0),
         patch("llm_router.router.cost.get_daily_spend", new_callable=AsyncMock, return_value=0.0),
         patch("llm_router.router.cost.get_daily_spend_by_task_type", new_callable=AsyncMock, return_value=0.0),

@@ -137,7 +137,6 @@ async def test_codex_failure_falls_through_and_logs_routing_fallback(
         patch("llm_router.router.providers.call_llm", new_callable=AsyncMock, side_effect=successful_call) as call_llm,
         patch("llm_router.router.get_tracker", return_value=tracker),
         patch("llm_router.router.log", mock_log),
-        patch("llm_router.router._native_notify", lambda *_args, **_kwargs: None),
         patch("llm_router.router.cost.get_monthly_spend", new_callable=AsyncMock, return_value=0.0),
         patch("llm_router.router.cost.get_daily_spend", new_callable=AsyncMock, return_value=0.0),
         patch("llm_router.router.cost.get_daily_spend_by_task_type", new_callable=AsyncMock, return_value=0.0),

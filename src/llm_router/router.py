@@ -15,9 +15,7 @@ from __future__ import annotations
 from uuid import uuid4 as _uuid4
 import asyncio
 import os
-import platform
 import re
-import subprocess
 import threading
 # weakref removed with the per-loop budget-lock cache (RED1-09).
 import time
@@ -1989,33 +1987,71 @@ def _extract_retry_after(exc: Exception) -> int | None:
     return None
 
 
-def _native_notify(message: str, title: str = "llm_router ⚡") -> None:
-    """Fire-and-forget OS desktop notification.
+_BUDGET_ALERT_FILE = "budget_alert.json"
 
-    Runs in a daemon thread so it never blocks the async event loop.
-    Works on macOS (osascript) and Linux (notify-send). No-op on failure.
-    Used for routing progress because Claude Code does not render MCP
-    log/progress notifications during the "Called llm_router..." spinner.
+
+def _budget_alert_level(daily_spend: float, daily_limit: float) -> str:
+    """The threshold level ``daily_spend`` sits in: ``"limit"`` (>= 100%),
+    ``"warn"`` (>= 90%), or ``""`` when the daily spend is comfortably under.
+    ``daily_limit <= 0`` means the alert is off (the default)."""
+    if daily_limit <= 0:
+        return ""
+    if daily_spend >= daily_limit:
+        return "limit"
+    if daily_spend >= daily_limit * 0.9:
+        return "warn"
+    return ""
+
+
+def _budget_alert_text(level: str, daily_spend: float, daily_limit: float) -> str:
+    """The in-band text for a budget level, as the tool result shows it."""
+    if level == "limit":
+        return (
+            f"⚠️ Daily spend ${daily_spend:.3f} has crossed the ${daily_limit:.2f} limit."
+        )
+    return (
+        f"⚠️ Daily spend ${daily_spend:.3f} is at "
+        f"{100 * daily_spend / daily_limit:.0f}% of the ${daily_limit:.2f} limit."
+    )
+
+
+def _budget_alert_path():
+    """Where the crossing level lives between processes."""
+    from llm_router import paths
+    return paths.state_path(_BUDGET_ALERT_FILE)
+
+
+def _budget_alert_once(level: str, daily_limit: float, daily_spend: float) -> str | None:
+    """Announce ``level`` the first time today reaches it; ``None`` after that.
+
+    The level (and the local day it was reached on) is written with
+    :func:`llm_router.state_files.open_private`, so the record survives the
+    process and a second alert fires only for a new day or a new crossing. A
+    read/write failure means "warn again" — an alert that silently stopped is
+    worse than a repeat.
     """
-    def _fire() -> None:
-        try:
-            sys_name = platform.system()
-            if sys_name == "Darwin":
-                subprocess.run(
-                    ["osascript", "-e",
-                     f'display notification "{message}" with title "{title}"'],
-                    timeout=2.0, capture_output=True,
-                )
-            elif sys_name == "Linux":
-                subprocess.run(
-                    ["notify-send", "--urgency=low", f"--app-name={title}", message],
-                    timeout=2.0, capture_output=True,
-                )
-        except Exception as exc:
-            from llm_router import failopen
-            failopen.record("CHZ-FO-ROUTER-DESKTOP-NOTIFY", exc)
+    import json
 
-    threading.Thread(target=_fire, daemon=True).start()
+    from datetime import date
+
+    from llm_router import state_files
+
+    path = _budget_alert_path()
+    today = date.today().isoformat()
+    try:
+        state = json.loads(path.read_text())
+        if state.get("day") == today and state.get("level") == level:
+            return None
+    except (OSError, ValueError):
+        state = {}
+    payload = {"day": today, "level": level, "limit": daily_limit, "spend": daily_spend}
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with state_files.open_private(path, "w") as fh:
+            json.dump(payload, fh)
+    except OSError as exc:
+        log.debug("budget alert state write failed: %s", exc)
+    return _budget_alert_text(level, daily_spend, daily_limit)
 
 
 async def _notify(ctx: Any | None, level: str, message: str) -> None:
@@ -2057,7 +2093,6 @@ async def _heartbeat_notify(
     seconds to flag potential hangs.
     """
     elapsed = 0.0
-    _warn_fired = False  # only send one native hang-warning per call
     while True:
         await asyncio.sleep(interval_s)
         elapsed += interval_s
@@ -2067,12 +2102,6 @@ async def _heartbeat_notify(
                 "may be overloaded, will auto-fallback on timeout"
             )
             await _notify(ctx, "warning", msg)
-            if not _warn_fired:
-                _native_notify(
-                    f"⚠️ {model_name} still waiting — {elapsed:.0f}s",
-                    title="llm_router slow call",
-                )
-                _warn_fired = True
         else:
             msg = f"⏳ {model_name} — {elapsed:.0f}s elapsed"
             await _notify(ctx, "info", msg)
@@ -2097,6 +2126,7 @@ def _enrich_response(
     quality_degraded: bool = False,
     quality_degraded_reason: str = "",
     chain_errors: list | None = None,
+    budget_warning: str = "",
 ) -> LLMResponse:
     """Add explainability fields to a successful LLMResponse.
 
@@ -2118,6 +2148,7 @@ def _enrich_response(
         quality_degraded=quality_degraded,
         quality_degraded_reason=quality_degraded_reason,
         chain_errors=[(str(m), str(e)) for m, e in (chain_errors or [])],  # W7: why earlier entries failed
+        budget_warning=(budget_warning if isinstance(budget_warning, str) else "") or response.budget_warning,  # UX-09: once per crossing
     )
 
 
@@ -2678,7 +2709,7 @@ async def _finalize_successful_route(
     effective_complexity: str = "moderate",
     ledger_outcome: str | None = None,
     semantic_key=None,
-) -> None:
+) -> str:
     """CHZ-AUD-B-05: single source of truth for the post-success finalization
     side-effects, called from EVERY success path: the primary success path, the
     emergency BUDGET fallback path, AND the two bypass paths (semantic-cache hit
@@ -3105,26 +3136,22 @@ async def _finalize_successful_route(
     except Exception as e:
         log.warning("Failed to log routing decision: %s", e)
 
-    # Daily-spend alert (fire-and-forget; never blocks the response). No new spend
-    # on a cache hit, so skip (CHZ-AUD-B-05).
+    # Daily-spend alert, announced in band (UX-01/UX-09: no OS popup, no sound).
+    # Never blocks the response. No new spend on a cache hit, so skip (CHZ-AUD-B-05).
+    # Shown once per crossing: the level a day is in is recorded in
+    # `budget_alert.json`, so 40 calls above 90% warn once and the day only warns
+    # again when it actually crosses a level or a new day starts.
+    daily_budget_warning: str | None = None
     _raw_limit = getattr(config, "llm_router_daily_spend_limit", 0.0)
     daily_limit = float(_raw_limit) if isinstance(_raw_limit, (int, float)) else 0.0
     if daily_limit > 0 and not served_from_cache:
         try:
             daily_spend = await cost.get_daily_spend()
-            if daily_spend >= daily_limit:
-                cost.fire_budget_alert(
-                    "LLM Router — Daily Limit Reached",
-                    f"Daily spend ${daily_spend:.3f} has crossed the "
-                    f"${daily_limit:.2f} limit.",
-                )
-            elif daily_spend >= daily_limit * 0.9:
-                cost.fire_budget_alert(
-                    "LLM Router — Daily Spend Warning",
-                    f"Daily spend ${daily_spend:.3f} is at "
-                    f"{100 * daily_spend / daily_limit:.0f}% of the "
-                    f"${daily_limit:.2f} limit.",
-                )
+            level = _budget_alert_level(daily_spend, daily_limit)
+            if level:
+                daily_budget_warning = _budget_alert_once(level, daily_limit, daily_spend)
+                if daily_budget_warning:
+                    cost.fire_budget_alert(daily_budget_warning)
         except Exception as e:
             log.debug("Daily budget alert check failed: %s", e)
 
@@ -3137,6 +3164,8 @@ async def _finalize_successful_route(
             await semantic_cache.store(prompt, task_type, response, key=semantic_key)
         except Exception as _sc_err:
             log.debug("Semantic cache store failed (non-fatal): %s", _sc_err)
+    # UX-09: the once-per-crossing daily-spend warning, for the caller to put in the tool result.
+    return daily_budget_warning or ""
 
 
 async def _dispatch_model_loop(
@@ -3645,10 +3674,6 @@ async def _dispatch_model_loop(
 
         chain_attempts.append(model)
         await _notify(ctx, "info", f"Routing to: {model}")
-        # Fire a native OS desktop notification so the user sees the routing
-        # target immediately, bypassing Claude Code's silent MCP notification
-        # layer which never renders ctx.info() during tool execution.
-        _native_notify(f"⚡ Routing → {model_name} ({provider})")
         # P1-7: reserve token pressure against the ACTUAL provider for the life
         # of this provider call, released in the attempt's finally (success OR
         # failure) so the reservation is symmetric, exactly-once, attributed to
@@ -4093,8 +4118,9 @@ async def _dispatch_model_loop(
             # same attempt, and the already-generated, already-billed response is
             # discarded and a second real provider call is made. Finalization is
             # telemetry — it must never fail the routed turn.
+            _budget_warning = ""
             try:
-                await _finalize_successful_route(
+                _budget_warning = await _finalize_successful_route(
                     response=response,
                     model=model,
                     provider=provider,
@@ -4119,14 +4145,6 @@ async def _dispatch_model_loop(
             provider_tag = f" [{response.provider.upper()}]" if profile == RoutingProfile.QUOTA_BALANCED else ""
             _done_msg = f"✅ {model_name}{provider_tag} — {response.latency_ms:.0f}ms · ${response.cost_usd:.6f}"
             await _notify(ctx, "info", _done_msg)
-            latency_s = response.latency_ms / 1000
-            if latency_s >= 10.0:
-                # Only notify completion for calls that took long enough that the user
-                # was likely wondering what happened (< 10s is fast, no notification needed).
-                _native_notify(
-                    f"✅ {model_name} done — {latency_s:.0f}s",
-                    title="llm_router ⚡",
-                )
 
             # Log routing decision with quota context
             route_log.info(
@@ -4170,6 +4188,7 @@ async def _dispatch_model_loop(
                 task_type, chain_attempts,
                 failed_attempt_cost=_failed_attempt_cost,  # RED1-8-01
                 chain_errors=chain_errors,
+                budget_warning=_budget_warning,
             )
 
         except Exception as e:
@@ -4457,8 +4476,9 @@ async def _dispatch_model_loop(
                     # route-quality ledger, context buffers, routing-decision
                     # analytics, daily-spend alert and semantic cache entirely.
                     chain_attempts.append(model)
+                    _budget_warning = ""
                     try:
-                        await _finalize_successful_route(
+                        _budget_warning = await _finalize_successful_route(
                             response=response,
                             model=model,
                             provider=provider,
@@ -4502,6 +4522,7 @@ async def _dispatch_model_loop(
                         task_type, chain_attempts,
                         failed_attempt_cost=_failed_attempt_cost,  # RED1-8-01
                         chain_errors=chain_errors,
+                        budget_warning=_budget_warning,
                     )
 
                 except Exception as e:

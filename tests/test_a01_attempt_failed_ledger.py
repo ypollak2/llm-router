@@ -36,7 +36,6 @@ async def test_failed_attempts_emit_attempt_failed(tmp_path):
         ml = MagicMock()
         ml.bind.return_value = MagicMock()
         p(patch("llm_router.router.log", ml))
-        p(patch("llm_router.router._native_notify", lambda *a, **k: None))
         for fn in ("get_monthly_spend", "get_daily_spend", "get_daily_spend_by_task_type"):
             p(patch(f"llm_router.router.cost.{fn}", new_callable=AsyncMock, return_value=0.0))
         p(patch("llm_router.router.cost.log_usage", new_callable=AsyncMock))
@@ -95,7 +94,6 @@ async def test_emergency_budget_fallback_failure_also_emits_attempt_failed(tmp_p
         ml = MagicMock()
         ml.bind.return_value = MagicMock()
         p(patch("llm_router.router.log", ml))
-        p(patch("llm_router.router._native_notify", lambda *a, **k: None))
         for fn in ("get_monthly_spend", "get_daily_spend", "get_daily_spend_by_task_type"):
             p(patch(f"llm_router.router.cost.{fn}", new_callable=AsyncMock, return_value=0.0))
         p(patch("llm_router.router.cost.log_usage", new_callable=AsyncMock))

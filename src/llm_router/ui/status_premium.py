@@ -205,7 +205,7 @@ class PremiumStatusCommand:
     def render_quick_actions(self) -> str:
         """Render quick action shortcuts footer."""
         actions = [
-            "① llm-router dashboard  — Live web dashboard",
+            "① llm-router savings    — Savings summary",
             "② llm-router doctor     — System health check",
             "③ llm-router update     — Pull latest hooks",
         ]

@@ -283,12 +283,8 @@ async def llm_usage(period: str = "today") -> str:
             lines.append(row(f"  Projected:   ${forecast.projected_monthly_usd:.2f} for full month"))
         lines.append(HR)
 
-    # RED1-22: was a bare `llm_dashboard`, which is not registered under the
-    # consolidated default tier. Surfaced only once GUARDED became derived from
-    # DEPRECATED_TOOLS — the hand-maintained list omitted this name.
-    lines.append(
-        row(f"  Tip: use {route_tool('llm_dashboard')} to open the visual web dashboard")
-    )
+    # UX-10: the tip pointed at a browser dashboard; nothing here leaves the terminal.
+    lines.append(row("  Tip: `llm-router savings` / `llm-router status` in your terminal"))
     lines.append(HR)
     return "\n".join(lines)
 
@@ -454,10 +450,7 @@ async def llm_health() -> str:
         ollama_status = "reachable ✅" if ollama_reachable else "unreachable ❌ — run: ollama serve"
         lines.append(f"\n🦙 Ollama ({config.ollama_base_url}): {ollama_status}")
 
-    lines.append(
-        f"\nTip: use {route_tool('llm_dashboard')} to open the visual web "
-        "dashboard at localhost:7337"
-    )
+    lines.append("\nTip: `llm-router status` and `llm-router savings` show more, in your terminal.")
     return "\n".join(lines)
 
 
@@ -572,61 +565,55 @@ async def llm_providers() -> str:
 
 
 async def llm_dashboard(port: int = 7337) -> str:
-    """Open the LLM Router web dashboard in the background.
+    """Plain-text routing summary: today's calls, spend and the provider mix.
 
-    Starts a local HTTP server at localhost:<port> showing routing stats,
-    cost trends, model distribution, and recent decisions. Refreshes every 30s.
+    UX-10: this used to start a detached web server and send the user to a browser.
+    It now returns a text table and starts nothing; ``port`` is accepted and ignored
+    so existing callers keep working. For the interactive view run
+    ``llm-router dashboard`` (terminal UI) in a terminal.
 
-    The dashboard reads from the same SQLite DB the router writes — no extra
-    configuration needed.
-
-    Args:
-        port: TCP port for the dashboard server (default 7337).
-
-    Returns:
-        URL and instructions for opening the dashboard.
+    Money: spend is the real billed cost. There is no savings figure here; the
+    savings view (an upper bound only) is ``llm_savings`` / ``llm-router savings``.
     """
-    import asyncio
-    import subprocess
-    import sys
+    from llm_router.cost import get_daily_spend
 
-    # Start as a detached background process so the MCP server stays responsive.
-    # Using sys.executable guarantees the same venv Python is used.
-    # start_new_session=True works on macOS and Linux; on Windows the process
-    # still starts but is not fully detached (acceptable — Windows users can
-    # close the terminal window to stop it).
-    kwargs: dict = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
-    if sys.platform != "win32":
-        kwargs["start_new_session"] = True
+    await import_savings_log()
+    await import_routing_quality_ledger()
+    config = get_config()
+    today = await get_daily_spend()
+    month = await get_monthly_spend()
+    summary = await get_savings_summary("today")
+    calls = int(summary.get("total_calls", 0) or 0)
+    tokens = int(summary.get("total_tokens", 0) or 0)
+
+    W = 58
+    HR = "+" + "-" * W + "+"
+
+    def row(text: str) -> str:
+        return f"| {text:<{W - 1}}|"
+
+    lines = [HR, "|" + " LLM Router - routing summary ".center(W) + "|", HR]
+    lines.append(row(f"  Routed calls today: {calls}    Tokens: {tokens:,}"))
+    lines.append(row(f"  Spend today:        ${today:.4f}"))
+    budget = config.llm_router_monthly_budget
+    if budget > 0:
+        lines.append(row(f"  Spend this month:   ${month:.2f} / ${budget:.2f}"))
     else:
-        kwargs["creationflags"] = subprocess.DETACHED_PROCESS  # type: ignore[attr-defined]
-
-    subprocess.Popen(
-        [sys.executable, "-m", "llm_router.dashboard.__main__", "--port", str(port)],
-        **kwargs,
-    )
-
-    # Give it a moment to bind the port
-    await asyncio.sleep(1)
-
-    stop_cmd = (
-        "pkill -f 'llm_router.dashboard'"
-        if sys.platform != "win32"
-        else "taskkill /F /FI \"WINDOWTITLE eq llm_router.dashboard\""
-    )
-
-    return (
-        f"✅ Dashboard started at http://localhost:{port}\n\n"
-        "Open that URL in your browser. It shows:\n"
-        "- Today's calls, cost, and tokens\n"
-        "- Monthly spend vs budget\n"
-        "- Lifetime savings vs Opus baseline\n"
-        "- Model & task-type distribution (7 days)\n"
-        "- Daily cost trend (14 days)\n"
-        "- Recent routing decisions\n\n"
-        f"The dashboard auto-refreshes every 30 seconds.\n"
-        f"Stop it with: {stop_cmd}"
-    )
+        lines.append(row(f"  Spend this month:   ${month:.2f}  (no budget set)"))
+    lines.append(HR)
+    by_model = summary.get("by_model") or {}
+    if by_model:
+        lines.append(row("  Model        Calls    Tokens"))
+        for model, data in by_model.items():
+            lines.append(row(f"  {str(model):<12} {int(data.get('calls', 0)):>5}  {int(data.get('tokens', 0)):>8,}"))
+        lines.append(HR)
+    elif not calls:
+        lines.append(row("  No routed calls yet today."))
+        lines.append(HR)
+    lines.append(row("  More: `llm-router status`, `llm-router savings`,"))
+    lines.append(row("  `llm-router dashboard` (terminal UI)."))
+    lines.append(HR)
+    return "\n".join(lines)
 
 
 async def llm_savings() -> str:
