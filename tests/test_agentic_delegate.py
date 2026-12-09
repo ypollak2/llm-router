@@ -51,7 +51,10 @@ def test_delegate_summary_renders_events_savings_and_verdict():
     res = delegate("goal", ms, {0: FakeAgent(0)}, baseline_cost_per_milestone=0.20)
     s = res.summary()
     assert "plan" in s and "complete" in s
-    assert "saved" in s and "✅" in s
+    # UX-MONEY-1: spend plus the upper bound (or "no bound yet"), never a "saved" figure.
+    assert "spent $" in s and "✅" in s
+    assert "saved" not in s
+    assert "up to $" in s or "no bound yet" in s
 
 
 def test_delegate_event_sink_streams_live():
