@@ -279,7 +279,7 @@ def test_emit_indicator_never_calls_a_notifier(tmp_path, monkeypatch, spawned):
     status = ss.emit_indicator("codex", now=1_000_000.0, stream=buf)
     out = buf.getvalue()
     assert status.health == ss.HEALTH_DOWN
-    assert "\033]2;" in out and "llm_router" in out  # the title and the line are still drawn
+    assert "\033]2;" in out and "llm-router" in out  # the title and the line are still drawn
     assert "$" not in out                              # and carry no money
     assert spawned == []
 

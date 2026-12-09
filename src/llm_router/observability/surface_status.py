@@ -7,7 +7,7 @@ statusline already surfaces that; the other hosts flush it silently. This module
 turns the shared log into a single :class:`SurfaceStatus` and renders it the
 two ways hosts without a statusline API can show it. Nothing leaves the terminal (no OS notification):
 
-  * :func:`compact_line`     — an inline "⚡ llm_router · 🎯 hermes3:8b code/moderate · ✓" line (no money: the savings figure lives in `llm-router savings`)
+  * :func:`compact_line`     — an inline "⚡ llm-router · 🎯 hermes3:8b code/moderate · ✓" line (no money: the savings figure lives in `llm-router savings`)
   * :func:`terminal_title`   — an OSC escape that sets the terminal title bar
 
 It answers all three indicator questions: *is llm_router active* (``active``),
@@ -422,7 +422,7 @@ def local_alarm_segment(now: Optional[float] = None) -> str:
 def compact_line(status: SurfaceStatus, color: Optional[bool] = None) -> str:
     """A one-line inline indicator suitable for hosts that print hook stdout.
 
-    Example: ``⚡ llm_router · 🎯 hermes3:8b code/moderate · ✓``
+    Example: ``⚡ llm-router · 🎯 hermes3:8b code/moderate · ✓``
     When the host is down or has never routed, the line says so plainly rather
     than implying a route happened.
     """
@@ -432,7 +432,7 @@ def compact_line(status: SurfaceStatus, color: Optional[bool] = None) -> str:
     def c(text: str, name: str) -> str:
         return f"{_C[name]}{text}{_C['reset']}" if color else text
 
-    parts = [c("⚡ llm_router", "cyan")]
+    parts = [c("⚡ llm-router", "cyan")]
 
     if status.last_model:
         route = f"🎯 {status.short_model()}"
@@ -460,12 +460,12 @@ def terminal_title(status: SurfaceStatus) -> str:
     """An OSC-2 escape string that sets the terminal window/tab title.
 
     Caller writes the return value to the controlling tty (``/dev/tty``) or
-    stderr. Title stays short: ``⚡ llm_router: hermes3:8b ✓`` (no money).
+    stderr. Title stays short: ``⚡ llm-router: hermes3:8b ✓`` (no money).
     """
     model = status.short_model() if status.last_model else "idle"
     _tok = fmt_tokens(status.last_tokens)
     tok = f" · {_tok}" if _tok else ""
-    title = f"⚡ llm_router: {model}{tok} {status.health_glyph()}"
+    title = f"⚡ llm-router: {model}{tok} {status.health_glyph()}"
     # OSC 2 ; <title> BEL
     return f"\033]2;{title}\007"
 
