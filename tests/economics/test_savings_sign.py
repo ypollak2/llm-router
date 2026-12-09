@@ -85,13 +85,15 @@ def test_overspend_is_not_rendered_as_zero(hook):
     )
 
 
-def test_overspend_is_labelled_as_overspend(hook):
-    """Suppressing the false zero is not enough; the loss must be legible."""
+def test_overspend_shows_the_real_spend_not_a_saving_figure(hook):
+    """UX-MONEY-1: the panel no longer prints a signed saving or "overspent"; the loss stays legible
+    as the real billed cost beside the priced baseline, and no percentage-saved figure is shown."""
     rendered = _strip_ansi("\n".join(
         hook._format_routing_section(_overspending_tools(), subscription=False)
     )).lower()
 
-    assert "overspent" in rendered or "-" in rendered.split("saved")[0], rendered
+    assert "$10.0000 actual" in rendered and "baseline" in rendered, rendered
+    assert "saved" not in rendered and "overspent" not in rendered, rendered
 
 
 def test_total_saved_keeps_its_sign(hook):
@@ -106,7 +108,7 @@ def test_profitable_session_still_reports_a_positive_figure(hook):
     rendered = _strip_ansi("\n".join(
         hook._format_routing_section(_profitable_tools(), subscription=False)
     ))
-    assert "% saved" in rendered
+    assert "saved" not in rendered and "actual" in rendered and "baseline" in rendered
 
 
 def test_break_even_is_distinguishable_from_overspend(hook):

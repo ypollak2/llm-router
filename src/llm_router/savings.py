@@ -361,19 +361,23 @@ class CanonicalSavings:
 
         Never a bare dollar amount. A figure whose meaning has to be looked up
         elsewhere is a figure that will be quoted without its meaning.
+
+        UX-MONEY-1: the only savings figure printed is the upper bound
+        (``ledger_view.upper_bound``), with its baseline model and n. The exact
+        ``real_dollars_avoided_usd`` / ``net_avoided_usd`` stay on the dataclass
+        (and in ``--json``), not in this text.
         """
+        from llm_router import ledger_view as _lv
+
+        bound = _lv.upper_bound(window=self.window) or "no bound yet"
         if self.under_subscription:
-            # $0, and why. Under a subscription the money was spent regardless;
+            # Under a subscription the money was spent regardless;
             # what routing bought was quota headroom, not cash.
             return (
-                f"$0.00 real dollars avoided (subscription: the plan is paid "
-                f"either way) · est. ${self.net_avoided_usd:.2f} baseline-equivalent "
+                f"{bound} (subscription: the plan is paid either way) "
                 f"vs {self.baseline_model}, n={self.n_rows}"
             )
-        return (
-            f"${self.real_dollars_avoided_usd:.2f} real dollars avoided "
-            f"vs {self.baseline_model}, n={self.n_rows}"
-        )
+        return f"{bound} vs {self.baseline_model}, n={self.n_rows}"
 
 
 async def canonical_savings(
@@ -485,8 +489,8 @@ SURFACES: tuple[Surface, ...] = (
             "and the named localtime windows; still not canonical_savings()", ledger_view=True),
     Surface("hook_session_end_headline", "hooks/session-end.py:_net_session_line", False,
             "the session's rows come from ledger_view.session_usage_rows (P3.4-B4b; the session "
-            "id's rows, else since session start), printed with n; 'Net saved' means net "
-            "of SPEND, not of routing overhead; still not canonical_savings()", ledger_view=True),
+            "id's rows, else since session start), printed with n; the spend line is real "
+            "billed SPEND (no saving figure); still not canonical_savings()", ledger_view=True),
     Surface("hook_session_end_cumulative", "hooks/session-end.py:_compute_ledger_aggregates", False,
             "the Stop's cached aggregates: the 24h and today windows embed ledger_view."
             "LedgerWindow (P3.4-B4), lifetime is dashboard_data.query_window -> ledger_view; "
@@ -527,8 +531,8 @@ SURFACES: tuple[Surface, ...] = (
             "cost.get_routing_savings_vs_sonnet — named for Sonnet, baselines "
             "against Opus"),
     Surface("mcp_llm_stream_envelope", "tools/routing.py:llm_auto", False,
-            "cost.get_lifetime_savings_summary — labelled 'net saved' but nets "
-            "against spend, not overhead"),
+            "cost.get_lifetime_savings_summary — now prints only the upper bound "
+            "(UX-MONEY-1); the raw figure nets against spend, not overhead"),
     Surface("cli_team", "commands/team.py:_run_team", False,
             "cost.get_team_savings — filtered, gross; broadcast to Slack"),
     Surface("terminal_session_summary", "observability/summary.py:_verified_and_unverified_strings", False,

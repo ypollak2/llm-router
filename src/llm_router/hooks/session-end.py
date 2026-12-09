@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# llm_router-hook-version: 54
+# llm_router-hook-version: 55
 """Stop hook — unified session summary: CC subscription delta + external routing costs.
 
 Also registered on SessionEnd, where it only archives the session context store.
@@ -927,13 +927,6 @@ def _format_cc_model_section(cc_rows: list[dict]) -> list[str]:
     return lines
 
 
-def _pct_basis(pct: int, known: bool, k: int, n: int) -> str:
-    """``42%`` / ``42% (k of n costed)`` / ``n/a`` -- the % of baseline over the rows with a cost."""
-    if not known:
-        return "n/a"
-    return f"{pct}%" if k >= n else f"{pct}% ({k} of {n} costed)"
-
-
 def _format_routing_section(
     tools: dict[str, dict], *, subscription: bool | None = None,
     unclassified: list[dict] | None = None,
@@ -958,18 +951,12 @@ def _format_routing_section(
     total_calls = sum(t["count"] for t in tools.values())
     total_in    = sum(t["in"]    for t in tools.values())
     total_out   = sum(t["out"]   for t in tools.values())
-    # F116: cost/baseline/% saved are taken over the rows that recorded a cost (k of n); a row with
+    # F116: cost/baseline are taken over the rows that recorded a cost (k of n); a row with
     # no cost_usd is unknown, not $0, and does not enter them.
+    # UX-MONEY-1: no saved / overspent / percentage figure here (the one savings figure is the upper
+    # bound, ``_ledger_compact``); the panel carries counts, tokens, real spend and the priced baseline.
     total_cost, cost_k, cost_in, cost_out = _recorded_cost(tools)
     total_base  = _host_baseline(cost_in, cost_out)
-    # AUD-06 / WP-04: NO max(0.0, ...) here. Routing can cost more than the
-    # baseline -- overhead, an escalated cheap attempt, a paid provider on a
-    # prompt the subscription covered -- and when it does the honest figure is
-    # negative. Clamping made a session that lost money render identically to one
-    # that broke even, on the one surface users actually read, while calc_savings
-    # and compute_receipt reported the loss correctly all along.
-    total_saved = total_base - total_cost
-    savings_pct = round(total_saved / total_base * 100) if total_base > 0 else 0
     cost_known = cost_k > 0
     partial = cost_known and cost_k < total_calls
     total_tokens = total_in + total_out
@@ -984,7 +971,6 @@ def _format_routing_section(
 
     tokens_str = _fmt_tok(total_tokens)
 
-    pct_color = _C_GREEN if savings_pct >= 80 else (_C_YELLOW if savings_pct >= 50 else _C_ORANGE)
     provenance = _baseline_provenance()
 
     if subscription:
@@ -1017,32 +1003,13 @@ def _format_routing_section(
         lines = [
             f"    {_C_WHITE}{total_calls}{_RESET} calls  "
             f"{tokens_str} tokens  "
-            f"{pct_color}{realized_tokens_str} quota preserved{_RESET}  "
-            f"{_C_MUTED}({_pct_basis(savings_pct, cost_known, cost_k, total_calls)} of baseline, {provenance}){_RESET}  "
+            f"{_C_GREEN}{realized_tokens_str} quota preserved{_RESET}  "
+            f"{_C_MUTED}(baseline {provenance}){_RESET}  "
             f"{_C_MUTED}this session{_RESET}{unmeasured_note}",
         ]
     else:
-        # AUD-06: a loss is reported in DOLLARS, not as a negative percentage.
-        # Unclamping alone produced "-571329% saved" on a small overspending
-        # session -- technically honest, operationally unreadable, and a number
-        # that shape invites someone to "fix" it by restoring the clamp. The
-        # magnitude of a loss is what the user can act on; the ratio is not.
         costed_note = f", {cost_k} of {total_calls} costed" if partial else ""
-        if not cost_known:
-            figure = f"{_C_MUTED}% saved n/a (no cost recorded){_RESET}"
-        elif total_saved < 0:
-            figure = (
-                f"{_C_ORANGE}${abs(total_saved):.4f} overspent{_RESET} "
-                f"{_C_MUTED}(gross, {provenance}{costed_note}){_RESET}"
-            )
-        else:
-            # D9: this is baseline-avoided GROSS of routing overhead — qualify it so
-            # it's not equated with the Codex/Gemini "realized" (gross − overhead).
-            # "% saved" is kept contiguous (the savings-clamp test relies on it).
-            figure = (
-                f"{pct_color}{savings_pct}% saved{_RESET} "
-                f"{_C_MUTED}(gross, {provenance}{costed_note}){_RESET}"
-            )
+        figure = f"{_C_MUTED}(baseline {provenance}{costed_note}){_RESET}"
         if not cost_known:
             cost_txt, base_txt = "actual cost n/a", "baseline n/a"
         elif partial:
@@ -1061,7 +1028,7 @@ def _format_routing_section(
             f"{_C_MUTED}this session{_RESET}",
         ]
     if unclassified:
-        # F105: not in the calls / actual / baseline / % saved above, and said so.
+        # F105: not in the calls / actual / baseline above, and said so.
         lines.append(
             f"    {_C_MUTED}(unclassified n={len(unclassified)}, {_unclassified_cost(unclassified)}; "
             f"not in the figures above){_RESET}"
@@ -1111,15 +1078,14 @@ def _total_saved(tools: dict[str, dict]) -> float:
 
 
 def _net_session_line(free_rows: list[dict], paid_rows: list[dict]) -> str | None:
-    """A prominent, HONEST net-savings line (#6).
+    """The session's real-spend line (#6).
 
-    Net = baseline (what all routed work would have cost on the Opus host) −
-    actual paid-API spend across ALL tiers. Reported UNCLAMPED: when wasteful
-    paid routing (e.g. a $0.10 draft) makes the session a net loss, it says so
-    in red instead of hiding it behind a notional free-tier "saved" figure.
+    UX-MONEY-1: this line used to print a net dollar saving (baseline - paid) and a signed
+    ``NET LOSS`` figure. The owner rule allows ONE savings figure on text surfaces, the upper bound
+    (``_ledger_compact``), so it now states what was actually billed and over how many calls.
     """
     # F102: unclassified rows (no fresh seat, not local, not known paid) are never folded into
-    # paid (ledger_view contract): they get their own fragment, outside baseline and paid.
+    # paid (ledger_view contract): they get their own fragment, outside paid.
     paid_only, unclassified = _split_unclassified(paid_rows)
     rows = list(free_rows) + paid_only
     if not rows and not unclassified:
@@ -1130,24 +1096,20 @@ def _net_session_line(free_rows: list[dict], paid_rows: list[dict]) -> str | Non
                    f"{_unclassified_cost(unclassified)}, not in paid")
     if not rows:
         return (
-            f"  {_BOLD}Net saved{_RESET}      {_C_MUTED}n/a  (no classified session calls"
+            f"  {_BOLD}Session spend{_RESET}  {_C_MUTED}n/a  (no classified session calls"
             f"{uc_frag}){_RESET}"
         )
-    # F116: a paid row with no recorded cost is UNKNOWN, not $0: it stays out of actual, the baseline
-    # and net (same rows on both sides), and the line says "k of n". Free rows cost nothing by definition.
+    # F116: a paid row with no recorded cost is UNKNOWN, not $0: it stays out of actual and the line
+    # says "k of n". Free rows cost nothing by definition.
     paid_known = [r for r in paid_only if r.get("cost_usd") is not None]
     missing = len(paid_only) - len(paid_known)
     rows = list(free_rows) + paid_known
     if not rows:
         return (
-            f"  {_BOLD}Net saved{_RESET}      {_C_MUTED}n/a  (cost not recorded for {missing} paid "
+            f"  {_BOLD}Session spend{_RESET}  {_C_MUTED}n/a  (cost not recorded for {missing} paid "
             f"call{'s' if missing != 1 else ''}{uc_frag}){_RESET}"
         )
-    total_in  = sum(int(r.get("input_tokens")  or 0) for r in rows)
-    total_out = sum(int(r.get("output_tokens") or 0) for r in rows)
-    baseline  = _host_baseline(total_in, total_out)
-    actual    = sum(float(r["cost_usd"]) for r in paid_known)
-    net       = baseline - actual
+    actual = sum(float(r["cost_usd"]) for r in paid_known)
     if not paid_only:
         paid_txt = "no paid calls"
     elif missing:
@@ -1155,25 +1117,18 @@ def _net_session_line(free_rows: list[dict], paid_rows: list[dict]) -> str | Non
     else:
         paid_txt = f"${actual:.4f} paid"
     n_txt = f"n={len(rows)} session calls" + (f", {missing} paid without cost not counted" if missing else "")
-    if net >= 0:
-        return (
-            f"  {_BOLD}Net saved{_RESET}      {_C_GREEN}est. ${net:.4f}{_RESET}  "
-            f"{_C_MUTED}(${baseline:.4f} baseline − {paid_txt}, {n_txt}{uc_frag}){_RESET}"
-        )
     return (
-        f"  {_BOLD}{_C_ORANGE}⚠ NET LOSS{_RESET}     {_C_ORANGE}est. -${abs(net):.4f}{_RESET}  "
-        f"{_C_MUTED}({paid_txt} exceeds ${baseline:.4f} baseline — wasteful paid routing, "
-        f"{n_txt}{uc_frag}){_RESET}"
+        f"  {_BOLD}Session spend{_RESET}  {_C_WHITE}{paid_txt}{_RESET}  "
+        f"{_C_MUTED}({n_txt}{uc_frag}){_RESET}"
     )
 
 
 def _format_free_section(free_rows: list[dict], paid_rows: list[dict] | None = None) -> list[str]:
     """Format free-model (Ollama) session savings.
 
-    D3: a savings figure is only ever derived from **real** token counts. When a
-    free provider reports no token volume we cannot compute a defensible
-    baseline, so we show ``—`` and claim ``$0`` rather than inventing tokens from
-    unrelated paid-call averages. (Codex is excluded from ``free_rows`` upstream —
+    D3: token counts are only ever the **real** ones. When a free provider reports no token
+    volume we show ``—`` rather than inventing tokens from unrelated paid-call averages.
+    UX-MONEY-1: no dollar saving per provider or in total. (Codex is excluded from ``free_rows`` upstream —
     D2 — and reported by ``_format_codex_section`` from ``codex_usage``; the
     ``paid_rows`` parameter is retained only for call-site compatibility.)
     """
@@ -1190,28 +1145,21 @@ def _format_free_section(free_rows: list[dict], paid_rows: list[dict] | None = N
         by_provider[p]["in"]    += r.get("input_tokens",  0) or 0
         by_provider[p]["out"]   += r.get("output_tokens", 0) or 0
 
-    total_saved = 0.0
-    total_known = 0                 # providers whose token volume is known (D-247: unknown != $0)
     total_calls = len(free_rows)
     body: list[str] = []
     for provider, d in sorted(by_provider.items(), key=lambda x: -x[1]["calls"]):
         in_t, out_t = d["in"], d["out"]
         known = (in_t + out_t) > 0
-        saved = _host_baseline(in_t, out_t) if known else 0.0
-        total_known += 1 if known else 0
-        total_saved += saved
         if known:
             in_k  = f"{in_t  // 1000}k" if in_t  >= 1000 else str(in_t)
             out_k = f"{out_t // 1000}k" if out_t >= 1000 else str(out_t)
             tok_disp   = f"{in_k}↑ {out_k}↓"
-            saved_disp = f"{_C_GREEN}${saved:.4f}{_RESET}"
         else:
-            # Unknown token volume — no fabrication, no claimed savings.
+            # Unknown token volume — no fabrication.
             tok_disp   = f"{_C_MUTED}—↑ —↓{_RESET}"
-            saved_disp = f"{_C_MUTED}n/a{_RESET}"
         body.append(
             f"    {_C_LABEL}{provider:<10}{_RESET}  {d['calls']:>3}×  "
-            f"{tok_disp}  {saved_disp}"
+            f"{tok_disp}"
         )
 
     # Label based on actual providers present
@@ -1222,16 +1170,8 @@ def _format_free_section(free_rows: list[dict], paid_rows: list[dict] | None = N
         label = "Prepaid (Codex)"
     else:
         label = "Local / prepaid"
-    saved_color = _C_GREEN if total_saved > 0 else _C_LABEL
-    # The baseline is an estimate (Opus host price on the same tokens): labelled est.; n/a when no
-    # provider reported a token volume (never "$0.0000").
-    saved_txt = f"~${total_saved:.4f} est." if total_known else "n/a"
     lines = [
         f"    {_C_WHITE}{total_calls}{_RESET} calls  ·  "
-        # D9: gross of routing overhead (matches the Routing panel; distinct from
-        # the Codex/Gemini "realized" figure). "saved{_RESET} vs Claude host" is
-        # kept contiguous (the DASH-2 mislabel guard relies on it).
-        f"{saved_color}{saved_txt} gross saved{_RESET} vs Claude host  "
         # D5: this-session window (the {label} is a provider descriptor, not a window)
         f"{_C_MUTED}this session · {label}{_RESET}"
     ]
@@ -1897,20 +1837,16 @@ def _format(tools: dict[str, dict], cc_rows: list[dict], free_rows: list[dict],
     if session_lines:
         lines.append("")
         lines.append(f"  {_BOLD}This Session{_RESET}")
-        # Honest net FIRST — baseline − actual paid, unclamped (#6). The
-        # per-tier sections below show notional/gross figures; this is the
-        # bottom line, and it goes red when paid routing made it a net loss.
+        # Real session spend FIRST (#6); UX-MONEY-1: no net/saved dollar figure on this box.
         _net_line = _net_session_line(free_rows, paid_rows)
         if _net_line:
             lines.append(_net_line)
-            # D1 (DASH-1b): the Net line above is the single canonical session
-            # bottom-line (host baseline − actual paid). Everything below — the
-            # per-tier Routing/Free panels, and the separately-scoped Codex/Gemini
-            # (today) and lifetime panels — are scope-labeled BREAKDOWNS computed on
-            # their own basis/window. They are deliberately NOT a single running
-            # total; say so, so a reader never sums across scopes.
+            # D1 (DASH-1b): the spend line above is the session bottom line. Everything below — the
+            # per-tier Routing/Free panels, and the separately-scoped Codex/Gemini (today) and lifetime
+            # panels — are scope-labeled BREAKDOWNS on their own basis/window, deliberately NOT a
+            # single running total; say so, so a reader never sums across scopes.
             lines.append(
-                f"  {_C_MUTED}Net is the session bottom line; the panels below are "
+                f"  {_C_MUTED}Spend is the session bottom line; the panels below are "
                 f"per-tier / per-scope breakdowns — not additive.{_RESET}"
             )
             lines.append("")

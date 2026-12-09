@@ -277,21 +277,19 @@ def _render_dashboard(
 
     # ── Totals ──────────────────────────────────────────────────────────
     total_tokens = sum(d["tokens"] for d in daily)
-    total_saved = sum(d["saved"] for d in daily) - classifier_overhead
     total_calls = sum(d["calls"] for d in daily)
-    net_total_saved = total_saved
-    # AUD-06: net_total_saved is SIGNED. Colour by sign -- a negative
-    # rendered in green reads as a win, which is the display-layer half
-    # of the same defect the clamp caused.
-    _net_col = _GREEN if net_total_saved >= 0 else _RED
+    # UX-MONEY-1: the one savings figure is the upper bound (``ledger_view.upper_bound``); no net,
+    # signed, per-provider or gross dollar figure on this view.
+    from llm_router import ledger_view as _lv
+
+    _bound = _lv.upper_bound(window="today") or "no bound yet"
 
     lines.append("")
     lines.append(f"  {_BOLD}{window_label}{_RESET}")
     lines.append("")
     lines.append(f"  {_GREEN}{_BOLD}{_format_tokens(total_tokens)}{_RESET} tokens routed  ·  "
                  f"{_GREEN}{_BOLD}{total_calls}{_RESET} calls  ·  "
-                 f"{_net_col}{_BOLD}{'-' if net_total_saved < 0 else ''}${abs(net_total_saved):.2f}{_RESET} "
-                 f"verified net saved")
+                 f"{_GREEN}{_BOLD}{_bound}{_RESET}")
     lines.append("")
 
     # ── Time-series sparkline ───────────────────────────────────────────
@@ -324,7 +322,7 @@ def _render_dashboard(
     # ── Provider breakdown ──────────────────────────────────────────────
     lines.append("")
     lines.append(f"  {_BOLD}BREAKDOWN{_RESET}")
-    lines.append(f"  {_DIM}{'Provider':<20} {'Calls':>6} {'Tokens':>10} {'Gross $':>10} {'Net $':>10}{_RESET}")
+    lines.append(f"  {_DIM}{'Provider':<20} {'Calls':>6} {'Tokens':>10}{_RESET}")
     lines.append(f"  {_DIM}{'─' * 58}{_RESET}")
 
     max_tokens = max((b["tokens"] for b in breakdown), default=1)
@@ -339,9 +337,7 @@ def _render_dashboard(
         lines.append(
             f"  {color}{prov:<18}{_RESET} "
             f"{b['calls']:>6} "
-            f"{_format_tokens(b['tokens']):>10} "
-            f"{_GREEN}${b['saved']:.4f}{_RESET}{'':<6} "
-            f"${b['saved'] - (classifier_overhead * b['calls'] / max(total_calls, 1)):+.4f}{_RESET}"
+            f"{_format_tokens(b['tokens']):>10}"
             f"{free_tag}"
         )
         lines.append(f"  {bar}")
@@ -350,7 +346,7 @@ def _render_dashboard(
 
     # Classifier overhead
     lines.append(f"  {_YELLOW}Classifier overhead:{_RESET} {_YELLOW}-${classifier_overhead:.4f}{_RESET}")
-    lines.append(f"  {_BOLD}{_net_col}NET SAVED:{_RESET} {_BOLD}{_net_col}${net_total_saved:.4f}{_RESET} "
+    lines.append(f"  {_BOLD}{_GREEN}{_bound}{_RESET} "
                  f"({_format_tokens(total_tokens)} tokens via cheaper models)")
 
     # ── Subscription notice ─────────────────────────────────────────────

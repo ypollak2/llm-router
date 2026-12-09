@@ -224,10 +224,11 @@ async def llm_track_usage(
     lines = [f"{icon} Logged **{tokens_used:,} tokens** for **{model}** ({complexity})"]
 
     # Per-call savings
+    # UX-MONEY-1: no per-call dollar saving; the one savings figure is the upper bound (Today's totals).
     cost_s = call_savings["cost_saved_usd"]
     time_s = call_savings["time_saved_sec"]
     if cost_s > 0 or time_s > 0:
-        lines.append(f"\U0001f4b0 **This call saved:** ${cost_s:.4f} and {time_s:.1f}s vs opus")
+        lines.append(f"\u23f1\ufe0f **This call:** {time_s:.1f}s faster than opus")
     elif model == "opus":
         lines.append("\U0001f7e3 Used opus — no savings on this call (max quality)")
 

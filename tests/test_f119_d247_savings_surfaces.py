@@ -72,18 +72,19 @@ def test_complexity_breakdown_unknown_cost_is_na_not_free(se, monkeypatch):
     assert "avg $0.2500/call" in text                             # over the 2 costed rows, not 5
 
 
-def test_free_section_unknown_tokens_are_na_known_are_est(se):
+def test_free_section_unknown_tokens_are_dashes_known_are_counts_and_no_saving(se):
     unknown = _plain("\n".join(se._format_free_section(
         [{"provider": "ollama", "input_tokens": 0, "output_tokens": 0}], [])))
-    assert "n/a gross saved" in unknown and "$0.0000" not in unknown
+    assert "—↑ —↓" in unknown and "$" not in unknown and "saved" not in unknown
     known = _plain("\n".join(se._format_free_section(
         [{"provider": "ollama", "input_tokens": 10_000, "output_tokens": 5_000}], [])))
-    assert "est. gross saved" in known
+    assert "10k↑ 5k↓" in known and "$" not in known and "saved" not in known
 
 
-def test_net_saved_line_is_labelled_est(se):
+def test_session_line_is_spend_not_a_net_saving(se):
     free = [{"input_tokens": 2000, "output_tokens": 1000, "cost_usd": 0.0}]
-    assert "Net saved      est. $" in _plain(se._net_session_line(free, []))
+    line = _plain(se._net_session_line(free, []))
+    assert "Session spend" in line and "Net saved" not in line and "est. $" not in line
 
 
 # ── Rich dashboard (ui/session_summary) ─────────────────────────────────────────
@@ -231,15 +232,26 @@ def test_cyber_grid_cumulative_is_the_bound_and_counts_and_missing_is_na(monkeyp
     assert "n/a" in missing and "$0.0000" not in missing and "no bound yet" in missing or "$" not in missing
 
 
-def test_clawcode_free_section_no_invented_tokens():
+def test_clawcode_free_section_no_invented_tokens_and_no_saving():
     cc = _hook("session-end-clawcode.py", "f119_clawcode")
     unknown = _plain("\n".join(cc._format_free_section(
         [{"provider": "ollama", "input_tokens": 0, "output_tokens": 0}],
         [{"input_tokens": 4000, "output_tokens": 2000}])))
-    assert "est. n/a saved" in unknown and "n/a saved" in unknown and "~est" not in unknown
+    assert "—↑ —↓" in unknown and "saved" not in unknown and "$" not in unknown and "~est" not in unknown
     known = _plain("\n".join(cc._format_free_section(
         [{"provider": "ollama", "input_tokens": 10_000, "output_tokens": 5_000}], [])))
-    assert "est. $" in known
+    assert "10k↑ 5k↓" in known and "saved" not in known and "$" not in known
+
+
+def test_clawcode_routing_header_and_status_bar_carry_no_saving():
+    cc = _hook("session-end-clawcode.py", "f119_clawcode_r")
+    head = _plain("\n".join(cc._format_routing_section(
+        {"query": {"count": 2, "in": 1000, "out": 500, "cost": 0.01, "models": {"m": 2}}})))
+    assert "2 calls" in head and "$0.0100" in head and "saved" not in head and "%" not in head
+    sb = _hook("status-bar-clawcode.py", "f119_clawcode_sb")
+    sb._read_session_stats = lambda: (1, 2, 3, 5.0, 90)
+    line = _plain(sb._format_status())
+    assert "sub:1 · free:2 · paid:3" in line and "saved" not in line and "$" not in line
 
 
 def test_tui_sparkline_panel_labels_verified():
@@ -285,30 +297,33 @@ def test_surface_status_line_and_title_carry_no_money(tmp_path, monkeypatch):
     assert "m" in line and "code/simple" in line
 
 
-def test_statusline_hud_savings_are_est(monkeypatch):
+def test_statusline_hud_prints_cost_and_no_saving(monkeypatch):
     from llm_router import statusline_hud as hud
 
     st = hud.StatuslineState(decision_count=2, total_cost_session=0.5, total_saved_session=2.0)
     monkeypatch.setattr(hud, "_statusline_state", st)
     ctx = _plain(hud.format_statusline_context(max_width=500))
-    assert "est. $2.00 saved" in ctx
+    assert "$0.50 cost" in ctx and "saved" not in ctx and "$2.00" not in ctx
     replay = _plain(hud.format_replay_summary())
-    assert "Savings: est. $2.00" in replay
+    assert "Cost: $0.50" in replay and "Savings" not in replay and "$2.00" not in replay
     _no_merge(ctx + replay)
     monkeypatch.setattr(hud, "_statusline_state", hud.StatuslineState(decision_count=2))
     assert "saved" not in _plain(hud.format_statusline_context(max_width=500))
 
 
-def test_tools_dashboard_net_saved_is_verified_and_signed():
+def test_tools_dashboard_carries_the_bound_not_a_net_saving(monkeypatch):
+    from llm_router import ledger_view
     from llm_router.tools.dashboard import _render_dashboard
 
+    monkeypatch.setattr(ledger_view, "upper_bound", lambda **kw: "up to $7.77 (upper bound) \u00b7 today")
     daily = [{"day": "2026-10-18", "tokens": 1000, "calls": 2, "saved": 2.0}]
     brk = [{"provider": "ollama", "calls": 2, "tokens": 1000, "saved": 2.0}]
-    text = _plain(_render_dashboard(daily, brk, 0.0, "Last 7 days", "opus", False))
-    assert "$2.00 verified net saved" in text
-    _no_merge(text)
-    neg = _plain(_render_dashboard(daily, brk, 3.0, "Last 7 days", "opus", False))
-    assert "-$1.00 verified net saved" in neg and "$-" not in neg.split("verified net")[0]
+    for overhead in (0.0, 3.0):
+        text = _plain(_render_dashboard(daily, brk, overhead, "Last 7 days", "opus", False))
+        assert text.count("up to $7.77 (upper bound)") == 2
+        for banned in ("net saved", "NET SAVED", "NET LOSS", "Gross $", "Net $", "2.0000", "-$1.00", "$2.00"):
+            assert banned not in text, (banned, text)
+        _no_merge(text)
 
 
 def test_dashboard_server_unknown_saved_is_na_and_labelled():

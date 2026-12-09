@@ -327,7 +327,7 @@ def _routing_explanation(resp: LLMResponse, task: str) -> str:
 
         opt = get_last_optimization()
         if opt and opt.tokens_saved > 0:
-            ctx_info = f" | ctx {opt.original_tokens}→{opt.compressed_tokens}tok ({opt.reduction_pct:.0f}% saved)"
+            ctx_info = f" | ctx {opt.original_tokens}→{opt.compressed_tokens}tok ({opt.reduction_pct:.0f}% fewer tokens)"
     except Exception:
         pass
 

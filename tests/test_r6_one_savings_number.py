@@ -254,8 +254,8 @@ def test_under_a_subscription_the_real_dollars_are_zero(monkeypatch, tmp_path):
     # The baseline-equivalent figure is still available and still labelled.
     assert s.baseline_equivalent_avoided_usd == pytest.approx(47.20)
     head = s.headline()
-    assert "$0.00 real dollars avoided" in head
-    assert "subscription" in head
+    assert "$" not in head.replace("up to $", "") and "47.20" not in head and "real dollars" not in head
+    assert "subscription" in head and ("upper bound" in head or "no bound yet" in head)
 
 
 def test_an_empty_window_reports_its_denominator(monkeypatch, tmp_path):
@@ -278,7 +278,9 @@ def test_every_rendered_figure_carries_its_qualifier():
     for rendered in (s.headline(), label_money(4.0, s)):
         assert "claude-opus-4" in rendered, f"no baseline named: {rendered}"
         assert "n=12" in rendered, f"no denominator: {rendered}"
-        assert "avoided" in rendered, f"no qualifier: {rendered}"
+    assert "avoided" in label_money(4.0, s), "no qualifier"
+    head = s.headline()
+    assert "4.00" not in head and "real dollars" not in head          # UX-MONEY-1: only the bound
 
 
 def test_the_subtraction_is_delegated_not_reimplemented():

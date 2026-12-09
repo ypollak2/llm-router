@@ -196,7 +196,6 @@ class DashboardData:
     daily_labels: list[str] = field(default_factory=list)
     l14_total_calls: int = 0
     l14_total_tokens: int = 0
-    l14_savings: float = 0.0
 
     # Direct Claude Code subscription usage (from ~/.claude/projects/**/*.jsonl)
     cc_usage: CCUsageSummary = field(default_factory=CCUsageSummary)
@@ -339,14 +338,13 @@ def _fetch_data() -> DashboardData:
                 _t = _qw(_window, db_path=_db_path())
                 setattr(d, _saved_attr, _t.saved_usd)
                 setattr(d, _calls_attr, _t.calls)
-            d.l14_savings = _qw("14d", db_path=_db_path()).saved_usd
         except Exception:
             pass
 
         # ── L14 daily series ──────────────────────────────────────────
         # daily_tokens / daily_cost come from the gateway usage table only
         # (free-model throughput + actual API cost paid). daily_cost is the
-        # real cost paid to free APIs — NOT the savings figure (use l14_savings).
+        # real cost paid to free APIs — NOT a savings figure.
         rows = conn.execute(
             "SELECT date(timestamp,'localtime') as day, COUNT(*), "
             "COALESCE(SUM(input_tokens+output_tokens),0), COALESCE(SUM(cost_usd),0) "
@@ -361,7 +359,6 @@ def _fetch_data() -> DashboardData:
 
         d.l14_total_calls = sum(d.daily_calls)
         d.l14_total_tokens = sum(d.daily_tokens)
-        # l14_savings already set above via query_window("14d")
 
     except Exception:
         pass
@@ -757,7 +754,6 @@ class ActivityPanel(Static):
         lines.append(
             f"  {_tc(TN.CYAN, 'Calls')}: {d.l14_total_calls:<6}  "
             f"{_tc(TN.TEAL, 'Tokens')}: {_fmt_tokens(d.l14_total_tokens):<8}  "
-            f"{_tc(TN.GREEN, 'Verified saved')}: ${d.l14_savings:.4f}  "
             f"{_tc(TN.FG_DIM, 'Avg')}: {avg_calls:.0f}/day"
         )
         lines.append("")

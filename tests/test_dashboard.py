@@ -127,7 +127,7 @@ class TestRenderDashboard:
         assert "LAST 14 DAYS" in result
         assert "ollama" in result
         assert "gemini" in result
-        assert "NET SAVED" in result
+        assert "NET SAVED" not in result and ("upper bound" in result or "no bound yet" in result)
         assert "Classifier overhead" in result
 
     def test_subscription_notice(self):

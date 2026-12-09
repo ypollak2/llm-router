@@ -38,17 +38,25 @@ HOOKS = REPO / "hooks"
 BANNED = (
     re.compile(r"saved\s*\$"),
     re.compile(r"est\.\s*saved"),
-    re.compile(r"verified saved"),
+    re.compile(r"(?i)verified (net )?saved"),
     re.compile(r"/yr\b"),
     re.compile(r"Saved:?\s*~\$"),
     re.compile(r"Saved:\s*est\."),
     re.compile(r"\(\d*\.?\d*x cheaper\)|\bx cheaper\b"),
+    re.compile(r"(?i)\bnet saved\b"),
+    re.compile(r"(?i)this call saved"),
+    re.compile(r"\}\s*saved\b"),          # an f-string ``{x} saved`` (matched on the unparsed JoinedStr)
+    re.compile(r"saved \(\d+%|%\s*saved"),
+    re.compile(r"NET LOSS"),
 )
 
 #: A string that holds a banned shape for a reason that is NOT a money line, keyed ``(file, matched text)``
-#: with the reason as value. Empty today: every hit is a real money line. Every entry must still match (a
-#: stale entry fails) and none may be added without a reason here.
-ALLOWLIST: dict[tuple[str, str], str] = {}
+#: with the reason as value. Every entry must still match (a stale entry fails) and none may be added without
+#: a reason here; every other hit is a real money line.
+ALLOWLIST: dict[tuple[str, str], str] = {
+    ("src/llm_router/commands/setup.py", "} saved"): "'✓ {env_var} saved': a credential written to .env, not a saving",
+    ("src/llm_router/hooks/response-router.py", "} saved"): "debug-log line 'saved={tokens}' in response-router.log (tokens, never shown to the user)",
+}
 
 
 def _docstring_ids(tree: ast.AST) -> set[int]:
@@ -83,12 +91,19 @@ def _hits() -> list[tuple[str, int, str, str]]:
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         skip = _docstring_ids(tree)
         rel = path.relative_to(REPO).as_posix()
+        seen: set[tuple[int, str]] = set()
         for node in ast.walk(tree):
             if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in skip:
-                for pat in BANNED:
-                    m = pat.search(node.value)
-                    if m:
-                        out.append((rel, node.lineno, m.group(0), node.value.strip()[:100]))
+                text = node.value
+            elif isinstance(node, ast.JoinedStr):
+                text = ast.unparse(node)          # keeps the ``}`` between a field and its literal tail
+            else:
+                continue
+            for pat in BANNED:
+                m = pat.search(text)
+                if m and (node.lineno, m.group(0)) not in seen:
+                    seen.add((node.lineno, m.group(0)))
+                    out.append((rel, node.lineno, m.group(0), text.strip()[:100]))
     return out
 
 
@@ -99,8 +114,13 @@ def test_gate_finds_something_to_scan():
     assert (REPO / "hooks" / "session-end.py") in files
     assert (SRC / "llm_router" / "ledger_view.py") in files
     # and the patterns do match what they are meant to (a mutated pattern would pass everything)
-    for s in ("est. saved $0.01", "x verified saved", "$12/yr", "Saved ~$0.012", "saved $1", "Saved: est. n/a"):
+    for s in ("est. saved $0.01", "x verified saved", "$12/yr", "Saved ~$0.012", "saved $1", "Saved: est. n/a",
+              "Net saved est.", "**This call saved:**", "$1 verified net saved", "{x} saved vs", "42% saved",
+              "saved (90%)", "NET LOSS est."):
         assert any(p.search(s) for p in BANNED), s
+    # the f-string shape is only visible on the JoinedStr, so prove the walk sees it
+    tree = ast.parse('def f(x):\n    return f"{x} saved vs host"\n')
+    assert any(isinstance(n, ast.JoinedStr) and BANNED[-3].search(ast.unparse(n)) for n in ast.walk(tree))
 
 
 def test_no_banned_money_string_in_src_or_hooks():

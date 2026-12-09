@@ -107,7 +107,7 @@ def test_no_unclassified_rows_means_no_fragment(home):
 def test_all_unclassified_has_no_paid_figure_and_no_net(home):
     _seed(home, [("mystery", 0.75), ("mystery", 0.50)])
     text = _net(_mod("f102_all"))
-    assert "Net saved" in text and "n/a" in text, text
+    assert "Session spend" in text and "n/a" in text, text
     assert " paid" not in text.replace("not in paid", "")
     assert "unclassified n=2 this session, $1.2500 recorded, not in paid" in text
 
@@ -122,7 +122,7 @@ def test_classified_rows_with_unclassified_but_no_paid_prints_no_paid_calls(home
 def test_the_hook_pair_is_identical_at_current_version():
     top = (ROOT / "hooks" / "session-end.py").read_bytes()
     assert top == HOOK.read_bytes()
-    assert top.splitlines()[1] == b"# llm_router-hook-version: 54"
+    assert top.splitlines()[1] == b"# llm_router-hook-version: 55"
 
 
 def test_provider_class_docstring_names_the_wall_clock_default():
@@ -179,7 +179,7 @@ def test_net_line_paid_row_without_cost_is_k_of_n_not_zero(home):
 def test_net_line_all_paid_rows_without_cost_is_na(home):
     _seed(home, [("openai", None), ("openai", None)])
     text = _net(_mod("f116_net_none"))
-    assert text.split("Net saved")[1].lstrip().startswith("n/a") and "cost not recorded for 2 paid calls" in text, text
+    assert text.split("Session spend")[1].lstrip().startswith("n/a") and "cost not recorded for 2 paid calls" in text, text
     assert "$0.0000" not in text
 
 
@@ -201,8 +201,8 @@ def test_routing_panel_no_recorded_cost_is_na_and_no_pct(home):
     paid, _cc, _free = _mod("f116_panel_na")._query_session_data(time.time() - 7200)
     mod = _mod("f116_panel_na2")
     text = ANSI.sub("", "\n".join(mod._format_routing_section(mod._aggregate(paid), subscription=False)))
-    assert "actual cost n/a" in text and "baseline n/a" in text and "% saved n/a" in text and "cost n/a" in text, text
-    assert "$0.0000" not in text and "100% saved" not in text
+    assert "actual cost n/a" in text and "baseline n/a" in text and "cost n/a" in text, text
+    assert "$0.0000" not in text and "% saved" not in text
 
 
 def test_routing_panel_with_only_unclassified_rows_still_shows_the_line(home):

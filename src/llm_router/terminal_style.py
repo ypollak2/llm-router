@@ -168,25 +168,6 @@ def format_confidence_bar(confidence: float, width: int = 20) -> str:
     return f"{Color.CONFIDENCE_GREEN(bar)} {int(confidence)}%" if confidence else f"{bar} {confidence}%"
 
 
-def format_savings_bar(saved: float, baseline: float, width: int = 20) -> str:
-    """Create a bar chart for savings percentage.
-
-    Example: Saved $367.20 / $442.20 (83%)
-    """
-    if baseline == 0:
-        return "N/A"
-
-    percentage = (saved / baseline) * 100 if baseline > 0 else 0
-    filled = int((percentage / 100) * width)
-    empty = width - filled
-    bar = "█" * filled + "░" * empty
-
-    savings_pct = min(100, int(percentage))
-    savings_colored = Color.CONFIDENCE_GREEN(f"${saved:.2f}")
-
-    return f"{bar} {savings_colored} saved ({savings_pct}%)"
-
-
 def format_box(
     title: str,
     lines: list[str],
@@ -363,7 +344,6 @@ __all__ = [
     "ConfidenceLevel",
     "RoutingDecision",
     "format_confidence_bar",
-    "format_savings_bar",
     "format_box",
     "format_profile_header",
     "format_alert_box",

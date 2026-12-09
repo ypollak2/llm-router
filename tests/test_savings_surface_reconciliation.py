@@ -107,7 +107,7 @@ def test_sessionend_free_section_not_mislabeled_sonnet_and_fallback_is_current()
     txt = (_SRC / "hooks" / "session-end.py").read_text()
     # D4: the exact user-visible free-section label (not the unrelated tier-panel comment).
     assert "saved{_RESET} vs Sonnet" not in txt, "free-section savings mislabeled 'vs Sonnet'"
-    assert "saved{_RESET} vs Claude host" in txt
+    assert "gross saved" not in txt, "UX-MONEY-1: the free section prints no saving at all"
     # D8: fallback host price is the current 5/25, not the stale 15/75.
     assert "HOST_INPUT_PER_M  = 15.0" not in txt
     assert "HOST_OUTPUT_PER_M = 75.0" not in txt

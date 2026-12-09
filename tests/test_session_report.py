@@ -329,7 +329,8 @@ class TestSavingsMath:
         from llm_router import cost
         expected = (1000 * float(cost._HOST_INPUT_PER_M)
                     + 500 * float(cost._HOST_OUTPUT_PER_M)) / 1_000_000
-        assert f"${expected:.4f}" in text
+        assert f"${expected:.4f}" not in text and "saved" not in text, text   # UX-MONEY-1: tokens, no dollar saving
+        assert "1k↑ 500↓" in text
 
     def test_external_routing_shows_baseline(self):
         """External routing section should show both actual and baseline cost."""
@@ -362,8 +363,9 @@ class TestSavingsMath:
         # Cash rendering — pin the mode rather than inheriting the dev's config.
         lines = se._format_routing_section(tools, subscription=False)
         text = "\n".join(lines)
-        assert "0% saved" not in text, text
-        assert "overspent" in text, text
+        # UX-MONEY-1: the loss is the real billed cost next to the baseline; no saved/overspent figure.
+        assert "saved" not in text and "overspent" not in text, text
+        assert "$10.0000 actual" in text and "baseline" in text, text
 
 
 # ── Issue 6: Free model classification ────────────────────────────────────────
