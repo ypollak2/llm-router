@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# llm_router-hook-version: 9
+# llm_router-hook-version: 10
 """PostToolUse hook — usage refresh + periodic savings awareness.
 
 After any llm_* MCP tool call:
@@ -470,22 +470,25 @@ def main() -> None:
     hints: list[str] = []
 
     # ── Stale usage check ────────────────────────────────────────────────
-    last_refresh = 0.0
+    # UX-15: a missing or unreadable refresh file means the age is UNKNOWN. It used to count as
+    # epoch 0, so every hint carried "[USAGE STALE: 29943932m since last refresh]".
+    last_refresh: float | None = None
     if os.path.exists(_state_file()):
         try:
             with open(_state_file()) as f:
                 last_refresh = float(f.read().strip())
         except (ValueError, OSError):
-            pass
+            last_refresh = None
 
-    age_sec = time.time() - last_refresh
-    if age_sec >= STALE_THRESHOLD_SEC:
-        age_min = int(age_sec / 60)
-        hints.append(
-            f"[USAGE STALE: {age_min}m since last refresh] "
-            f"Consider running /usage-pulse or calling {route_tool('llm_check_usage')} "
-            "to refresh Claude subscription data for accurate routing."
-        )
+    if last_refresh is not None:
+        age_sec = time.time() - last_refresh
+        if age_sec >= STALE_THRESHOLD_SEC:
+            age_min = int(age_sec / 60)
+            hints.append(
+                f"[USAGE STALE: {age_min}m since last refresh] "
+                f"Consider running /usage-pulse or calling {route_tool('llm_check_usage')} "
+                "to refresh Claude subscription data for accurate routing."
+            )
 
     # ── Savings logging (JSONL for SQLite import) ─────────────────────────
     _append_savings_log(tool_name)

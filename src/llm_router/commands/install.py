@@ -168,6 +168,9 @@ Usage:
   llm-router install --schedule-daily    Also install the daily KPI job (asked [Y/n] on a terminal;
                                      headless installs write it only with this flag)
   llm-router install --no-schedule       Never install the daily KPI job from this install
+  llm-router install --remove-leftovers  Only remove the two files an earlier product name left in
+                                     ~/.claude (one rules file, one agent file), each backed up
+                                     first; nothing else is installed or changed
   llm-router install --help, -h          Show this help and exit (no changes made)
 """
 
@@ -231,6 +234,15 @@ def cmd_install(args: list[str]) -> int:
     # through to a real install (file modifications) instead of printing usage.
     if any(a in ("--help", "-h", "help") for a in args):
         print(_INSTALL_HELP)
+        return 0
+    if "--remove-leftovers" in args:
+        # UX-13: the one step on its own, so a live install can drop the old pre-rename files without
+        # a full re-install. The same function runs inside every install.
+        from llm_router.install_hooks import remove_old_name_leftovers
+
+        done = remove_old_name_leftovers()
+        for line in done or ["No old pre-rename files found."]:
+            print(f"  {line}")
         return 0
     if "--auto" in args or "--via-plugin" in args:
         return _run_auto(args)

@@ -544,11 +544,11 @@ class RouterConfig(BaseSettings):
 
     # ── Explainability (v8.2.0) ──
     # Controls routing explanation visibility on every response.
-    # "footer" (default): compact one-line after response
+    # "off" (default): the answer's own header line only, no routing explanation (UX-20)
+    # "footer": compact one-line after response
     # "header": one-line before response
     # "verbose": full chain breakdown
-    # "off": no explanation shown
-    llm_router_explain: str = "footer"
+    llm_router_explain: str = "off"
 
     # ── Context optimization (v8.3.0) ──
     # "auto" (default): Stage 1 (structural) + Stage 2 (recency weighting)

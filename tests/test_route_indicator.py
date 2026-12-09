@@ -69,18 +69,13 @@ def test_mandatory_route_directive_uses_placeholder_for_model() -> None:
     user reads. The template stays; the demand does not, so the assertion is
     now that the indicator is OFFERED conditionally.
     """
+    # UX-CONTEXT-1: the hold box is three lines (task, tool, release). The attribution template was
+    # 7 of its 20+ lines; the routed answer's own header line ("> model · tokens · cost") already
+    # says which model produced it, so the box no longer carries a template or demands one.
     src = _AUTO_ROUTE.read_text()
-    assert "🎯 llm_router → <model> ·" in src or "llm_router → <model> ·" in src, (
-        "route-indicator template missing — an agent relaying a routed answer "
-        "has no format to follow"
-    )
-    assert "ATTRIBUTION" in src, "the attribution block was removed entirely"
-    assert "only if you relay" in src.lower(), (
-        "the indicator must be conditioned on actually relaying the routed answer"
-    )
-    assert "(required)" not in src.split("ATTRIBUTION")[1][:400], (
-        "the attribution is marked required again — see GH#54"
-    )
+    box = src[src.index("ROUTE DIRECTIVE — {_title}"):][:1500]
+    assert "<model>" not in box and "ATTRIBUTION" not in box
+    assert "(required)" not in box, "the box asks for an attribution again — see GH#54"
 
 
 def test_format_echo_context_renders_real_data() -> None:

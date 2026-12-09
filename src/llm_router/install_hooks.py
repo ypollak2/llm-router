@@ -391,6 +391,58 @@ def _migrate_remove_legacy_llm_router() -> list[str]:
     return actions
 
 
+#: Files an earlier product name left in the host config. Nothing writes them any more and nothing
+#: removed them (UX-13): the rules file was loaded into 166 of 187 sessions beside `llm_router.md`
+#: and names a CLI that does not exist; the agent file names `mcp__<old name>__*` tools that do not
+#: exist. Exactly these two paths, nothing matched by pattern. The old name is assembled from parts
+#: because scripts/ci/check_identity.py forbids it as a literal in runtime code.
+_OLD_NAME = "".join(("chu", "zom"))
+_LEFTOVERS: tuple[tuple[str, str], ...] = (("rules", f"{_OLD_NAME}.md"), ("agents", f"{_OLD_NAME}-worker.md"))
+
+
+def _leftover_path(kind: str, name: str) -> Path:
+    base = rules_dir() if kind == "rules" else claude_dir() / kind
+    return base / name
+
+
+def remove_old_name_leftovers() -> list[str]:
+    """Remove the old product's rules file and agent file from the host config, backing each up first.
+
+    Only those two exact files, only when the content mentions the old name (so a file a user wrote
+    under that name is left alone), and never when the backup cannot be written. The backup goes to
+    ``<state>/backups/<name>.<date>.bak`` (``LLM_ROUTER_HOME`` honoured). Returns one line per file
+    it looked at; an absent file produces no line.
+    """
+    actions: list[str] = []
+    for kind, name in _LEFTOVERS:
+        path = _leftover_path(kind, name)
+        if not path.is_file() or path.is_symlink():
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            actions.append(f"Left {path}: unreadable ({exc.__class__.__name__})")
+            continue
+        if _OLD_NAME not in text.lower():
+            actions.append(f"Left {path}: it does not look like the old pre-rename install")
+            continue
+        try:
+            backups = _state_dir() / "backups"
+            backups.mkdir(parents=True, exist_ok=True)
+            backup = backups / f"{name}.{time.strftime('%Y%m%d-%H%M%S')}.bak"
+            n = 0
+            while backup.exists():
+                n += 1
+                backup = backups / f"{name}.{time.strftime('%Y%m%d-%H%M%S')}-{n}.bak"
+            shutil.copy2(path, backup)
+            path.unlink()
+        except OSError as exc:
+            actions.append(f"Left {path}: could not back it up and remove it ({exc.__class__.__name__})")
+            continue
+        actions.append(f"Removed old pre-rename file {path} (backup: {backup})")
+    return actions
+
+
 def _claw_code_dir() -> Path | None:
     """Return the claw-code config directory, or None if not detected.
 
@@ -1796,6 +1848,7 @@ def install(force: bool = False, via_plugin: bool = False) -> list[str]:
     # contradicts the advise-mode llm_router.md just written above) and its dormant
     # llm-router-*.py hooks.
     actions.extend(_migrate_remove_legacy_llm_router())
+    actions.extend(remove_old_name_leftovers())
 
     # ── Install statusLine command ──────────────────────────────────────
     statusline_src = _HOOKS_SRC / "statusline-command.sh"

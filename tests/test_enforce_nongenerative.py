@@ -149,5 +149,5 @@ def test_qa_mutating_or_unknown_bash_keeps_the_hold(tmp_path, command):
                    original_prompt="Explain the difference between a mutex and a semaphore with examples please")
     r = _run(tmp_path, "prose", "Bash", "hard", {"command": command})
     assert r.returncode == 0 and _blocked(r), r.stderr
-    assert "MANDATORY ROUTE" in json.loads(r.stdout)["reason"]
+    assert "Routing directive BLOCKED" in json.loads(r.stdout)["reason"]
 

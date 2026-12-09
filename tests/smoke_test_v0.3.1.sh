@@ -32,7 +32,7 @@ echo ""
 # Test 1: Version
 echo "Testing CLI version..."
 VERSION_OUT="$("$LLM_ROUTER_BIN" --version 2>&1)"
-expect_contains "$VERSION_OUT" "llm_router v$EXPECTED_VERSION"
+expect_contains "$VERSION_OUT" "llm-router v$EXPECTED_VERSION"
 pass "CLI version matches $EXPECTED_VERSION"
 echo "  Output: $VERSION_OUT"
 echo ""

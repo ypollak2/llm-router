@@ -236,8 +236,10 @@ def _record_quality(resp: LLMResponse, task_type: str, complexity: str | None) -
 
 # ---------------------------------------------------------------------------
 # Explainability (v8.2.0) — routing rationale on every response.
-# Controlled by LLM_ROUTER_EXPLAIN config: "footer" (default), "header",
-# "verbose", "off". Legacy LLM_ROUTER_EXPLAIN=1 maps to "header".
+# Controlled by LLM_ROUTER_EXPLAIN config: "off" (default: the answer's one header line,
+# model / tokens / cost / latency, and nothing after it), "footer", "header", "verbose".
+# Legacy LLM_ROUTER_EXPLAIN=1 maps to "header". UX-20: the footer repeated the header's model and
+# cost on every answer, so it is now opt-in.
 # ---------------------------------------------------------------------------
 
 #: Cost-per-1k-output-tokens, for the "vs Opus" comparison in the footer.
@@ -290,15 +292,16 @@ def _get_explain_mode() -> str:
     try:
         from llm_router.config import get_config
 
-        return getattr(get_config(), "llm_router_explain", "footer")
+        return getattr(get_config(), "llm_router_explain", "off")
     except Exception:
-        return "footer"
+        return "off"
 
 
 def _routing_explanation(resp: LLMResponse, task: str) -> str:
     """Build routing explanation string based on configured mode.
 
-    Always-on by default (footer mode). Returns empty string only when off.
+    Opt-in (UX-20): the default mode is "off", so an answer carries its one header line and no
+    footer. Returns an empty string when off.
     """
     mode = _get_explain_mode()
     if mode == "off":
@@ -443,7 +446,7 @@ def _format_response(resp: LLMResponse, task: str = "") -> str:
         [header explanation if mode=header]
         > 🤖 **model** · tokens · $cost · duration
         [content]
-        [footer explanation if mode=footer (default)]
+        [footer explanation if mode=footer or verbose (opt-in)]
         [optional compression note]
 
     Args:

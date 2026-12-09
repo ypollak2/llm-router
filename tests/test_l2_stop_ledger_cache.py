@@ -390,7 +390,7 @@ def test_first_ever_run_renders_a_line_without_ledger_figures(big_state, monkeyp
     hook = _isolate(monkeypatch, big_state)
     rec = _Recorder(monkeypatch, hook)
     line = json.loads(_stop(hook, monkeypatch))["systemMessage"]
-    assert line.startswith("⚡ llm_router")
+    assert line.startswith("⚡ llm-router")
     assert "quota used" in line, "the per-turn bits are still there"
     assert "today" not in line and "lifetime" not in line, line
     assert rec.calls == []

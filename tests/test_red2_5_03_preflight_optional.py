@@ -50,7 +50,8 @@ def test_optional_missing_key_is_not_actionable(monkeypatch):
     out = mod._preflight_check()
     assert FORBIDDEN_IMPERATIVE not in out
     assert "No routing paths" not in out
-    assert "Gemini" in out and "Optional providers not configured" in out
+    # UX-12: an unconfigured OPTIONAL provider is not printed at all (it was the same line on 258 of 259 starts).
+    assert out == ""
 
 
 def test_only_ollama_available_is_not_actionable(monkeypatch):

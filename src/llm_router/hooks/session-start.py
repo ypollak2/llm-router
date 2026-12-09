@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# llm_router-hook-version: 49
+# llm_router-hook-version: 50
 """SessionStart hook — inject routing banner, start Ollama, refresh Claude usage.
 
 Fires once when a new Claude Code session begins. Four jobs:
@@ -198,7 +198,7 @@ _CC_MODE = os.environ.get("LLM_ROUTER_CLAUDE_SUBSCRIPTION", "").lower() in ("tru
 # chz-surface-ok: names resolved at render time by _localize_banner()
 BANNER_ZERO_CLAUDE = """
 ╔════════════════════════════════════════════════════════════════╗
-║  ⚡ llm_router ACTIVE — strict zero-Claude routing             ║
+║  ⚡ llm-router ACTIVE — strict zero-Claude routing             ║
 ╠════════════════════════════════════════════════════════════════╣
 ║  Prompts execute through external routes before Claude runs.  ║
 ║  If no external route completes, the prompt is blocked.       ║
@@ -206,73 +206,27 @@ BANNER_ZERO_CLAUDE = """
 ╚════════════════════════════════════════════════════════════════╝
 """.strip()
 
-# chz-surface-ok: names resolved at render time by _localize_banner()
-BANNER_SUBSCRIPTION = """
-╔════════════════════════════════════════════════════════════════╗
-║  ⚡ llm_router ACTIVE — subscription mode (MCP-tool routing)  ║
-╠════════════════════════════════════════════════════════════════╣
-║  Every task routes to the cheapest capable model via MCP:    ║
-║  simple   → llm_query   (Ollama → Codex → Gemini Flash)      ║
-║  moderate → llm_analyze (Ollama → Codex → GPT-4o)            ║
-║  complex  → llm_code    (Ollama → Codex → o3)                ║
-║  research → llm_research (Perplexity — web-grounded)         ║
-╠════════════════════════════════════════════════════════════════╣
-║  Subscription usage tracked for session-end delta reporting  ║
-║  Inline OAuth refresh keeps pressure data fresh              ║
-╠════════════════════════════════════════════════════════════════╣
-║  routing is advisory; enforce mode decides what is blocked  ║
-║  Prefer the cheap tool when it fits, else just do the work  ║
-╚════════════════════════════════════════════════════════════════╝
-""".strip()
-
-# chz-surface-ok: names resolved at render time by _localize_banner()
-BANNER_API_KEYS = """
-╔════════════════════════════════════════════════════════════════╗
-║  ⚡ llm_router ACTIVE — API-key routing in effect             ║
-╠════════════════════════════════════════════════════════════════╣
-║  Every task is routed to the cheapest capable external model: ║
-║  simple   → llm_query   (Gemini Flash / Groq / GPT-4o-mini)  ║
-║  moderate → llm_analyze (GPT-4o / Gemini Pro)                ║
-║  complex  → llm_code    (o3 / Gemini Pro)                    ║
-║  research → llm_research (Perplexity — web-grounded)         ║
-╠════════════════════════════════════════════════════════════════╣
-║  Free-first chain: Ollama → Codex → paid API providers        ║
-║  Set GEMINI_API_KEY, OPENAI_API_KEY, GROQ_API_KEY, etc.      ║
-╠════════════════════════════════════════════════════════════════╣
-║  routing is advisory; enforce mode decides what is blocked  ║
-║  Prefer the cheap tool when it fits, else just do the work  ║
-╚════════════════════════════════════════════════════════════════╝
-""".strip()
-
-# chz-surface-ok: names resolved at render time by _localize_banner()
-BANNER_LOCAL = """
-╔════════════════════════════════════════════════════════════════╗
-║  ⚡ llm_router ACTIVE — local routing (no cloud keys set)     ║
-╠════════════════════════════════════════════════════════════════╣
-║  No cloud API keys detected. Routing uses whatever is         ║
-║  available locally (Ollama / Codex / Gemini CLI) or falls     ║
-║  through to Claude when nothing else can serve the task.      ║
-║  Add OPENAI_API_KEY / GEMINI_API_KEY / GROQ_API_KEY, etc. to  ║
-║  enable cloud fallbacks — run `llm-router setup` to configure.    ║
-╠════════════════════════════════════════════════════════════════╣
-║  routing is advisory; enforce mode decides what is blocked  ║
-╚════════════════════════════════════════════════════════════════╝
-""".strip()
-
 # Owner decision 2026-10-01: development Q&A is answered by Claude directly, never
 # routed to a local model (measured: local Q&A acceptable 3-17% vs 60-100% for
-# Sonnet). The default banner therefore teaches the model that, instead of the
-# simple/moderate/research -> llm_* table the routing banners above carry. Those
-# stay reachable behind LLM_ROUTER_QA_ROUTING=on (same switch as the hooks).
+# Sonnet). The default banner therefore says that, instead of the routing table.
+# The table stays reachable behind LLM_ROUTER_QA_ROUTING=on (same switch as the
+# hooks), and then names only the providers this machine can actually use (UX-12).
 _QUIET_BANNER_BODY = (
     "Questions and analysis are not routed; answer them directly.",
     "Code tasks and local bounded edits keep their routing.",
 )
-_QUIET_BANNER_MODES = {
+_BANNER_MODE_TITLES = {
     "subscription": "subscription mode",
-    "api": "API-key mode",
-    "local": "local mode",
+    "api": "API-key routing",
+    "local": "local routing (no cloud keys set)",
 }
+# tier -> (label, legacy tool name resolved at render time, key var -> provider name)
+_CHAIN_TIERS = (
+    ("simple", "llm_query", (("GEMINI_API_KEY", "Gemini Flash"),), True),
+    ("moderate", "llm_analyze", (("OPENAI_API_KEY", "GPT-4o"),), True),
+    ("complex", "llm_code", (("OPENAI_API_KEY", "o3"),), True),
+    ("research", "llm_research", (("PERPLEXITY_API_KEY", "Perplexity"),), False),
+)
 
 
 def _qa_routing_on() -> bool:
@@ -282,14 +236,64 @@ def _qa_routing_on() -> bool:
     )
 
 
-def _quiet_banner(mode: str) -> str:
-    width = 64
-    title = f"  \u26a1 llm_router ACTIVE \u2014 {_QUIET_BANNER_MODES[mode]}"
-    rows = ["\u2554" + "\u2550" * width + "\u2557", "\u2551" + title.ljust(width) + "\u2551",
-            "\u2560" + "\u2550" * width + "\u2563"]
-    rows += ["\u2551" + ("  " + line).ljust(width) + "\u2551" for line in _QUIET_BANNER_BODY]
-    rows.append("\u255a" + "\u2550" * width + "\u255d")
-    return "\n".join(rows)
+def _configured_chain(keyed: tuple, local: bool) -> list[str]:
+    """Providers this machine can route a tier through: a local CLI that is on PATH, or a cloud
+    key that is set. A name whose key is absent is never printed (UX-12)."""
+    import shutil
+
+    chain: list[str] = []
+    if local:
+        if shutil.which("ollama"):
+            chain.append("Ollama")
+        if shutil.which("codex"):
+            chain.append("Codex")
+    chain.extend(name for var, name in keyed if os.environ.get(var, "").strip())
+    return chain
+
+
+def _chain_rows() -> list[str]:
+    """One row per tier that has at least one configured provider; legacy tool names are
+    localized afterwards by ``_localize_banner``."""
+    rows = []
+    for label, legacy_name, keyed, local in _CHAIN_TIERS:
+        chain = _configured_chain(keyed, local)
+        if chain:
+            rows.append(label + " \u2192 " + legacy_name + " (" + " \u2192 ".join(chain) + ")")
+    return rows
+
+
+def _enforce_sentence(qa_routing: bool) -> str:
+    """One sentence on what the RESOLVED enforcement mode holds (the same resolver the
+    PreToolUse enforcer uses, so the banner cannot disagree with it)."""
+    try:
+        from llm_router.enforce_config import resolve_enforce_mode
+
+        mode = resolve_enforce_mode()
+    except Exception:  # noqa: BLE001 -- a banner must never fail the hook
+        mode = "smart"
+    if mode == "smart":
+        if qa_routing:
+            return ("Enforce smart: on Q&A turns tools are held until you call the routing tool; "
+                    "elsewhere routing is a suggestion.")
+        return "Enforce smart: nothing is held while Q&A routing is off; routing is a suggestion."
+    if mode == "hard":
+        return "Enforce hard: write tools are held until you route the turn."
+    if mode == "strict":
+        return "Enforce strict: every tool except Read/Glob/Grep/LS is held until you route the turn."
+    return f"Enforce {mode}: nothing is held; routing is a suggestion."
+
+
+def _routing_banner(mode: str, qa_routing: bool) -> str:
+    """The session context: mode title, the chains (Q&A routing on) or the direct-answer rule
+    (default), and one line that matches the resolved enforcement mode. Plain lines, no box."""
+    lines = [f"\u26a1 llm-router active \u2014 {_BANNER_MODE_TITLES[mode]}"]
+    if qa_routing:
+        rows = _chain_rows()
+        lines.extend(rows or ["No external provider found (no Ollama, Codex or API key); run `llm-router setup`."])
+    else:
+        lines.extend(_QUIET_BANNER_BODY)
+    lines.append(_enforce_sentence(qa_routing))
+    return _localize_banner("\n".join(lines))
 
 
 # RED2-8-03: the banner must reflect ACTUAL provider availability, not just the
@@ -365,7 +369,7 @@ def _localize_banner(banner: str) -> str:
     out = []
     for line in banner.splitlines():
         hit = next((t for t in _BANNER_TOOL_NAMES if t in line), None)
-        if hit is None or not (line.startswith("║") and line.endswith("║")):
+        if hit is None:
             out.append(line)
             continue
         try:
@@ -373,19 +377,21 @@ def _localize_banner(banner: str) -> str:
         except Exception:  # noqa: BLE001
             out.append(line)
             continue
-        width = len(line) - 2
-        out.append("║" + _fit(line[1:-1].replace(hit, replacement), width) + "║")
+        if line.startswith("\u2551") and line.endswith("\u2551"):  # a box row stays square
+            out.append("\u2551" + _fit(line[1:-1].replace(hit, replacement), len(line) - 2) + "\u2551")
+        else:
+            out.append(line.replace(hit, replacement))
     return "\n".join(out)
 
 
 def _resolve_banner(is_subscription: bool) -> str:
     qa_routing = _qa_routing_on()
     if is_subscription or _CC_MODE:
-        return _localize_banner(BANNER_SUBSCRIPTION) if qa_routing else _quiet_banner("subscription")
+        return _routing_banner("subscription", qa_routing)
     if _any_cloud_key():
-        return _localize_banner(BANNER_API_KEYS) if qa_routing else _quiet_banner("api")
+        return _routing_banner("api", qa_routing)
     # honest: no cloud keys configured
-    return _localize_banner(BANNER_LOCAL) if qa_routing else _quiet_banner("local")
+    return _routing_banner("local", qa_routing)
 
 
 BANNER = _resolve_banner(_CC_MODE)
@@ -445,6 +451,16 @@ def _enforce_label() -> str:
     return descriptions.get(mode, f"{mode} (holds blocklisted tools until routed)")
 
 
+def _configured_names() -> str:
+    """Every provider this machine can route through, once each, in chain order."""
+    seen: list[str] = []
+    for _label, _tool, keyed, local in _CHAIN_TIERS:
+        for name in _configured_chain(keyed, local):
+            if name not in seen:
+                seen.append(name)
+    return " \u00b7 ".join(seen)
+
+
 def _render_welcome(is_subscription: bool) -> str:
     """Multi-line greeting printed to stderr at session start.
 
@@ -475,7 +491,7 @@ def _render_welcome(is_subscription: bool) -> str:
         f"   mode    → {mode}",
         f"   enforce → {enforce}",
         f"   opened  → {now}",
-        "   chain   → Ollama · Codex · Gemini Flash · GPT-4o · Perplexity",
+        f"   chain   → {_configured_names() or 'no provider configured'}",
         "   tip     → run `llm-router summary` to see what this session saved",
     ]
 
@@ -1599,7 +1615,7 @@ def _weekly_digest() -> str:
 
 
 def _latency_hint() -> str:
-    """Return a one-liner showing p50 latency for the top models seen in the last 7 days.
+    """Return a one-liner showing average latency for the top models seen in the last 7 days.
 
     Only shown when there is enough data (≥3 models with ≥2 calls each).
     Silent on any error so it never breaks the session start.
@@ -1610,14 +1626,14 @@ def _latency_hint() -> str:
         conn = _priv_sqlite(_db_path())
         rows = conn.execute(
             """
-            SELECT model, AVG(latency_ms) as p50, COUNT(*) as n
+            SELECT model, AVG(latency_ms) as avg_ms, COUNT(*) as n
             FROM usage
             WHERE success=1
               AND latency_ms > 100
               AND timestamp >= datetime('now', '-7 days')
             GROUP BY model
             HAVING n >= 2
-            ORDER BY p50 ASC
+            ORDER BY avg_ms ASC
             LIMIT 5
             """
         ).fetchall()
@@ -1627,16 +1643,16 @@ def _latency_hint() -> str:
             return ""
 
         parts = []
-        for model, p50_ms, _ in rows:
+        for model, avg_ms, _ in rows:
             short = model.split("/")[-1] if "/" in model else model
             # Abbreviate common suffixes to keep it compact
             short = short.replace("-preview", "").replace("-latest", "")
             if len(short) > 16:
                 short = short[:14] + "…"
-            secs = p50_ms / 1000
+            secs = avg_ms / 1000
             parts.append(f"{short} {secs:.1f}s")
 
-        return "\n⚡ p50: " + " · ".join(parts)
+        return "\n⚡ avg latency: " + " · ".join(parts)
     except Exception:
         return ""
 
@@ -1649,12 +1665,11 @@ def _preflight_check() -> str:
     """
     # RED2-5-03: a missing OPTIONAL provider is not a defect. LLM Router routes over
     # whatever is available (any cloud key OR reachable Ollama OR Claude
-    # subscription). Distinguish "you have ZERO usable routing paths" (genuinely
-    # actionable — emit the imperative) from "one of several optional providers is
-    # unconfigured" (informational — never tell the agent to 'fix' it, which could
-    # push it to prompt for a credential that isn't needed).
-    paths: list[str] = []          # usable routing paths (at least one → we're fine)
-    optional_missing: list[str] = []
+    # subscription). Only "you have ZERO usable routing paths" is actionable; one of
+    # several optional providers being unconfigured is not printed at all (UX-12: the
+    # "Optional providers not configured" line was the same on 258 of 259 starts, and
+    # `llm-router doctor` already lists providers).
+    paths: list[str] = []          # usable routing paths (at least one -> we're fine)
 
     for key, label in [
         ("OPENAI_API_KEY", "OpenAI"),
@@ -1666,8 +1681,6 @@ def _preflight_check() -> str:
         elif key == "ANTHROPIC_API_KEY" and _CC_MODE:
             # Claude arrives via the Pro/Max subscription in CC mode — a usable path.
             paths.append("Anthropic (subscription)")
-        else:
-            optional_missing.append(label)
 
     # Ollama
     try:
@@ -1677,10 +1690,8 @@ def _preflight_check() -> str:
         )
         if result.returncode == 0:
             paths.append("Ollama")
-        else:
-            optional_missing.append("Ollama (not running)")
     except Exception:
-        optional_missing.append("Ollama (not found)")
+        pass
 
     enforce = os.environ.get("LLM_ROUTER_ENFORCE", "smart")
 
@@ -1691,13 +1702,6 @@ def _preflight_check() -> str:
         # warrants the imperative.
         lines.append("\n⚠️  No routing paths available — LLM Router cannot route.")
         lines.append("  Set an API key (OpenAI/Gemini/Anthropic) or start Ollama before starting.")
-    elif optional_missing:
-        # Informational only — routing works; these are extra optional providers.
-        lines.append(
-            "\nℹ️  Optional providers not configured: "
-            + ", ".join(optional_missing)
-            + " — routing works via " + ", ".join(paths) + "."
-        )
 
     # Enforce mode is a heads-up, not a defect — keep it out of the 'fix' bucket.
     if enforce == "hard":

@@ -161,10 +161,12 @@ def test_the_stop_child_caches_the_blind_line_and_the_next_stop_shows_it(tmp_pat
     assert hook._cached_northstar_line(SID) == BLIND
     _e, out = _run_main(hook, monkeypatch, {"session_id": SID, "hook_event_name": "Stop"})
     message = json.loads(out)["systemMessage"]
-    assert BLIND in message and "north star (strict) 0%" not in message
+    # UX-29: the blind item is internal vocabulary; it stays cached (above) but is no longer printed,
+    # and a blind session still never shows a 0%.
+    assert "blind" not in message and "north star (strict) 0%" not in message
     monkeypatch.setenv("LLM_ROUTER_STOP_HOOK", "condensed")
     _e, out = _run_main(hook, monkeypatch, {"session_id": SID, "hook_event_name": "Stop"})
-    assert BLIND in json.loads(out)["systemMessage"]                        # the condensed Stop extracts the same text
+    assert "blind" not in json.loads(out)["systemMessage"]
 
 
 # ── llm-router northstar (not a hot path) ────────────────────────────────────────────────────────

@@ -246,9 +246,9 @@ def test_the_strict_block_text_does_not_promise_a_release_that_never_comes(tmp_p
     reason = _decision(_hook(tmp_path, "Bash", BASH, **STRICT))["reason"]
     assert "Strict mode has no free valve" in reason and "60 minutes" in reason
     for promised in ("Trap detection", "Loop detection", "hit violation 4", "Auto-pivot at violation 4",
-                     "retry the same tool"):
+                     "retry the same tool", "second block releases"):
         assert promised not in reason, f"strict text promises: {promised}"
-    assert "`claude:`" in reason and "does NOT release" in reason
+    assert "`llm-router set-enforce off`" in reason and "does NOT release" in reason
 
 
 def test_strict_still_lets_the_routers_own_cli_run(tmp_path):
@@ -261,7 +261,7 @@ def test_strict_still_lets_the_routers_own_cli_run(tmp_path):
 def test_control_the_other_modes_still_list_their_free_valves(tmp_path):
     _seed(tmp_path)
     reason = _decision(_hook(tmp_path, "Bash", BASH))["reason"]
-    assert "Trap detection" in reason and "Loop detection" in reason and "Strict mode" not in reason
+    assert "second block releases" in reason and "Strict mode" not in reason
 
 
 # ── soft and suggest keep the release they always had ────────────────────────
@@ -434,7 +434,7 @@ def test_the_block_text_names_the_user_bypass_and_not_the_toll(tmp_path):
     for gone in ("Call ANY", "even a trivial", "Escape valves"):
         assert gone not in reason
     assert "Routing directive BLOCKED" in reason
-    assert "`claude:`" in reason and "does NOT release" in reason
+    assert "`llm-router set-enforce off`" in reason and "does NOT release" in reason
 
 
 # ── stdout is exactly one JSON object on every emit path ─────────────────────
@@ -548,7 +548,7 @@ def test_hooks_newer_than_the_package_still_decide_and_the_miss_is_counted(tmp_p
     decision = json.loads(run("Bash", BASH).stdout)
     assert decision["decision"] == "block"
     # the block text claims only what is true: with no policy module every door still releases
-    assert "How this hold is released:" in decision["reason"]
+    assert "Next step:" in decision["reason"]
     assert "does NOT release" not in decision["reason"]
     assert run("mcp__llm_router__llm", {"prompt": "Reply OK"}).stdout == ""
     assert not pending.exists(), "without the policy module the old release applies"

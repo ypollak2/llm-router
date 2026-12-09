@@ -155,7 +155,7 @@ def _run_set_enforce(mode: str, _global: bool = False) -> None:
 # ── Entry point ─────────────────────────────────────────────────────────────
 
 def cmd_set_enforce(args: list[str]) -> int:
-    """Execute: llm_router set-enforce <mode>
+    """Execute: llm-router set-enforce <mode>
 
     Switch the routing enforcement mode.
     """

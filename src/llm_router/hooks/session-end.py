@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# llm_router-hook-version: 55
+# llm_router-hook-version: 56
 """Stop hook — unified session summary: CC subscription delta + external routing costs.
 
 Also registered on SessionEnd, where it only archives the session context store.
@@ -2137,12 +2137,14 @@ def _condense(summary: str) -> str:
     # "figures are EXTRACTED, never recomputed" rule as the money above, so
     # condensed and full cannot disagree about the same session.
     ns_match = re.search(r"(north star\b[^\n]*)", plain, re.I)
-    if ns_match:
+    # UX-29: the blind item ("north star (strict): blind (no verifier connected)") is internal
+    # vocabulary that told the reader nothing to act on, and it was on 133 Stop lines in 3 days.
+    if ns_match and not _ns_is_blind(ns_match.group(1)):
         bits.append(ns_match.group(1).strip())
 
     if not bits:
         return ""
-    return "⚡ llm_router · " + " · ".join(bits) + "  ·  `llm-router summary` for detail"
+    return "⚡ llm-router · " + " · ".join(bits) + "  ·  `llm-router summary` for detail"
 
 
 # -- P0.9 task 7: one detached child for what the per-turn line does not need ----
@@ -2260,6 +2262,11 @@ def _maybe_evaluate_models() -> None:
         finally:
             loop.close()
         _append_stop_note("📊 Model benchmarks updated (next: 7 days)")
+
+
+def _ns_is_blind(line: str) -> bool:
+    """True for the Stop-line item that says the strict north star cannot be observed."""
+    return "blind" in (line or "").lower()
 
 
 _NORTHSTAR_CACHE_FILENAME = "northstar_line.json"
@@ -3324,7 +3331,7 @@ def main() -> None:
     try:
         _ns_session_id = _read_session_id()
         _ns_line = _cached_northstar_line(_ns_session_id) if _ns_session_id else None
-        if _ns_line:  # the child's last result; nothing yet on a session's first Stop
+        if _ns_line and not _ns_is_blind(_ns_line):  # the child's last result; nothing yet on a session's first Stop
             final_summary_output = (
                 final_summary_output.rstrip("  " + "═" * (WIDTH - 2))
                 + f"\n  {_ns_line}\n" + "  " + "═" * (WIDTH - 2)
