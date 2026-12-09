@@ -209,3 +209,46 @@ def log_neutralize(hook: str, chars: int, neutralized: bool) -> None:
                 handle.write(json.dumps(record) + "\n")
     except Exception:                                        # noqa: BLE001
         pass
+
+
+# ── Codex PreToolUse dialect ─────────────────────────────────────────────────
+#
+# Codex sends the Claude Code field names (``tool_name`` / ``tool_input`` /
+# ``session_id``) plus ``turn_id``, ``cwd``, ``model``, ``permission_mode`` and
+# ``hook_event_name`` (codex-rs/hooks/src/schema.rs PreToolUseCommandInput, openai/codex
+# 5e9ddf4a, read 2026-12-09). It differs in two ways the shared enforcement policy cares
+# about: file edits arrive as the ``apply_patch`` tool, and a deny is accepted only as
+# ``hookSpecificOutput`` with ``permissionDecision: "deny"`` and a non-empty
+# ``permissionDecisionReason`` (output_parser.rs ``parse_pre_tool_use``; the output struct
+# is ``deny_unknown_fields``).
+
+#: Codex tool name -> the Claude Code name the enforcement policy blocklists.
+_CODEX_TOOL_ALIASES = {"apply_patch": "Edit"}
+
+
+def codex_pretool_to_enforce(payload: dict) -> dict:
+    """A Codex PreToolUse payload in the shape ``enforce-route.py`` reads."""
+    out = dict(payload)
+    name = _first(payload, _NAME_KEYS, "")
+    if isinstance(name, str):
+        out["tool_name"] = _CODEX_TOOL_ALIASES.get(name, name)
+    return out
+
+
+def codex_deny_output(decision: object) -> dict | None:
+    """The one Codex PreToolUse output for an enforcement decision, or None to allow.
+
+    Only a deny with a reason survives: Codex ignores a deny without one, and anything
+    else (allow, advise text, the legacy ``decision: block`` twin) must not reach it.
+    """
+    if not isinstance(decision, dict):
+        return None
+    hso = decision.get("hookSpecificOutput")
+    if not isinstance(hso, dict) or hso.get("permissionDecision") != "deny":
+        return None
+    reason = hso.get("permissionDecisionReason")
+    if not isinstance(reason, str) or not reason.strip():
+        return None
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                   "permissionDecision": "deny",
+                                   "permissionDecisionReason": reason}}

@@ -123,8 +123,10 @@ def test_merges_into_an_existing_mcp_json_and_keeps_the_mode(home):
         assert after["mcpServers"][name] == entry, name
     assert after["autoEnableCodemode"] is False
     assert stat.S_IMODE(path.stat().st_mode) == 0o640
-    assert sorted(p.name for p in path.parent.iterdir()) == ["mcp.json"]  # no INSTRUCTIONS.md, no AGENTS.md
-    assert actions == [f"✓ Added llm_router MCP server to {path}"]
+    names = sorted(p.name for p in path.parent.iterdir())  # no INSTRUCTIONS.md, no AGENTS.md
+    assert names[0] == "mcp.json" and len(names) == 2 and names[1].endswith(".bak"), names  # one backup
+    assert actions[0] == f"✓ Added llm_router MCP server to {path}" and len(actions) == 2, actions
+    assert actions[1].startswith(f"✓ Backed up {path} to "), actions
 
 
 def test_fresh_home_gets_a_file_with_only_our_server(home):
@@ -151,16 +153,18 @@ def test_an_existing_llm_router_entry_is_left_as_it_is(home):
     assert path.read_text() == text
 
 
-def test_an_older_router_entry_is_reported_and_kept(home):
+def test_an_older_router_entry_is_removed_with_a_backup(home):
     text = json.dumps({"mcpServers": {"llm-router": {"command": "uvx", "args": ["claude-code-llm-router"]}}})
     path = _seed(home, text)
 
     actions = install._install_pi_files()
 
     after = json.loads(path.read_text())
-    assert after["mcpServers"]["llm-router"] == {"command": "uvx", "args": ["claude-code-llm-router"]}
+    assert "llm-router" not in after["mcpServers"]  # Pi would list the router's tools twice
     assert after["mcpServers"]["llm_router"] == ENTRY
-    assert any("pi mcp remove llm-router" in a for a in actions), actions
+    assert any("Removed duplicate router MCP entry 'llm-router'" in a for a in actions), actions
+    (bak,) = path.parent.glob("mcp.json.*.bak")
+    assert json.loads(bak.read_text())["mcpServers"]["llm-router"]["command"] == "uvx"
 
 
 @pytest.mark.parametrize("text", ["{not json", "[]", '{"mcpServers": []}', '{"mcpServers": null}'])
@@ -466,11 +470,12 @@ def test_a_lone_surrogate_value_is_kept_and_no_temp_file_is_left(home):
 
     actions = install._install_pi_files()
 
-    assert actions == [f"✓ Added llm_router MCP server to {path}"]
+    assert actions[0] == f"✓ Added llm_router MCP server to {path}", actions
     after = json.loads(path.read_text(encoding="utf-8"))
     assert after["mcpServers"]["a"] == {"command": "true", "x": "\ud800"}  # the user's value, unchanged
     assert after["mcpServers"]["llm_router"] == ENTRY
-    assert sorted(p.name for p in path.parent.iterdir()) == ["mcp.json"]
+    names = sorted(p.name for p in path.parent.iterdir())  # no temp file: just the file and its backup
+    assert names[0] == "mcp.json" and len(names) == 2 and names[1].endswith(".bak"), names
 
 
 def test_host_pi_with_a_lone_surrogate_exits_0(home, capsys):

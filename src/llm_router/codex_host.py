@@ -135,6 +135,73 @@ def trust_records(hooks_json: Path | str, hooks_doc: dict, *, only_commands: set
     return out
 
 
+# ── install hygiene ─────────────────────────────────────────────────────────
+# A hook command that names an interpreter inside a git worktree or a research
+# venv dies silently the day that directory is removed, and a moved interpreter
+# changes the trust hash. Evidence: the live ~/.codex/hooks.json ran its hooks
+# under ~/.rsi/.../wt-p20-run/.venv (PARITY.md gap 9, 2026-12-09).
+
+_VOLATILE_PARTS = (".rsi", "worktrees")
+
+
+def is_volatile_python(command: str) -> bool:
+    """True when the interpreter in a hook command lives somewhere that gets deleted:
+    a ``wt-*`` / ``.rsi`` / ``worktrees`` directory, or any directory
+    below a linked git worktree (a ``.git`` that is a file). Only an absolute path is
+    judged; a bare ``python3`` or ``<binary> run-hook`` is never volatile."""
+    first = (command or "").strip().split(" ")[0]
+    if not first.startswith("/"):
+        return False
+    path = Path(first)
+    for part in path.parts:
+        if part in _VOLATILE_PARTS or part.startswith("wt-"):
+            return True
+    for parent in path.parents:
+        if (parent / ".git").is_file():
+            return True
+    return False
+
+
+def python_from_console_script(script: str | None) -> str | None:
+    """The interpreter a console script (``llm-router``) was installed with, from its
+    shebang -- for a ``uv tool`` / pipx install that is the tool environment's python."""
+    if not script:
+        return None
+    try:
+        with open(script, "rb") as fh:
+            head = fh.readline(512).decode("utf-8", "replace").strip()
+    except OSError:
+        return None
+    if not head.startswith("#!"):
+        return None
+    interp = head[2:].strip().split(" ")[0]
+    if interp.startswith("/") and "env" not in Path(interp).name and Path(interp).exists():
+        return interp
+    return None
+
+
+def stale_trust_keys(config_toml_text: str, hooks_json: Path | str, hooks_doc: dict) -> list[str]:
+    """Trust-record keys for ``hooks_json`` whose (event, group, handler) is not in
+    ``hooks_doc``. Records for any other hooks file are never listed."""
+    label_to_event = {v: k for k, v in EVENT_LABELS.items()}
+    prefix = f"{hooks_json}:"
+    stale: list[str] = []
+    for key in read_trust_records(config_toml_text):
+        if not key.startswith(prefix):
+            continue
+        parts = key[len(prefix):].split(":")
+        live = False
+        if len(parts) == 3 and parts[0] in label_to_event and parts[1].isdigit() and parts[2].isdigit():
+            groups = (hooks_doc.get("hooks") or {}).get(label_to_event[parts[0]])
+            gi, hi = int(parts[1]), int(parts[2])
+            if isinstance(groups, list) and gi < len(groups) and isinstance(groups[gi], dict):
+                handlers = groups[gi].get("hooks")
+                live = isinstance(handlers, list) and hi < len(handlers)
+        if not live:
+            stale.append(key)
+    return stale
+
+
 # ── config.toml text surgery ────────────────────────────────────────────────
 # Codex users hand-edit config.toml; never rewrite the file, only insert or
 # replace the one table we own. tomllib reads, regex writes.
