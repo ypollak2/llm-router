@@ -89,6 +89,10 @@ def test_blanket_no_file_changes_makes_the_prompt_read_only(prompt):
         "Add remove() to app/cart.py. Don't modify any file outside app/.",
         "Fix a.py. Never touch any file except a.py and its test.",
         "Rename foo to bar in a.py. Don't change anything else.",
+        "Fix a.py. Don't modify any files without asking me first.",
+        "Fix a.py. Never change any file unless I name it.",
+        "Fix a.py. Do not touch any file named conftest.py.",
+        "Fix a.py. Don't edit any files save a.py.",
     ],
 )
 def test_scoped_limiters_still_leave_a_real_edit(prompt):

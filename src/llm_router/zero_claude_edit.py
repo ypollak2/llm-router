@@ -138,7 +138,8 @@ _NEGATED_VERB_RE = re.compile(
 # src", "any file except a.py") still qualifies a real edit and is not matched.
 _READ_ONLY_RE = re.compile(
     r"\b(?:do\s+not|don'?t|dont|never)\s+(?:modify|change|edit|touch|write\s+to|alter)\s+any\s+files?\b"
-    r"(?!\s+(?:outside|other|except|besides|apart|beyond|under|in|inside|that|which|not)\b)",
+    r"(?!\s+(?:outside|other|except|besides|apart|beyond|under|in|inside|that|which|not"
+    r"|without|unless|named|called|excluding|save|aside)\b)",
     re.IGNORECASE,
 )
 
