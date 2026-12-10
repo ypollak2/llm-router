@@ -1,9 +1,9 @@
-<!-- llm_router-rules-version: 1 -->
+<!-- llm_router-rules-version: 2 -->
 # LLM Router — GitHub Copilot CLI Routing Rules
 
 > These rules apply when using llm_router MCP tools inside GitHub Copilot CLI.
 > Copilot CLI supports MCP servers via /mcp add or config file.
-> The .claude-plugin/ manifest is loaded automatically by Copilot CLI.
+> Copilot CLI reads MCP servers from `~/.copilot/mcp-config.json`; `llm-router install --host copilot-cli` writes the llm_router entry there.
 > `llm-router install --host copilot-cli` also writes `~/.copilot/hooks/llm-router.json` (SessionStart context, PreToolUse hold).
 
 ---

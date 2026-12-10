@@ -94,23 +94,40 @@ Python agents route in-process, no server: `from llm_router import Router; r = R
 
 ## Works With
 
-| Host | Install |
-|------|---------|
-| **Claude Code** (default) | `llm-router install` |
-| **Codex CLI** | `llm-router install --host codex` |
-| **OpenCode** | `llm-router install --host opencode` |
-| **Gemini CLI** | `llm-router install --host gemini-cli` |
-| **GitHub Copilot CLI** | `llm-router install --host copilot-cli` |
-| **OpenClaw** | `llm-router install --host openclaw` |
-| **Trae IDE** | `llm-router install --host trae` |
-| **Pi (pi.dev)** (MCP server only; end-of-turn line planned in 16.1) | `llm-router install --host pi` |
-| **Factory Droid** (MCP server + prompt/tool hooks written from Factory's docs; not yet measured in a real Droid) | `llm-router install --host factory` |
-| **Claude Desktop** | `llm-router install --host desktop` |
-| **VS Code** (native MCP) | `llm-router install --host vscode` |
-| **Cursor** | `llm-router install --host cursor` |
-| **GitHub Copilot in VS Code** (capability extension, no cost-routing) | `llm-router install --host copilot` |
-| **Windsurf / Cascade** | `llm-router install --host windsurf` |
-| **Kimi Code (Moonshot AI)** | planned (16.1); `--host kimi` reports why and exits 2 |
+Status per host, one row each, so a later re-measure changes one line. **Measured live** = a real run
+through the host's own agent turn showed llm-router routing: 2026-12-09 host-parity audit, N=12 frozen
+probes per host, one run each (Claude Code 10:50–11:09 UTC, Codex CLI 11:09–11:18 UTC); the audit record is
+`PARITY.md` §2 of that audit, summarised in [guide/HOST_SUPPORT_MATRIX.md](guide/HOST_SUPPORT_MATRIX.md).
+**Built, not measured live** = the install command and adapter exist and are tested, but no live run has
+shown routing in that host. That label is not a claim that it fails.
+
+**Measured live**
+
+| Host | Install | Status |
+|------|---------|--------|
+| **Claude Code** (default) | `llm-router install` | Measured live |
+| **Codex CLI** | `llm-router install --host codex` | Measured live: routing hint + MCP pull (12 routed calls in 11 of the 12 probes); the tool hold is built, not measured live |
+
+**Built, not measured live**
+
+| Host | Install | Status |
+|------|---------|--------|
+| **OpenCode** | `llm-router install --host opencode` | Built, not measured live. A live run with a hand-written config made 0 llm-router calls in 12 probes (window 2026-12-09 11:25–11:30 UTC) |
+| **Pi (pi.dev)** | `llm-router install --host pi` | Built, not measured live. MCP server only; a live run with a hand-written `mcp.json` made 0 llm-router calls in 12 probes (window 2026-12-09 11:18–11:23 UTC) |
+| **Gemini CLI** | `llm-router install --host gemini-cli` | Built, not measured live (not in the audit) |
+| **GitHub Copilot CLI** | `llm-router install --host copilot-cli` | Built, not measured live (needs a Copilot login) |
+| **OpenClaw** | `llm-router install --host openclaw` | Built, not measured live |
+| **Qwen Code** | `llm-router install --host qwen-code` | Built, not measured live (hook firing checked with a stub model only) |
+| **Factory Droid** | `llm-router install --host factory` | Built, not measured live (written from Factory's docs; needs a Factory login) |
+| **Hermes Agent** | `llm-router install --host hermes` | Built, not measured live (`hermes mcp test` connected; no routing run) |
+| **Hermes Desktop** | `llm-router install --host hermes` (same config expected) | Built, not checked (same config expected; GUI not launched) |
+| **Claude Desktop** (chat app) | plain `llm-router install` (`--host desktop` only prints a snippet) | Built, not measured live. MCP tools only |
+| **Trae IDE** | `llm-router install --host trae` | Built, not measured live (not in the audit) |
+| **VS Code** (native MCP) | `llm-router install --host vscode` | Built, not measured live (not in the audit) |
+| **Cursor** | `llm-router install --host cursor` | Built, not measured live (not in the audit) |
+| **GitHub Copilot in VS Code** (capability extension, no cost-routing) | `llm-router install --host copilot` | Built, not measured live (not in the audit) |
+| **Windsurf / Cascade** | `llm-router install --host windsurf` | Built, not measured live (not in the audit) |
+| **Kimi Code (Moonshot AI)** | planned (16.1); `--host kimi` reports why and exits 2 | Not built |
 
 `llm-router install --host all` installs or prints every host config in one
 pass. Full per-host detail, including what each host genuinely cannot do:

@@ -1,7 +1,7 @@
 {
   "name": "llm-router",
   "version": "16.4.0",
-  "description": "Route every Droid task to the cheapest capable model across 20+ AI providers. Tracks cross-session savings, enforces your routing policy, and sends weekly Slack digests.",
+  "description": "llm-router MCP tools and skills for Factory Droid. `llm-router install --host factory` writes the MCP server and the prompt/tool hooks; this manifest carries skills and metadata only. Not measured in a live Droid session.",
   "author": {
     "name": "ypollak2",
     "url": "https://github.com/ypollak2"
@@ -10,26 +10,19 @@
   "repository": "https://github.com/ypollak2/llm-router",
   "license": "MIT",
   "skills": "skills/",
-  "mcpServers": "mcp.json",
   "interface": {
     "displayName": "LLM Router",
-    "shortDescription": "Smart LLM routing \u2014 cheapest capable model, every task",
-    "longDescription": "llm-router is an MCP server that automatically routes prompts to the best-fit model from 20+ providers. Simple questions go to Gemini Flash or Haiku ($0.001); complex reasoning goes to o3 or GPT-4o only when needed. Tracks savings across sessions. Works with Factory Droid, Claude Code, Codex CLI, and GitHub Copilot.",
+    "shortDescription": "llm-router MCP tools and skills for Factory Droid",
+    "longDescription": "llm-router MCP tools and skills for Factory Droid. `llm-router install --host factory` writes the MCP server and the prompt/tool hooks; this manifest carries skills and metadata only. The /route and /routing skills ask the model to call the llm-router MCP tools, which pick a model by task type and complexity. Not measured in a live Droid session.",
     "developerName": "ypollak2",
     "category": "Developer Tools",
     "capabilities": [
       "routing",
-      "cost-tracking",
-      "multi-provider",
-      "ollama",
-      "droid",
-      "savings-analytics",
-      "policy-engine"
+      "skills",
+      "droid"
     ],
     "defaultPrompt": [
-      "How much have I saved with llm-router this week?",
-      "Route this task to the best model",
-      "Show my routing policy"
+      "Route this task to the best model"
     ],
     "brandColor": "#6366f1",
     "logo": "assets/logo.png"
