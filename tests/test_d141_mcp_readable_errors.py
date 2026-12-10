@@ -167,6 +167,7 @@ async def test_the_models_tried_are_named_and_no_prompt_is_logged(temp_db):
     assert _text(result).splitlines() == [
         f"llm-router error: RuntimeError: All models failed for: {PROMPT}",
         "tried: ollama/qwen3-coder:30b, ollama/qwen3.5",
+        mcp_door.REMEDY,   # UX-25: every crash ends with the one remedy line
     ]
     log = failopen.store_path().read_text()
     assert "CHZ-FO-MCP-TOOL-ERROR" in log
@@ -180,7 +181,8 @@ async def test_secrets_in_the_error_message_are_scrubbed_before_the_client():
 
     text = _text(await _call(_probe(leak), "leak", {}))
     assert "AKIAIOSFODNN7EXAMPLE" not in text
-    assert text == "llm-router error: RuntimeError: provider rejected key [REDACTED-AWS_KEY_ID] for this call"
+    assert text == ("llm-router error: RuntimeError: provider rejected key [REDACTED-AWS_KEY_ID] for this call\n"
+                    + mcp_door.REMEDY)
 
 
 @pytest.mark.asyncio

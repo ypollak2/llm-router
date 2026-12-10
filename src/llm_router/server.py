@@ -1,21 +1,15 @@
 """MCPServer server — MCP entry point for llm_router.
 
-All 70 tools are registered by modules in llm_router/tools/:
-- routing.py  — llm_classify, llm_track_usage, llm_route, llm_auto, llm_stream,
-                llm_select_agent, llm_reroute
-- text.py     — llm_query, llm_research, llm_generate, llm_analyze, llm_reason, llm_code, llm_edit
-- media.py    — llm_image, llm_video, llm_audio
-- pipeline.py — llm_orchestrate, llm_pipeline_templates
-- admin.py    — llm_save_session, llm_set_profile, llm_usage, llm_cache_stats,
-                llm_cache_clear, llm_quality_report, llm_health, llm_providers,
-                llm_team_report, llm_team_push, llm_session_spend, llm_approve_route
-- subscription.py — llm_check_usage, llm_update_usage, llm_refresh_claude_usage
-- codex.py    — llm_codex
-- gemini_cli.py — llm_gemini
-- setup.py    — llm_setup, llm_rate
-- fs.py       — llm_fs_find, llm_fs_rename, llm_fs_edit_many, llm_fs_analyze_context
-- agoragentic.py — agoragentic_task, agoragentic_browse, agoragentic_wallet,
-                   agoragentic_status
+The full surface (LLM_ROUTER_SLIM=off) is 68 tools; the default surface (LLM_ROUTER_SLIM=
+consolidated) is the 12 front-door tools in llm_router/tool_tiers.py. Each module in
+llm_router/tools/ registers its own tools through a ``register(mcp, gate)`` function:
+routing, text, media, pipeline, admin, subscription, codex, gemini_cli, setup, agents,
+agentic, local_task and consolidated. These are opt-in and are NOT in the 68:
+fs.py (LLM_ROUTER_FS_TOOLS), agoragentic.py (LLM_ROUTER_AGORAGENTIC), web_search.py
+(LLM_ROUTER_WEB_SEARCH), llm_text_job (LLM_ROUTER_LOCAL_TEXT_JOBS, or a switched-on Ollama lane)
+and the push tools llm_team_push / llm_digest (a configured team endpoint or webhook URL);
+a running server can therefore list more than 12 tools by default.
+tests/test_ux_mcp_doc_polish.py compares these counts with the registry.
 
 Tool slim mode (LLM_ROUTER_SLIM=routing|core) reduces registered tools to save
 context tokens — see llm_router/tool_tiers.py for tier definitions.
@@ -539,7 +533,7 @@ def main_sse(port: int | None = None) -> None:
     ⚠️  SECURITY NOTICE (SEC-001, audit 2026-06):
     This function is INTENTIONALLY not exposed as a console script.
     The prior `llm_router-sse` entry point bound 0.0.0.0 with no auth and
-    exposed the full 60-tool MCP surface — including filesystem tools
+    exposed the full MCP surface — including filesystem tools
     and wallet — to anyone reachable on the network. It was removed in
     the same release that introduced this notice.
 

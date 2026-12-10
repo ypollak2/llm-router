@@ -1,6 +1,6 @@
 """Savings dashboard — token-centric time-series with ANSI colors.
 
-Provides `llm_dashboard` MCP tool showing:
+Provides the `llm_savings_dashboard` MCP tool (registered with LLM_ROUTER_SLIM=off) showing:
 - Time-series chart of daily tokens saved (ASCII bars with color)
 - Per-model breakdown with gross/classifier/net columns
 - Routing distribution with colored bars

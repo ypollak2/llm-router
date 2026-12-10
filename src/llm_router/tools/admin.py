@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import urllib.request
 from datetime import datetime, timezone
 
@@ -76,6 +77,45 @@ async def llm_set_profile(profile: str) -> str:
     return f"Profile switched to: {p.value}"
 
 
+def _plain_panel():
+    """``(HR, row, section)`` for the MCP report tools: plain markdown, not an ASCII box.
+
+    UX-37: the reports were ``+----+`` / ``| ... |`` boxes padded to a fixed width. Claude Desktop renders
+    tool text in a proportional font, so the borders ragged and the padding spaces were noise. A section
+    is a heading, a row is a bullet, and a rule between sections is a blank line.
+    """
+    table: list[str] = []
+
+    def row(text: str, code: bool = False) -> str:
+        """One line. ``code=True`` adds a row to the aligned table: the fenced block is closed
+        after the last row (one fence per table, not one per row)."""
+        t = text.strip()
+        if code:
+            table.append(t)
+            return ""
+        return f"- {t}" if t else ""
+
+    def section(title: str) -> str:
+        return f"\n### {title.strip()}"
+
+    def close_table(out: list[str]) -> None:
+        if table:
+            out.append("```\n" + "\n".join(table) + "\n```")
+            table.clear()
+
+    return "", row, section, close_table
+
+
+def _unbox(boxed: str) -> str:
+    """The text of a ``| ... |`` row (what ``claude_usage._row`` returns), without its borders."""
+    return boxed.strip().strip("|").strip()
+
+
+def _tidy(lines: list[str]) -> str:
+    """Join report lines, collapsing the runs of blank lines the removed box rules leave behind."""
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip() + "\n"
+
+
 async def llm_usage(period: str = "today") -> str:
     """Unified usage dashboard — Claude subscription, Codex, external APIs, and savings.
 
@@ -91,16 +131,9 @@ async def llm_usage(period: str = "today") -> str:
     _bootstrap_db = await _get_db()
     await _bootstrap_db.close()
 
-    W = 58  # box inner width
-    HR = "+" + "-" * W + "+"
+    HR, row, section, close_table = _plain_panel()
 
-    def row(text: str) -> str:
-        return f"| {text:<{W-1}}|"
-
-    def section(title: str) -> str:
-        return "|" + f" {title} ".center(W, "-") + "|"
-
-    lines: list[str] = [HR, "|" + " LLM Usage Dashboard ".center(W) + "|", HR]
+    lines = ["## LLM Usage Dashboard"]
 
     # ── Section 1: Claude Subscription ──
     lines.append(section("CLAUDE SUBSCRIPTION"))
@@ -108,11 +141,11 @@ async def llm_usage(period: str = "today") -> str:
     _last_usage = _state.get_last_usage()
     if _last_usage:
         if _last_usage.session:
-            lines.append(_row("Session", _last_usage.session_pct, _time_until(_last_usage.session.resets_at), W + 2))
+            lines.append(row(_unbox(_row("Session", _last_usage.session_pct, _time_until(_last_usage.session.resets_at), 60))))
         if _last_usage.weekly_all:
-            lines.append(_row("Weekly (all)", _last_usage.weekly_pct, _time_until(_last_usage.weekly_all.resets_at), W + 2))
+            lines.append(row(_unbox(_row("Weekly (all)", _last_usage.weekly_pct, _time_until(_last_usage.weekly_all.resets_at), 60))))
         if _last_usage.weekly_sonnet:
-            lines.append(_row("Sonnet only", _last_usage.sonnet_pct, _time_until(_last_usage.weekly_sonnet.resets_at), W + 2))
+            lines.append(row(_unbox(_row("Sonnet only", _last_usage.sonnet_pct, _time_until(_last_usage.weekly_sonnet.resets_at), 60))))
 
         raw_pressure = _last_usage.highest_pressure
         effective = _last_usage.effective_pressure
@@ -164,6 +197,7 @@ async def llm_usage(period: str = "today") -> str:
     if cache_stats["total_calls_cached"] > 0:
         lines.append(section("💾 PROMPT CACHE SAVINGS ({})".format(period)))
         lines.append(row(f"  Cached calls:  {cache_stats['total_calls_cached']}  ({cache_stats['cache_hit_rate']:.1f}% hit rate)"))
+        close_table(lines)
         lines.append(HR)
 
     # ── Section 5: Routing Savings ──
@@ -193,6 +227,7 @@ async def llm_usage(period: str = "today") -> str:
                 tok_str = f"{data['tokens']:,}"
                 cell = f"  [{tag}] {model:<8} {data['calls']:>3} calls  {tok_str:>7} tok"
                 lines.append(row(cell))
+        close_table(lines)
         lines.append(HR)
 
     # ── Section 6: Lifetime Savings (from routing_decisions SQLite table) ──
@@ -215,6 +250,7 @@ async def llm_usage(period: str = "today") -> str:
                     f"    {short:<16}  {md['calls']:>4}x  "
                     f"${md['actual_cost']:.4f} actual"
                 ))
+        close_table(lines)
         lines.append(HR)
 
     # ── Section 7: Model Performance (latency + acceptance) ──
@@ -229,8 +265,8 @@ async def llm_usage(period: str = "today") -> str:
     )
     if perf_models:
         lines.append(section("MODEL PERFORMANCE (7d latency / 30d acceptance)"))
-        header = f"  {'Model':<24} {'P50':>6} {'P95':>6}  {'Accept':>7}  {'Calls':>5}"
-        lines.append(row(header))
+        header = f"{'Model':<24} {'P50':>6} {'P95':>6}  {'Accept':>7}  {'Calls':>5}"
+        lines.append(row(header, code=True))
         for m in perf_models[:8]:  # cap at 8 rows to keep the box compact
             short = m.split("/")[-1][:22] if "/" in m else m[:22]
             ls = latency_stats.get(m)
@@ -239,7 +275,8 @@ async def llm_usage(period: str = "today") -> str:
             cnt_s = f"{ls['count']}" if ls else "  -  "
             rate = acceptance_scores.get(m)
             acc_s = f"{rate:.0%}" if rate is not None else "  n/a "
-            lines.append(row(f"  {short:<24} {p50_s:>6} {p95_s:>6}  {acc_s:>7}  {cnt_s:>5}"))
+            lines.append(row(f"{short:<24} {p50_s:>6} {p95_s:>6}  {acc_s:>7}  {cnt_s:>5}", code=True))
+        close_table(lines)
         lines.append(HR)
 
     # ── Section 7: Monthly Budget ──
@@ -257,13 +294,14 @@ async def llm_usage(period: str = "today") -> str:
                 "  Unknown — spend could not be read, so routing is denying paid "
                 "models until it can. See `llm-router doctor`."
             )
-            return "\n".join(lines)
+            return _tidy(lines)
         budget = config.llm_router_monthly_budget
         remaining = max(0, budget - monthly_spend)
         pct = monthly_spend / budget if budget > 0 else 0
         lines.append(section("MONTHLY BUDGET"))
         bar = _bar(pct, 16)
         lines.append(row(f"  ${monthly_spend:.2f} / ${budget:.2f}  {bar}  ${remaining:.2f} left"))
+        close_table(lines)
         lines.append(HR)
 
     # ── Section 9: Burn Rate Forecast ──
@@ -278,12 +316,14 @@ async def llm_usage(period: str = "today") -> str:
             lines.append(row(f"  Budget left:  {forecast.pct_remaining:.0f}%  ({forecast.days_to_limit}d remaining)"))
         else:
             lines.append(row(f"  Projected:   ${forecast.projected_monthly_usd:.2f} for full month"))
+        close_table(lines)
         lines.append(HR)
 
     # UX-10: the tip pointed at a browser dashboard; nothing here leaves the terminal.
     lines.append(row("  Tip: `llm-router savings` / `llm-router status` in your terminal"))
+    close_table(lines)
     lines.append(HR)
-    return "\n".join(lines)
+    return _tidy(lines)
 
 
 async def llm_cache_stats() -> str:
@@ -333,16 +373,9 @@ async def llm_quality_report(days: int = 7) -> str:
     if report["total_decisions"] == 0:
         return f"No routing decisions recorded in the last {days} days."
 
-    W = 58
-    HR = "+" + "-" * W + "+"
+    HR, row, section, close_table = _plain_panel()
 
-    def row(text: str) -> str:
-        return f"| {text:<{W - 1}}|"
-
-    def section(title: str) -> str:
-        return "|" + f" {title} ".center(W, "-") + "|"
-
-    lines = [HR, "|" + f" Routing Quality Report ({days}d) ".center(W) + "|", HR]
+    lines = [f"## Routing Quality Report ({days}d)"]
 
     # Overview
     lines.append(section("OVERVIEW"))
@@ -360,7 +393,8 @@ async def llm_quality_report(days: int = 7) -> str:
         lines.append(section("BY CLASSIFIER"))
         for clf_type, count in report["by_classifier"].items():
             pct = count / report["total_decisions"]
-            lines.append(row(f"  {clf_type:<16} {count:>5}  ({pct:>5.0%})"))
+            lines.append(row(f"{clf_type:<16} {count:>5}  ({pct:>5.0%})", code=True))
+        close_table(lines)
         lines.append(HR)
 
     # By task type
@@ -369,7 +403,8 @@ async def llm_quality_report(days: int = 7) -> str:
         for task, count in report["by_task_type"].items():
             pct = count / report["total_decisions"]
             # P0.8 stores an unknown task type as NULL (BUGS.md 27).
-            lines.append(row(f"  {task or 'unknown':<16} {count:>5}  ({pct:>5.0%})"))
+            lines.append(row(f"{task or 'unknown':<16} {count:>5}  ({pct:>5.0%})", code=True))
+        close_table(lines)
         lines.append(HR)
 
     # By model — attributed decisions only. Percentages are of ATTRIBUTED, not of
@@ -379,15 +414,15 @@ async def llm_quality_report(days: int = 7) -> str:
     attributed = report.get("attributed_decisions", report["total_decisions"])
     if report["by_model"]:
         lines.append(section("BY MODEL (routed)"))
-        lines.append(row(f"  {'Model':<20} {'Calls':>5} {'Share':>6}  {'Avg ms':>7} {'Cost':>8}"))
-        lines.append(row("  " + "-" * 50))
+        lines.append(row(f"{'Model':<20} {'Calls':>5} {'Share':>6}  {'Avg ms':>7} {'Cost':>8}", code=True))
         for model, stats in report["by_model"].items():
             short = model.split("/")[-1] if "/" in model else model
             pct = stats["count"] / attributed if attributed else 0
             lines.append(row(
-                f"  {short:<20} {stats['count']:>5} {pct:>5.0%}  "
-                f"{stats['avg_latency']:>6.0f}ms ${stats['total_cost']:>7.4f}"
+                f"{short:<20} {stats['count']:>5} {pct:>5.0%}  "
+                f"{stats['avg_latency']:>6.0f}ms ${stats['total_cost']:>7.4f}", code=True,
             ))
+        close_table(lines)
         lines.append(HR)
 
     # Unattributed — shown, never hidden. These rows say nothing about routing, but
@@ -401,10 +436,11 @@ async def llm_quality_report(days: int = 7) -> str:
         lines.append(row("  these are NOT routing choices — the classifier never ran"))
         for model, count in list(report.get("unattributed_by_model", {}).items())[:5]:
             short = model.split("/")[-1] if "/" in model else model
-            lines.append(row(f"    {short:<24} {count:>6}"))
+            lines.append(row(f"{short:<24} {count:>6}", code=True))
+        close_table(lines)
         lines.append(HR)
 
-    return "\n".join(lines)
+    return _tidy(lines)
 
 
 async def llm_health() -> str:
@@ -578,16 +614,9 @@ async def llm_savings() -> str:
     await import_routing_quality_ledger()
     data = await get_savings_by_period()
 
-    W = 58
-    HR = "+" + "-" * W + "+"
+    HR, row, section, close_table = _plain_panel()
 
-    def row(text: str) -> str:
-        return f"| {text:<{W - 1}}|"
-
-    def section(title: str) -> str:
-        return "|" + f" {title} ".center(W, "-") + "|"
-
-    lines = [HR, "|" + " 💰 Savings Dashboard ".center(W) + "|", HR]
+    lines = ["## 💰 Savings Dashboard"]
 
     period_labels = [
         ("today",    "Today"),
@@ -597,22 +626,20 @@ async def llm_savings() -> str:
     ]
 
     lines.append(section("ROUTED CALLS AND REAL SPEND"))
-    lines.append(row(f"  {'Period':<10}  {'Calls':>7}  {'Actual spend':>13}"))
-    lines.append(row("  " + "-" * 52))
+    lines.append("")
+    lines.append("| Period | Calls | Actual spend |")
+    lines.append("|---|---:|---:|")
     for key, label in period_labels:
         d = data.get(key, {})
-        lines.append(row(f"  {label:<10}  {d.get('calls', 0):>7,}  ${d.get('actual_usd', 0.0):>12.4f}"))
-    lines.append(HR)
-    lines.append(row(f"  {_bound_text('today', long=True)}"))
-    lines.append(row("  An upper bound, never a measured saving."))
+        lines.append(f"| {label} | {d.get('calls', 0):,} | ${d.get('actual_usd', 0.0):.4f} |")
+    lines.append("")
+    lines.append(row(_bound_text('today', long=True)))
+    lines.append(row("An upper bound, never a measured saving."))
     if data.get("all_time", {}).get("calls", 0) == 0:
-        lines.append(row("  No routed calls yet. Run a few prompts to see savings."))
+        lines.append(row("No routed calls yet. Run a few prompts to see savings."))
+    lines.append(row("Tip: run `llm-router test \"<prompt>\"` to simulate routing"))
 
-    lines.append(HR)
-    lines.append(row("  Tip: run `llm-router test \"<prompt>\"` to simulate routing"))
-    lines.append(HR)
-
-    return "\n".join(lines)
+    return _tidy(lines)
 
 
 async def llm_team_report(period: str = "week") -> str:
@@ -632,20 +659,13 @@ async def llm_team_report(period: str = "week") -> str:
 
     report = await build_team_report(user_id=user_id, project_id=project_id, period=period)
 
-    W = 58
-    HR = "+" + "-" * W + "+"
-
-    def row(text: str) -> str:
-        return f"| {text:<{W-1}}|"
-
-    def section(title: str) -> str:
-        return "|" + f" {title} ".center(W, "-") + "|"
+    HR, row, section, close_table = _plain_panel()
 
     def bar(pct: float, width: int = 10) -> str:
         filled = round(pct * width)
         return "█" * filled + "░" * (width - filled)
 
-    lines = [HR, "|" + " Team Savings Report ".center(W) + "|", HR]
+    lines = ["## Team Savings Report"]
     lines.append(row(f"  User:    {user_id}"))
     lines.append(row(f"  Project: {project_id}"))
     lines.append(row(f"  Period:  {period}"))
@@ -679,20 +699,17 @@ async def llm_team_report(period: str = "week") -> str:
         lines.append(row(f"  Push endpoint: {channel} ({endpoint[:40]}...)"))
         lines.append(row("  Run llm_team_push to send this report."))
     else:
-        lines.append(row("  Set LLM_ROUTER_TEAM_ENDPOINT to push to Slack/Discord/Telegram."))
+        lines.append(row("  Set LLM_ROUTER_TEAM_ENDPOINT to enable pushing this report."))
+    close_table(lines)
     lines.append(HR)
-    return "\n".join(lines)
+    return _tidy(lines)
 
 
 async def llm_team_push(period: str = "week") -> str:
     """Push the team savings report to the configured notification channel.
 
-    Sends a formatted message to the endpoint set by ``LLM_ROUTER_TEAM_ENDPOINT``.
-    Channel is auto-detected from the URL:
-      - hooks.slack.com        → Slack Block Kit message
-      - discord.com/api/webhooks → Discord Embed
-      - api.telegram.org/bot*  → Telegram MarkdownV2 message
-      - anything else          → Generic JSON POST
+    Sends the report to the endpoint set by ``LLM_ROUTER_TEAM_ENDPOINT``. This tool is listed only
+    when that endpoint is configured.
 
     Args:
         period: ``"today"``, ``"week"``, ``"month"``, or ``"all"``.
@@ -703,12 +720,8 @@ async def llm_team_push(period: str = "week") -> str:
     endpoint = config.llm_router_team_endpoint
     if not endpoint:
         return (
-            "No team endpoint configured.\n"
-            "Set LLM_ROUTER_TEAM_ENDPOINT in your .env or routing.yaml:\n\n"
-            "  LLM_ROUTER_TEAM_ENDPOINT=https://hooks.slack.com/...    # Slack\n"
-            "  LLM_ROUTER_TEAM_ENDPOINT=https://discord.com/api/webhooks/...  # Discord\n"
-            "  LLM_ROUTER_TEAM_ENDPOINT=https://api.telegram.org/bot{token}/  # Telegram\n"
-            "  LLM_ROUTER_TEAM_ENDPOINT=https://your-server.com/webhook  # Generic\n"
+            "No team endpoint configured. Set LLM_ROUTER_TEAM_ENDPOINT to a webhook URL "
+            "in your .env or routing.yaml."
         )
 
     user_id = get_user_id(override=config.llm_router_user_id)
@@ -799,14 +812,15 @@ async def llm_policy() -> str:
 
 
 async def llm_digest(period: str = "week", send: bool = False) -> str:
-    """Generate a savings digest and optionally send it to a webhook.
+    """Generate a savings digest and optionally send it to the configured webhook.
 
     Formats a savings summary for the given period. Also detects spend spikes
-    and shows a "what if router was off?" simulation.
+    and shows a "what if router was off?" simulation. This tool is listed only when
+    ``LLM_ROUTER_WEBHOOK_URL`` or ``LLM_ROUTER_TEAM_ENDPOINT`` is configured.
 
     Args:
         period: ``"today"``, ``"week"``, ``"month"``, or ``"all time"``.
-        send:   If True, POST the digest to LLM_ROUTER_WEBHOOK_URL.
+        send:   If True, POST the digest to the configured webhook.
     """
     from llm_router.digest import format_digest, send_to_webhook
 
@@ -820,8 +834,7 @@ async def llm_digest(period: str = "week", send: bool = False) -> str:
     if not url:
         return (
             digest + "\n\n"
-            "  ℹ️  To send this digest automatically, set:\n"
-            "  LLM_ROUTER_WEBHOOK_URL=https://hooks.slack.com/...\n"
+            "  ℹ️  To send this digest automatically, set LLM_ROUTER_WEBHOOK_URL to a webhook URL.\n"
         )
 
     ok, msg = await send_to_webhook(url, digest)
@@ -1570,11 +1583,17 @@ def register(mcp, should_register=None) -> None:
         mcp.tool()(llm_providers)
     if gate("llm_team_report"):
         mcp.tool()(llm_team_report)
-    if gate("llm_team_push"):
+    # UX-42: the push tools are registered only when their notification channel is configured (the team
+    # endpoint for llm_team_push; it or the digest webhook for llm_digest). With neither set they could only answer "not configured", and
+    # their descriptions advertised services the user never turned on.
+    _cfg = get_config()
+    _team_channel = bool(_cfg.llm_router_team_endpoint)
+    _push_channel = _team_channel or bool(_cfg.llm_router_webhook_url)
+    if _team_channel and gate("llm_team_push"):
         mcp.tool()(llm_team_push)
     if gate("llm_policy"):
         mcp.tool()(llm_policy)
-    if gate("llm_digest"):
+    if _push_channel and gate("llm_digest"):
         mcp.tool()(llm_digest)
     if gate("llm_benchmark"):
         mcp.tool()(llm_benchmark)

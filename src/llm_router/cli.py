@@ -86,7 +86,7 @@ Usage:
     llm-router pi               — run the Pi coding agent on a local Ollama model (local agent profile)
     llm-router broker           — run the session broker
     llm-router cp               — control-plane client commands
-    llm-router run-hook <name>  — execute one installed hook by name (debugging)
+    llm-router run-hook <path>  — run one hook script by path, as the host's hook entries do (debugging)
 
   Inspection and reporting
     llm-router summary [--session [ID]] — session summary of routing and savings; --session: one session's block, each figure with n
@@ -853,6 +853,15 @@ def _make_output_encoding_safe() -> None:
 # suggestion quality. Keep it roughly in sync with the if/elif chain.
 _KNOWN_SUBCOMMANDS = frozenset(
     {
+        # UX-45: dispatched below but missing here, so a typo of any of them got no "did you mean".
+        "calibrate",
+        "discover",
+        "eligibility",
+        "fwdproxy",
+        "inventory",
+        "map",
+        "resolve",
+        "run-hook",
         "install",
         "uninstall",
         "update",
@@ -1013,9 +1022,9 @@ def main() -> None:
     # gives the frozen build a way to run its own hooks, so a user without
     # Python still gets auto-routing rather than only the MCP tools.
     #
-    # Deliberately not argparse'd or advertised in --help: it is an internal
-    # entry point that install_hooks writes into settings.json, not something to
-    # invoke by hand.
+    # Not argparse'd: it is an internal entry point that install_hooks writes into
+    # settings.json. --help lists it (as `run-hook <path>`, because it takes a hook
+    # script's path, not a name) so a user reading settings.json can look it up.
     if args and args[0] == "run-hook":
         if len(args) < 2:
             print("llm-router run-hook: expected a hook path", file=sys.stderr)

@@ -135,12 +135,12 @@ ROUTING_TOOLS: frozenset[str] = CORE_TOOLS | frozenset({
     "llm_reroute",
     "llm_select_agent",
 })
-"""12-tool tier — routing + core admin tools. Recommended for most users (~5,000 tokens saved)."""
+"""17-tool tier — routing + core admin tools. Recommended for most users (~5,000 tokens saved)."""
 
 # North Star 1.0 cutover (staged): the CONSOLIDATED front-door surface. Opt into it
-# with LLM_ROUTER_SLIM=consolidated to *run* the collapsed ~11-tool surface today (old
+# with LLM_ROUTER_SLIM=consolidated to *run* the collapsed 12-tool surface today (old
 # tools hidden, not removed). This validates the doors cover every capability before
-# the breaking 1.0 step that actually removes the 73 old tools.
+# the breaking 1.0 step that actually removes the old tools.
 CONSOLIDATED_TOOLS: frozenset[str] = frozenset({
     "llm",             # unified completion door (query/analyze/code/research/generate)
     "llm_act",         # agentic execution door (delegation)
@@ -159,7 +159,7 @@ CONSOLIDATED_TOOLS: frozenset[str] = frozenset({
     # that nothing leaves the machine.
     "llm_local_task",
 })
-"""~11-tool CONSOLIDATED front-door tier (North Star 1.0 direction)."""
+"""12-tool CONSOLIDATED front-door tier (North Star 1.0 direction)."""
 
 
 # ── Legacy tool → consolidated front door ────────────────────────────────────
@@ -181,7 +181,7 @@ DEPRECATED_TOOLS: dict[str, str] = {
     "llm_savings": "llm_router_status", "llm_session_savings": "llm_router_status",
     "llm_session_spend": "llm_router_status", "llm_usage": "llm_router_status",
     "llm_health": "llm_router_status", "llm_providers": "llm_router_status",
-    "llm_gain": "llm_router_status", "llm_dashboard": "llm_router_status",
+    "llm_gain": "llm_router_status",
     "llm_check_usage": "llm_router_status",  # emitted by agent-route's stale-quota note
     # config → llm_router_admin
     "llm_set_profile": "llm_router_admin", "llm_import_profile": "llm_router_admin",
@@ -208,6 +208,18 @@ _DOOR_TASK_ARG: dict[str, str] = {
     # quality bar. The task carries the specialization; the tier stays a routing
     # decision.
     "llm_reason": "analyze",
+}
+
+# ``llm_router_status`` is one door over several views, and its DEFAULT view is the savings one.
+# Mapping llm_health -> "llm_router_status()" therefore sent a user who was told "run the health
+# check" to the savings view (UX-25). Pin the view the legacy name stood for.
+_DOOR_VIEW_ARG: dict[str, str] = {
+    "llm_health": "health",
+    "llm_providers": "providers",
+    "llm_usage": "usage",
+    "llm_gain": "gain",
+    "llm_session_savings": "session_savings",
+    "llm_session_spend": "spend",
 }
 
 # Capability-ordered degradation used when neither the tool NOR its front door is
@@ -364,6 +376,9 @@ def resolve(logical: str, slim: str | None = None) -> ToolCall:
     if door and door in reg:
         task = _DOOR_TASK_ARG.get(logical)
         pinned = (("task", task),) if task and door == "llm" else ()
+        view = _DOOR_VIEW_ARG.get(logical)
+        if view and door == "llm_router_status":
+            pinned = (("view", view),)
         return ToolCall(door, pinned, logical=logical)
 
     for candidate in _FALLBACK_CHAINS.get(logical, ()):
@@ -374,6 +389,9 @@ def resolve(logical: str, slim: str | None = None) -> ToolCall:
         if cand_door and cand_door in reg:
             task = _DOOR_TASK_ARG.get(candidate)
             pinned = (("task", task),) if task and cand_door == "llm" else ()
+            view = _DOOR_VIEW_ARG.get(candidate)
+            if view and cand_door == "llm_router_status":
+                pinned = (("view", view),)
             return ToolCall(cand_door, pinned, logical=logical, degraded=True)
 
     # A name we know nothing about (a third-party MCP tool, a future tool) is

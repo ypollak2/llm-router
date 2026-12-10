@@ -4,12 +4,12 @@ This page documents **exactly which features work where**, without sugar-coating
 
 ## Feature Availability by Host
 
-| Feature | Claude Code | Codex CLI | Gemini CLI | Pi (pi.dev) | VS Code/Cursor | Browser | Local CLI |
+| Feature | Claude Code | Codex CLI | Gemini CLI | Pi (pi.dev) | VS Code/Cursor | Terminal dashboard | Local CLI |
 |---------|:-----------:|:---------:|:----------:|:-----------:|:--------------:|:-------:|:---------:|
 | **Auto-Routing Hooks** | ✅ Full | ⚠️ Prompt hook only | ⚠️ Prompt hook only | ❌ None (MCP only) | 🔜 Not yet | ❌ No | ✅ Limited |
 | **Session-End Tracking** | ✅ Yes | ❌ No | ✅ Yes | 🔜 Not yet (16.1) | ❌ No | ❌ No | ✅ Manual |
 | **Quota Pressure Display** | ✅ Yes | ❌ No | ✅ Yes | ❌ No | ❌ No | ❌ No | ❌ No |
-| **60 MCP Tools (Direct)** | ✅ Yes | ✅ Yes | ✅ Yes | ✅ Yes | ✅ Yes | ✅ Yes | ✅ Yes |
+| **MCP tools (direct)** | ✅ Yes | ✅ Yes | ✅ Yes | ✅ Yes | ✅ Yes | ✅ Yes | ✅ Yes |
 | **Cost Optimization** | ✅ — | ⚠️ Opt-in* | ✅ — | ⚠️ Routed calls only | ⚠️ Partial* | ❌ No | ✅ Manual |
 | **Free-First Routing** | ✅ Yes | ⚠️ Opt-in | ✅ Yes | ⚠️ Routed calls only | ⚠️ Opt-in | ❌ No | ⚠️ Opt-in |
 | **Saved Usage Analytics** | ✅ Yes | ⚠️ Routed calls only | ✅ Yes | ⚠️ Routed calls only | ⚠️ Manual** | ❌ No | ✅ Yes |
@@ -201,7 +201,7 @@ llm-router install --host vscode  # or --host cursor
 ```
 
 **Features:**
-- ✅ All 70 MCP tools available (llm_route, llm_query, llm_code, etc.)
+- ✅ All 68 MCP tools available (llm_route, llm_query, llm_code, etc.)
 - ✅ Manual invocation of routing tools
 - ⚠️ No automatic hook-based routing
 - ⚠️ No session tracking (unless you invoke tools)
@@ -304,7 +304,7 @@ Already installed with `pip install llm-routing`
 - Gemini CLI ⚠️ (prompt hook only; no tool-call enforcement)
 - Pi (pi.dev) ❌ (not installable today)
 - VS Code/Cursor ❌
-- Browser ❌
+- Terminal dashboard ❌
 - Local CLI ⚠️ (manual only)
 
 Hooks run **before** Claude's tool calls, analyzing the prompt to decide if routing is needed. Works only on hosts with runtime hooks support.
@@ -317,7 +317,7 @@ Hooks run **before** Claude's tool calls, analyzing the prompt to decide if rout
 - Gemini CLI ✅ (automatic)
 - Pi (pi.dev) ❌ (not installable today)
 - VS Code/Cursor ❌ (would need manual invocation)
-- Browser ❌
+- Terminal dashboard ❌
 - Local CLI ✅ (manual `llm-router snapshot`)
 
 Automatic session tracking logs every routing decision for analytics. Manual tracking requires periodic snapshots.
@@ -333,7 +333,7 @@ Automatic session tracking logs every routing decision for analytics. Manual tra
 | Gemini CLI | — | — | — | Prompt hook installed; tool-call enforcement not implemented |
 | Pi (pi.dev) | — | — | — | Not installable today |
 | VS Code/Cursor | — | — | — | Only when you invoke tools |
-| Browser | — | — | — | Read-only—no active routing |
+| Terminal dashboard | — | — | — | Read-only—no active routing |
 | Local CLI | — | — | — | Scripting only—not continuous |
 
 ---
@@ -399,7 +399,7 @@ llm-router install --host <new-host>
 
 ## Summary
 
-| Dimension | Claude Code | Codex CLI | Gemini CLI | Pi (pi.dev) | VS Code | Browser | CLI |
+| Dimension | Claude Code | Codex CLI | Gemini CLI | Pi (pi.dev) | VS Code | Terminal dashboard | CLI |
 |-----------|:-----------:|:---------:|:----------:|:-----------:|:-------:|:-------:|:---:|
 | Cost savings | 🟢 — | ⚠️ Opt-in | 🟡 — | 🟡 — | 🟠 — | ⚪ — | 🟡 — |
 | Setup friction | 🟢 Low | 🟡 Med | 🟡 Med | 🟢 Low | 🟢 Low | 🟢 Low | 🟡 Med |

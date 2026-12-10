@@ -9,6 +9,25 @@ from llm_router import discovery_rescan, model_discovery, seats
 _USAGE = "usage: llm-router discover [--rescan] [--json]"
 
 
+def _checked_text(epoch, now: float | None = None) -> str:
+    """``2026-12-09 14:03 (12 min ago)`` for an epoch, local time; ``unknown`` if it is not a number."""
+    import time
+
+    if isinstance(epoch, bool) or not isinstance(epoch, (int, float)) or epoch != epoch:
+        return "unknown"
+    now = time.time() if now is None else now
+    secs = max(0, int(now - epoch))
+    if secs < 90:
+        ago = "just now"
+    elif secs < 5400:
+        ago = f"{secs // 60} min ago"
+    elif secs < 172800:
+        ago = f"{secs // 3600} h ago"
+    else:
+        ago = f"{secs // 86400} days ago"
+    return f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(epoch))} ({ago})"
+
+
 def cmd_discover(args) -> int:
     if any(arg in ("-h", "--help") for arg in args):
         print(_USAGE)
@@ -53,9 +72,11 @@ def cmd_discover(args) -> int:
         return 0
     from llm_router.terminal_style import fit_text
 
-    lines = ["Models: " + (", ".join(models) or "(none cached)"),
+    # UX-44: say what the count counts (the cached local-model list, not every model `inventory` or `map`
+    # lists), and print the check time as a person reads it, not as a raw epoch.
+    lines = [f"Local models cached ({len(models)}): " + (", ".join(models) or "none"),
              "Key names: " + (", ".join(keys) or "(none)"),
-             f"Last checked: {state['checked_at'] if state else 'never'}"]
+             f"Last checked: {_checked_text(state['checked_at']) if state else 'never'}"]
     if cached_seats is not None:
         lines.append(cached_seats.summary_line())
     lines.append("Run llm-router discover --rescan to refresh.")

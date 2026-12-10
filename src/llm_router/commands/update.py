@@ -9,6 +9,31 @@ import sys
 import urllib.request
 
 
+# ── How this copy was installed (UX-45) ─────────────────────────────────────
+
+def install_method(prefix: str | None = None) -> str:
+    """``"uv"``, ``"pipx"`` or ``"pip"``: the tool that put this interpreter's environment on disk.
+
+    ``uv tool install`` and ``pipx install`` each give the package its own virtualenv under a
+    well-known directory, so the interpreter's ``sys.prefix`` names the tool. Anything else is a plain
+    ``pip`` (a venv, a system or user site).
+    """
+    p = (prefix if prefix is not None else sys.prefix).replace("\\", "/")
+    if "/uv/tools/" in p:
+        return "uv"
+    if "/pipx/venvs/" in p:
+        return "pipx"
+    return "pip"
+
+
+def upgrade_command(method: str | None = None) -> str:
+    """The command that upgrades llm-routing the way it was installed."""
+    return {
+        "uv": "uv tool upgrade llm-routing",
+        "pipx": "pipx upgrade llm-routing",
+    }.get(method or install_method(), "pip install --upgrade llm-routing")
+
+
 # ── Formatting utilities ────────────────────────────────────────────────────
 
 def _color_enabled() -> bool:
@@ -76,7 +101,7 @@ def _run_update() -> None:
             print(_ok(f"  llm-routing {current} is up to date"))
         else:
             print(_warn(f"  {current} installed, {latest} available"))
-            print(f"  {_yellow('→')} Run: {_bold('pip install --upgrade llm-routing')}")
+            print(f"  {_yellow('→')} Run: {_bold(upgrade_command())}")
     except Exception:
         print(_warn(f"  {current} installed (could not check PyPI)"))
 

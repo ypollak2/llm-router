@@ -192,7 +192,7 @@ def test_cli_equals_mcp_view_minus_timestamps(home, tmp_path, monkeypatch, capsy
     monkeypatch.setattr(rm, "refresh_if_stale", lambda *a, **k: rm.load_map())
     assert cmd_map(["--json"]) == 0
     cli_out = capsys.readouterr().out.strip()
-    mcp_out = asyncio.run(llm_router_status(view="map"))
+    mcp_out = asyncio.run(llm_router_status(view="map_json"))  # UX-POLISH-1: "map" is text, "map_json" is JSON
     assert cli_out == mcp_out
     assert json.dumps(rm.strip_timestamps(json.loads(cli_out)), sort_keys=True) == \
         json.dumps(rm.strip_timestamps(json.loads(mcp_out)), sort_keys=True)
@@ -291,7 +291,7 @@ def test_mcp_view_map_runs_off_the_event_loop(home, monkeypatch):
 
     async def go():
         seen["loop"] = threading.current_thread()
-        return await llm_router_status(view="map")
+        return await llm_router_status(view="map_json")
     assert asyncio.run(go()) == "{}"
     assert seen["thread"] is not seen["loop"]
 

@@ -1,4 +1,4 @@
-<!-- llm_router-rules-version: 2 -->
+<!-- llm_router-rules-version: 3 -->
 # LLM Router — Claude Desktop Routing Rules
 
 > LLM Router routes each task to the cheapest capable model before Claude Desktop generates
@@ -10,15 +10,18 @@
 
 ## Task Type → Tool Mapping
 
-| Task | Tool | Notes |
+Every row is a tool this server registers on its default surface (`llm_router_status(view="health")`
+lists what is reachable). `llm` is the one completion tool; `task` says what kind of work it is.
+
+| Task | Call | Notes |
 |---|---|---|
-| Simple factual question | `llm_query` | Ollama → Gemini Flash → GPT-4o-mini |
-| Research / current events | `llm_research` | Perplexity (web-grounded) |
-| Writing / content | `llm_generate` | Gemini Flash → Haiku |
-| Deep analysis / review | `llm_analyze` | Ollama → GPT-4o |
-| Code generation / refactor | `llm_code` | Ollama → Codex → o3 |
-| Deep reasoning / proofs | `llm_reason` | Extended-thinking model |
-| Unknown / auto-detect | `llm_auto` | Classifies + routes automatically |
+| Simple factual question | `llm(task="query")` | cheapest capable model |
+| Research / current events | `llm(task="research")` | web-grounded when a research provider is configured |
+| Writing / content | `llm(task="generate")` | |
+| Deep analysis / review / reasoning | `llm(task="analyze")` | add `tier="best"` for the hardest problems |
+| Code generation / refactor | `llm(task="code")` | |
+| Unknown / auto-detect | `llm_route` | classifies, then routes |
+| Edit a few known files | `llm_edit` | returns validated old/new pairs; apply them as given |
 
 ## Rules
 
@@ -26,7 +29,7 @@
 2. Return the tool's output to the user **as-is** (don't paraphrase).
 3. Only use native Claude intelligence for tasks where all LLM Router MCP servers
    are unavailable (`llm_router_status(view="health")` can verify).
-4. Use `llm_research` for anything time-sensitive — training has a cutoff.
+4. Use `llm(task="research")` for anything time-sensitive — training has a cutoff.
 
 ## Token-Efficient Responses
 

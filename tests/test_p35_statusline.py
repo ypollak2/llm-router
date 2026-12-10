@@ -290,32 +290,29 @@ def test_the_refresher_publishes_nothing_for_a_foreign_state_dir(tmp_path, monke
     assert ss.snap_segment(str(tmp_path / "router"), "s1", NOW, refresh=False) == {}   # nothing on disk yet
 
 
-def test_the_shell_prints_the_snapshot_row_and_na_past_15_minutes(shell_home, tmp_path):
-    _kv(shell_home, snap_line=LINE, snap_at=str(int(time.time()) - 60))
-    out, _ = _run(shell_home, tmp_path, _stdin(tmp_path))
-    assert out.strip().splitlines()[-1] == LINE, out
-    _kv(shell_home, snap_line=LINE, snap_at=str(int(time.time()) - 901))
-    out, _ = _run(shell_home, tmp_path, _stdin(tmp_path))
-    assert out.strip().splitlines()[-1] == "n/a", out
-    _kv(shell_home, snap_line=LINE)                                         # no stamp: age unknown, so stale
-    out, _ = _run(shell_home, tmp_path, _stdin(tmp_path))
-    assert out.strip().splitlines()[-1] == "n/a", out
-    _kv(shell_home)                                                         # no snapshot key: no row at all
-    out, _ = _run(shell_home, tmp_path, _stdin(tmp_path))
-    assert "router:" not in out and out.strip().splitlines()[-1] != "n/a", out
+def test_the_shell_prints_one_row_and_never_the_snapshot_rows(shell_home, tmp_path):
+    """UX-19: the snapshot row and the routing row moved to `llm-router status`; the shell prints row 1 only,
+    whatever an older cache still carries (fresh, stale, unstamped or absent)."""
+    for extra in ({"snap_line": LINE, "snap_at": str(int(time.time()) - 60), "route_line": "routed 5% (n/N calls, session)"},
+                  {"snap_line": LINE, "snap_at": str(int(time.time()) - 901)},
+                  {"snap_line": LINE},
+                  {}):
+        _kv(shell_home, **extra)
+        out, _ = _run(shell_home, tmp_path, _stdin(tmp_path))
+        assert len(out.strip().splitlines()) == 1, out
+        assert "router:" not in out and "routed 5%" not in out and LINE not in out, out
 
 
-def test_a_control_character_in_the_snapshot_never_reaches_the_terminal(shell_home, tmp_path):
+def test_a_control_character_in_a_legacy_snapshot_key_never_reaches_the_terminal(shell_home, tmp_path):
     _kv(shell_home, snap_line="router: x\x1b[31mred\x07 | quality 1% (n=1, 7d)", snap_at=str(int(time.time())))
     out, _ = _run(shell_home, tmp_path, _stdin(tmp_path))
-    assert "\x07" not in out and "[31mred" in out.replace("\x1b", ""), out
-    assert "\x1b[31m" not in out, "an escape from the cache file reached the terminal"
+    assert "\x07" not in out and "\x1b[31m" not in out and "red" not in out, out
 
 
-def test_a_cache_hit_with_a_snapshot_starts_no_process_but_the_clock(shell_home, tmp_path):
+def test_a_cache_hit_starts_no_process_but_the_clock(shell_home, tmp_path):
     _kv(shell_home, snap_line=LINE, snap_at=str(int(time.time())))
     out, spawned = _run(shell_home, tmp_path, _stdin(tmp_path))
-    assert LINE in out
+    assert LINE not in out
     assert not set(spawned) - HOT_PATH_ALLOWED, f"the cache-hit render started {sorted(set(spawned))}"
 
 
@@ -338,7 +335,7 @@ def test_the_cache_hit_render_p95_is_inside_the_statusline_bar(shell_home, tmp_p
         r = subprocess.run(["/bin/bash", str(STATUSLINE)], input=payload, env=env, capture_output=True, timeout=60)
         if i >= 3:                                                    # three discarded priming runs
             samples.append((time.perf_counter() - t0) * 1000.0)
-        assert r.returncode == 0 and LINE.encode() in r.stdout
+        assert r.returncode == 0 and r.stdout.count(b"\n") == 1
         _kv(shell_home, snap_line=LINE, snap_at=str(int(time.time())), money="~$1.00 est", money_n="3", money_win="today")
     assert len(samples) == PERCENTILE_SAMPLES
     p95 = sw.percentile(samples, 0.95)
@@ -550,7 +547,7 @@ def test_the_segments_refresher_writes_the_quota_history_too(tmp_path, monkeypat
     assert stat.S_IMODE((rhome / "quota_history.jsonl").stat().st_mode) == 0o600
 
 
-def test_c1_controls_are_stripped_in_python_and_in_the_shell(shell_home, tmp_path):
+def test_c1_controls_are_stripped_in_python_and_never_printed_by_the_shell(shell_home, tmp_path):
     from llm_router import statusline_segments as ss
     from llm_router import statusline_snapshot as snap
 
@@ -559,5 +556,4 @@ def test_c1_controls_are_stripped_in_python_and_in_the_shell(shell_home, tmp_pat
     _kv(shell_home, snap_line="router: x\u009b31mred\u0085 café | quality 1% (n=1, 7d)",
         snap_at=str(int(time.time())))
     out, _ = _run(shell_home, tmp_path, _stdin(tmp_path))
-    assert "\u009b" not in out and "\u0085" not in out, repr(out)
-    assert "router: x31mred café | quality 1% (n=1, 7d)" in out, repr(out)   # multibyte text is kept
+    assert "\u009b" not in out and "\u0085" not in out and "café" not in out, repr(out)   # UX-19: not printed at all

@@ -1,7 +1,9 @@
 #!/bin/bash
 # Claude Code statusline — llm_router routing indicators
 #
-# Layout: 🤖 CC quota · ⏰ reset · 📂 cwd · 🧠 ctx [bar] · 💰 est. saved · ⚖ mix · 🛡 mode · health · 🔀 last
+# Layout: ONE row -- 🤖 CC quota · ⏰ reset · 📂 cwd · 🧠 ctx [bar] · 💰 savings · ⚖ mix · 🛡 mode ·
+# health · 🔀 last -- cut at the last whole segment that fits 120 columns. UX-POLISH-1 (UX-19): the snapshot and session-routing rows that used to follow
+# (343-384 columns, repeating row 1) moved to `llm-router status`.
 #
 # v10.1.5: Catppuccin Mocha palette + emoji icons + context bar, inspired by
 # AwesomeJun/CC-statusline. Truecolor (24-bit) ANSI — falls back gracefully
@@ -336,14 +338,14 @@ s_v="" s_written="" s_usage="" s_session_pct="" s_weekly_pct="" s_usage_stale=""
 s_ctx_human="" s_ctx_pct="" s_money="" s_mix_local="" s_mix_paid="" s_proxy_down=""
 s_mix_sub="" s_mix_unc="" s_mix_n="" s_mix_win="" s_money_n="" s_money_win="" s_helper_n="" s_money_unit=""
 s_mix_claude="" s_mix_other="" s_mix_cover=""
-s_money_m="" s_money_m_n="" s_snap="" s_snap_at="" s_route=""
+s_money_m="" s_money_m_n=""
 s_health="" s_last="" s_last_stale="" s_last_tok=""
 _seg_load() {
     s_v="" s_written="" s_usage="" s_session_pct="" s_weekly_pct="" s_usage_stale="" s_reset=""
     s_ctx_human="" s_ctx_pct="" s_money="" s_mix_local="" s_mix_paid="" s_proxy_down=""
     s_mix_sub="" s_mix_unc="" s_mix_n="" s_mix_win="" s_money_n="" s_money_win="" s_helper_n="" s_money_unit=""
     s_mix_claude="" s_mix_other="" s_mix_cover=""
-    s_money_m="" s_money_m_n="" s_snap="" s_snap_at="" s_route=""
+    s_money_m="" s_money_m_n=""
     s_health="" s_last="" s_last_stale="" s_last_tok=""
     [ -r "$_seg_file" ] || return 1
     local k v
@@ -365,8 +367,8 @@ _seg_load() {
             money_n) s_money_n="$v" ;;           money_win) s_money_win="$v" ;;
             helper_n) s_helper_n="$v" ;;         money_unit) s_money_unit="$v" ;;
             money_m) s_money_m="$v" ;;           money_m_n) s_money_m_n="$v" ;;
-            snap_line) s_snap="$v" ;;            snap_at) s_snap_at="$v" ;;
-            route_line) s_route="$v" ;;
+            # snap_line / snap_at / route_line (the former second and third rows) are in older caches and are
+            # ignored: UX-POLISH-1 (UX-19) prints one row, and `llm-router status` reads the snapshot itself.
         esac
     done < "$_seg_file"
     # Every value used in arithmetic or a numeric test must be digits only: the file
@@ -387,20 +389,6 @@ _seg_load() {
     _seg_int "$s_money_m_n" 9;   s_money_m_n="$_n"
     _seg_int "$s_helper_n" 9;    s_helper_n="$_n"
     case "$s_money_unit" in steps|calls) ;; *) s_money_unit="calls" ;; esac
-    _seg_int "$s_snap_at" 10;    s_snap_at="$_n"
-    # The snapshot line is printed, so it is data to clean: no control characters (an escape in the
-    # file must not reach the terminal), at most 400 characters. C0 and DEL, then C1 (U+0080-U+009F,
-    # UTF-8 C2 80-C2 9F; U+009B is CSI on some terminals) as bytes: in the C locale for the two
-    # patterns only (bash 3.2 has no \u escapes), then the caller's locale is back for the 400 cap.
-    _lc_set="${LC_ALL+x}" _lc_was="${LC_ALL-}"
-    LC_ALL=C
-    s_snap="${s_snap//[$'\001'-$'\037'$'\177']/}"
-    s_snap="${s_snap//$'\302'[$'\200'-$'\237']/}"
-    s_route="${s_route//[$'\001'-$'\037'$'\177']/}"
-    s_route="${s_route//$'\302'[$'\200'-$'\237']/}"
-    if [ -n "$_lc_set" ]; then LC_ALL="$_lc_was"; else unset LC_ALL; fi
-    s_snap="${s_snap:0:400}"
-    s_route="${s_route:0:300}"
     # A window label is printed, so only the ledger's own names pass (data, never code).
     case "$s_mix_win" in session|session~) ;; *) s_mix_win="" ;; esac
     case "$s_money_win" in today|session|24h|7d|month|lifetime) ;; *) s_money_win="" ;; esac
@@ -460,10 +448,11 @@ if [ "$s_usage" = "fallback" ]; then
 elif [ "$s_usage" = "ok" ] && [ -n "$s_session_pct" ]; then
     _pct_color "$s_session_pct"; s_color="$_c"
     _pct_color "${s_weekly_pct:-0}"; w_color="$_c"
-    # A ° marker when the displayed numbers are older than the TTL (a refresh is
-    # in flight, or the refresh chain is broken).
+    # A word marker when the displayed numbers are older than the TTL (a refresh is
+    # in flight, or the refresh chain is broken). UX-POLISH-1: the bare ° glyph had no
+    # legend anywhere in the line or in the docs, so it became a word.
     stale_marker=""
-    [ "$s_usage_stale" = "1" ] && stale_marker="${_DIM}°${_RESET}"
+    [ "$s_usage_stale" = "1" ] && stale_marker=" ${_DIM}(stale)${_RESET}"
     parts+=("🤖 ${s_color}${s_session_pct}%${_RESET}${_DIM}/5h${_RESET} ${w_color}${s_weekly_pct}%${_RESET}${_DIM}/wk${_RESET}${stale_marker}")
 fi
 
@@ -476,6 +465,7 @@ fi
 if [ -n "$session_cwd" ]; then
     dir_name="${session_cwd%/}"; dir_name="${dir_name##*/}"
     if [ -n "$dir_name" ] && [ "$dir_name" != "/" ]; then
+        [ "${#dir_name}" -gt 24 ] && dir_name="${dir_name:0:23}…"      # UX-19: a long name must not eat the row
         parts+=("📂 ${_BLUE}${dir_name}${_RESET}")
     fi
 fi
@@ -572,11 +562,12 @@ case "$s_health" in
 esac
 
 # ── 🔀 Last route (always shown) ─────────────────────────────────────────────
-# Persistent: always render the most recent route. A dim ° marker is appended
-# when the route is older than 5 min, matching the quota segment's stale cue.
+# Persistent: always render the most recent route. A dim "(stale)" marker is
+# appended when the route is older than 5 min, matching the quota segment's cue
+# (UX-POLISH-1: the bare ° glyph had no legend).
 if [ -n "$s_last" ]; then
     stale_marker=""
-    [ "$s_last_stale" = "1" ] && stale_marker="${_DIM}°${_RESET}"
+    [ "$s_last_stale" = "1" ] && stale_marker=" ${_DIM}(stale)${_RESET}"
     tok_seg=""
     [ -n "$s_last_tok" ] && tok_seg=" ${_DIM}${s_last_tok}${_RESET}"
     # n and window of the route count come from the ledger (the mix's session call): labelled rows (W8).
@@ -610,33 +601,74 @@ for i in "${!parts[@]}"; do
     result+="${parts[$i]}"
 done
 
+# ── UX-POLISH-1 (UX-19): ONE row, and it fits ────────────────────────────────
+# The second row (the five-field snapshot) and the third (session routing) are gone: 343-384
+# columns of text that repeated row 1 and wrapped to five lines at 80 columns. Their content
+# moved to `llm-router status` (the "This session" panel,
+# ui.status_premium.PremiumStatusCommand.render_session), which prints it with no width budget.
+# Row 1 keeps its segments, but a row wider than 120 columns drops whole segments, least useful
+# first (mix and helper counts, last route, directory, context, reset time and mode), and ends
+# with "+N more: llm-router status" naming where they went. The quota, the savings bound and the
+# health mark are never dropped. The width is measured with the colour escapes stripped (builtins
+# only, no process); each segment counts one extra column for its double-width icon, so the
+# estimate errs on the side of cutting early.
+_statusline_width() {                          # $1 = text; sets $_w (visible columns)
+    local t="$1" pre
+    while [[ "$t" == *$'\033['* ]]; do
+        pre="${t%%$'\033['*}"
+        t="${t#*$'\033['}"
+        t="${pre}${t#*m}"
+    done
+    _w=$(( ${#t} + 1 ))
+}
+_SL_MAX=120                                     # columns (UX-19)
+_widths=()
+_drop_class=()
+_total=0
+for i in "${!parts[@]}"; do
+    _seg="${parts[$i]}"
+    [ "$i" -gt 0 ] && _seg="${sep}${_seg}"
+    _statusline_width "$_seg"
+    _widths+=("$_w")
+    _total=$(( _total + _w ))
+    case "${parts[$i]}" in                      # 1 is dropped first; 0 is never dropped
+        "⚖"*|"🔧"*)  _drop_class+=(1) ;;
+        "🔀"*)       _drop_class+=(2) ;;
+        "📂"*)       _drop_class+=(3) ;;
+        "🧠"*)       _drop_class+=(4) ;;
+        "⏰"*|"🛡"*) _drop_class+=(5) ;;
+        *)           _drop_class+=(0) ;;
+    esac
+done
+_dropped=0
+if [ "$_total" -gt "$_SL_MAX" ]; then
+    _budget=$(( _SL_MAX - 32 ))                 # room for the " · +N more: llm-router status" tail
+    _gone=()
+    for _c in 1 2 3 4 5; do
+        [ "$_total" -le "$_budget" ] && break
+        for i in "${!parts[@]}"; do
+            if [ "${_drop_class[$i]}" = "$_c" ]; then
+                _gone[$i]=1
+                _total=$(( _total - ${_widths[$i]} ))
+                _dropped=$(( _dropped + 1 ))
+            fi
+        done
+    done
+    _kept=()
+    for i in "${!parts[@]}"; do
+        [ -n "${_gone[$i]:-}" ] || _kept+=("${parts[$i]}")
+    done
+    [ "$_dropped" -gt 0 ] && _kept+=("${_DIM}+${_dropped} more: llm-router status${_RESET}")
+    result=""
+    for i in "${!_kept[@]}"; do
+        if [ $i -gt 0 ]; then
+            result+="$sep"
+        fi
+        result+="${_kept[$i]}"
+    done
+fi
+
 printf '%s\n' "$result"
-
-# ── Second row: the per-session snapshot line (P35-2) ────────────────────────
-# Five fields, each with its n and window, pre-rendered by statusline_snapshot (the refresher above
-# wrote it into the kv file): this prints it and computes nothing. Past 15 minutes (900 s) of data
-# age, or with no stamp, the row reads n/a. No process: builtins only.
-_snap_age=999999
-[ -n "$s_snap_at" ] && [ "$_now" -gt 0 ] && _snap_age=$(( _now - s_snap_at ))
-if [ -n "$s_snap" ]; then
-    if [ "$_snap_age" -ge 0 ] && [ "$_snap_age" -le 900 ]; then
-        printf '%s\n' "${_DIM}${s_snap}${_RESET}"
-    else
-        printf '%s\n' "${_DIM}n/a${_RESET}"
-    fi
-fi
-
-# ── Third row: the session routing row (this PR) ─────────────────────────────
-# "routed X% (n/N calls, session) · local accepted Y% (a/b attempts, session)", pre-rendered by the refresher next to the
-# snapshot (statusline_snapshot.routing_line) and cleaned above like the snapshot line. It is gated by the
-# snapshot's own data time: past 15 minutes (900 s) or with no stamp it reads n/a, never a stale share.
-if [ -n "$s_route" ]; then
-    if [ "$_snap_age" -ge 0 ] && [ "$_snap_age" -le 900 ]; then
-        printf '%s\n' "${_DIM}${s_route}${_RESET}"
-    else
-        printf '%s\n' "${_DIM}routed n/a (session) · local accepted n/a (session)${_RESET}"
-    fi
-fi
 
 # both: the fast line goes second. Its stdin is /dev/null (the full part above
 # already consumed the session JSON); the tick reads caches only and never waits.

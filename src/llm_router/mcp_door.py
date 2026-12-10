@@ -50,6 +50,7 @@ from __future__ import annotations
 import asyncio
 import math
 import os
+import re
 import time
 import traceback
 from contextvars import ContextVar
@@ -84,8 +85,6 @@ class AttemptCapExceeded(Exception):
                          "per-attempt cap of the MCP deadline")
         self.model = model
         self.cap_s = cap_s
-
-_MAX_MESSAGE_CHARS = 2000
 
 
 class _CallState:
@@ -183,7 +182,7 @@ def stale_text(reason: str, exc: BaseException, tried: list[str]) -> str:
         f"llm-router error: this MCP server is running code from before the last update "
         f"({reason}), which can make a tool crash like this. Reconnect it with /mcp "
         f"(or restart Claude Code) and retry.\n"
-        + error_text(exc, tried).replace("llm-router error:", "original error:", 1)
+        + "\n".join(_error_lines(exc, tried)).replace("llm-router error:", "original error:", 1)
     )
 
 
@@ -297,20 +296,93 @@ def _tool_crash(exc: BaseException) -> BaseException | None:
     return None
 
 
-def error_text(exc: BaseException, tried: list[str]) -> str:
-    """``llm-router error: <ExceptionType>: <message>`` (+ ``tried: ...`` when known).
+#: UX-25: a provider library's own exception text (litellm's, with its docs URL and "Give Feedback"
+#: footer) is a wall of someone else's internals. It is replaced, line by line, by the short cause it
+#: stands for. The first match wins; the last entry is the catch-all.
+_PROVIDER_CAUSES: tuple[tuple[str, str], ...] = (
+    ("ContextWindowExceeded", "the prompt is larger than the model's context window"),
+    ("AuthenticationError", "the provider rejected the API key"),
+    ("PermissionDenied", "the provider denied access to the model"),
+    ("RateLimitError", "the provider rate-limited the call"),
+    ("NotFoundError", "the provider does not know that model"),
+    ("BadRequestError", "the provider rejected the request"),
+    ("Timeout", "the provider timed out"),
+    ("APIConnectionError", "the provider could not be reached"),
+    ("ServiceUnavailable", "the provider is unavailable"),
+    ("InternalServerError", "the provider failed internally"),
+)
+_PROVIDER_SIGNATURE = re.compile(r"litellm\.(\w+)|docs\.litellm\.ai|BerriAI/litellm|Provider List", re.I)
+#: The router's own remedy sentence ("Run `llm_router_status(...)` to see circuit breaker status, or
+#: `llm-router doctor` ..."): the door ends every error with one remedy line, so the router's copy is dropped.
+_ROUTER_REMEDY = re.compile(r"\s*Run `[^`]*` to see circuit breaker status, or `llm-router doctor` to diagnose all issues\.?")
+_HEADLINE_CHARS = 200
+_CAUSE_CHARS = 700
 
-    The message is secret-scrubbed before it reaches the client. F4's ``neutralise()``
-    (tool-call text) is to be applied here too once #530 merges (D-154 follow-up)."""
+#: The one remedy every door error ends with. ``view="health"`` is the health view of ``llm_router_status``
+#: (the bare call lands on the savings view); ``llm-router doctor`` is the terminal equivalent.
+REMEDY = 'next: llm_router_status(view="health") shows provider and breaker state; `llm-router doctor` in a terminal'
+
+
+def _provider_cause(line: str) -> str:
+    """A line carrying a provider library's exception text, reduced to what it means."""
+    m = _PROVIDER_SIGNATURE.search(line)
+    if m is None:
+        return line
+    kind = next((c for k, c in _PROVIDER_CAUSES if k.lower() in line.lower()), "the provider returned an error")
+    head = line[:m.start()].rstrip()
+    head = re.sub(r"\s*(?:litellm\.)?\w*(?:Error|Exception)\s*:?\s*$", "", head).rstrip()
+    return (head + " " if head else "") + kind
+
+
+def _clean_lines(message: str) -> list[str]:
+    """The message as short distinct lines: provider text mapped to its cause, the router's own remedy
+    sentence and any line that only repeats an earlier one removed."""
+    message = _ROUTER_REMEDY.sub("", message)
+    seen: set[str] = set()
+    out: list[str] = []
+    for raw in message.splitlines():
+        line = raw.rstrip()
+        if not line.strip():
+            continue
+        if re.fullmatch(r"\s*(?:Give Feedback / Get Help|Provider List|LiteLLM Retried).*", line):
+            continue
+        line = _provider_cause(line)
+        key = line.strip().lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(line)
+    return out
+
+
+def _error_lines(exc: BaseException, tried: list[str]) -> list[str]:
+    """Headline, then the cause, then the models tried. The headline is the first line of the message
+    (cut at ``_HEADLINE_CHARS``); the cause is everything after it, once, on one line."""
     from llm_router.secret_scrubber import scrub_text
 
-    message = scrub_text(str(exc)).strip() or "(no message)"
-    if len(message) > _MAX_MESSAGE_CHARS:
-        message = message[:_MAX_MESSAGE_CHARS] + " ..."
-    text = f"llm-router error: {type(exc).__name__}: {message}"
+    lines = _clean_lines(scrub_text(str(exc)).strip()) or ["(no message)"]
+    head = lines[0].strip()
+    if len(head) > _HEADLINE_CHARS:
+        head = head[:_HEADLINE_CHARS].rstrip() + " ..."
+    out = [f"llm-router error: {type(exc).__name__}: {head}"]
+    if len(lines) > 1:
+        cause = " | ".join(part.strip() for part in lines[1:])
+        if len(cause) > _CAUSE_CHARS:
+            cause = cause[:_CAUSE_CHARS].rstrip() + " ..."
+        out.append("cause: " + cause)
     if tried:
-        text += "\ntried: " + ", ".join(tried)
-    return text
+        out.append("tried: " + ", ".join(tried))
+    return out
+
+
+def error_text(exc: BaseException, tried: list[str]) -> str:
+    """``llm-router error: <ExceptionType>: <headline>``, then ``cause:``, ``tried:`` and ``next:``.
+
+    UX-25: one headline line, then the cause once (the router's chain summary used to repeat the last
+    error, and a provider library's exception text arrived whole, docs URL included), then a remedy
+    that names the health view. The message is secret-scrubbed before it reaches the client. F4's
+    ``neutralise()`` (tool-call text) is to be applied here too once #530 merges (D-154 follow-up)."""
+    return "\n".join(_error_lines(exc, tried) + [REMEDY])
 
 
 def deadline_text(limit: float, tried: list[str]) -> str:

@@ -196,6 +196,17 @@ def _ungrounded(text: str, sep: str) -> list[str]:
 
 # -- surface 1: statusline (segments compute into the kv cache, then the shell renders) ---------
 
+def _wide_script(six) -> Path:
+    """The shipped shell with its width budget lifted (UX-19 cuts a row wider than 120 columns, and
+    this fixture's row is wider). These tests check what each SEGMENT says, not the cut; the cut is
+    tested in tests/test_ux_mcp_doc_polish.py against the real script."""
+    src = (HOOKS / "statusline-command.sh").read_text(encoding="utf-8")
+    assert "_SL_MAX=120" in src, "the width constant moved: update this helper"
+    dst = Path(six.home) / "statusline-wide.sh"
+    dst.write_text(src.replace("_SL_MAX=120", "_SL_MAX=9999", 1), encoding="utf-8")
+    return dst
+
+
 def _statusline(six) -> str:
     from llm_router import statusline_segments as ss
 
@@ -204,7 +215,7 @@ def _statusline(six) -> str:
     seg["written"] = str(int(REAL_TIME()))
     ss.write_cache(state, "s-main", seg)
     stdin = json.dumps({"session_id": "s-main", "cwd": "/fixture/proj", "model": {"id": "fixture"}})
-    r = subprocess.run(["bash", str(HOOKS / "statusline-command.sh")], input=stdin, env=six.env,
+    r = subprocess.run(["bash", str(_wide_script(six))], input=stdin, env=six.env,
                        capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr
     return ANSI.sub("", r.stdout).strip()

@@ -89,7 +89,9 @@ class TestStepTwoFrontDoorCarriesTheTaskArgument:
         for logical, door in DEPRECATED_TOOLS.items():
             call = resolve(logical, "consolidated")
             if call.name != "llm":
-                assert call.pinned == (), (
+                # UX-POLISH-1: the only pin a non-``llm`` door may carry is the status
+                # door's ``view`` (a forwarded status call takes no ``task`` keyword).
+                assert all(k == "view" for k, _ in call.pinned), (
                     f"{logical} -> {call.name} must not carry a task pin"
                 )
 

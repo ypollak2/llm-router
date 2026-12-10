@@ -289,8 +289,8 @@ MIGRATE_USAGE_ROUTING_OVERHEAD = [
     "ALTER TABLE claude_usage ADD COLUMN routing_overhead_usd REAL NOT NULL DEFAULT 0.0",
     "ALTER TABLE usage ADD COLUMN routing_overhead_usd REAL NOT NULL DEFAULT 0.0",
 ]
-"""v9.2.2 — capture the classifier + Ollama call cost so realized savings
-(gross_saved - routing_overhead) can be reported alongside the gross number."""
+"""v9.2.2 — capture the classifier + Ollama call cost so the overhead can be
+subtracted from the gross number before anything is reported (UX-POLISH-1)."""
 
 
 MIGRATE_CLAUDE_USAGE_ADD_SAVINGS = [

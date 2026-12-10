@@ -1,11 +1,11 @@
 """Tool slim mode — tiered tool registration for token budget management.
 
-The full surface contains 71 tools. Slim mode registers only the tools appropriate
+The full surface contains 68 tools. Slim mode registers only the tools appropriate
 for the active tier to reduce the per-session tool-schema token budget.
 
 Three tiers (controlled via LLM_ROUTER_SLIM env var):
   off      — all tools registered (default, backward-compatible)
-  routing  — 12 core routing + admin tools (recommended for most users)
+  routing  — 17 core routing + admin tools (recommended for most users)
   core     — 4 essential tools only (maximum token savings)
 
 Usage in server.py:

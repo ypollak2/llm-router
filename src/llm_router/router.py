@@ -4726,9 +4726,17 @@ async def _dispatch_model_loop(
     # a model WAS tried and failed, so this is not the no-provider refusal), with one fixed clause when the block
     # removed an emergency entry.
     _sub_note = f" {_sub_prefix}* was not tried: the named model is blocked in subscription mode." if _sub_dropped else ""
+    # UX-25: the last chain row IS the last error, so printing both showed one message twice (a
+    # 300-character memory-guard text twice in a row). When the chain ends with it, "Last error:"
+    # names the type and points at that row; with no matching row the full text stays.
+    _last_row = f"{type(last_error).__name__}: {last_error}" if last_error is not None else ""
+    if chain_errors and chain_errors[-1][1] == _last_row:
+        _last_clause = f"{type(last_error).__name__} (failure {len(chain_errors)} below)"
+    else:
+        _last_clause = str(last_error)
     raise RuntimeError(
         f"All models failed for {task_type.value}/{profile.value}.{_sub_note} "
-        f"Last error: {last_error}.{chain_summary}{setup_hint}"
+        f"Last error: {_last_clause}.{chain_summary}{setup_hint}"
     ) from last_error  # LC-12g: llm_text_job reads an OverflowSwitchRefused cause
 
 
