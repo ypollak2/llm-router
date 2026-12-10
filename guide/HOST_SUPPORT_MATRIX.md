@@ -1,10 +1,3 @@
-**Why one config (expected, not verified):** Hermes Desktop is the official Nous Research Electron app for
-the same agent. Per the `hermes_cli` source of hermes-agent 0.19.0 (read 2026-12-10), `hermes desktop` builds
-and launches it against `hermes serve`, and every Hermes process resolves `get_hermes_home()` and reads
-`load_config()` (`hermes_cli/main.py`, `hermes_constants.py`). Desktop's own code was not read and the app was
-not run, so that it shares this config is an inference. The community app `fathah/hermes-desktop` is a
-different project and was not examined.
-
 # LLM Router — Host Support Matrix
 
 This page documents **exactly which features work where**, without sugar-coating limitations. Pick your editor, know what you get.
@@ -253,10 +246,12 @@ pi mcp list        # llm_router: connected
 | Hermes Agent | `llm-router install --host hermes` | `pre_llm_call` adds a route hint; `pre_tool_call` holds `web_search`, `web_extract` and `delegate_task` (`hard`/`strict`: also `terminal`, `execute_code`, `write_file`, `patch`) until a routing door call carries the request | `hermes mcp test llm_router` connected and listed the tools, hermes-agent 0.19.0 (PyPI) in an isolated prefix with a temp HOME, 2026-12-09, one run (`tests/test_hermes_host.py`) | **unmeasured** |
 | Hermes Desktop | same config as Hermes Agent (expected, not verified) | same hooks | **unmeasured**: GUI not launched, Desktop code not read | **unmeasured** |
 
-**Why one config:** Hermes Desktop is the official Nous Research Electron app for the same agent
-(`hermes desktop` builds and launches it; it talks to `hermes serve`). Both resolve `get_hermes_home()` and
-read `load_config()` (`hermes_cli/main.py`, `hermes_constants.py` in hermes-agent 0.19.0). The community
-app `fathah/hermes-desktop` is a different project and was not examined.
+**Why one config (expected, not verified):** Hermes Desktop is the official Nous Research Electron app for
+the same agent. Per the `hermes_cli` source of hermes-agent 0.19.0 (read 2026-12-10), `hermes desktop` builds
+and launches it against `hermes serve`, and every Hermes process resolves `get_hermes_home()` and reads
+`load_config()` (`hermes_cli/main.py`, `hermes_constants.py`). Desktop's own code was not read and the app was
+not run, so that it shares this config is an inference. The community app `fathah/hermes-desktop` is a
+different project and was not examined.
 
 **Limitations:**
 - The MCP server needs the `[mcp]` extra of hermes-agent (`pip install "hermes-agent[mcp]"`).
