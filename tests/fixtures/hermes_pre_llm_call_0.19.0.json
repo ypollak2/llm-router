@@ -1,0 +1,18 @@
+{
+  "hook_event_name": "pre_llm_call",
+  "tool_name": null,
+  "tool_input": null,
+  "session_id": "20261209_101010_ab12cd",
+  "cwd": "/work/project",
+  "extra": {
+    "task_id": "t1",
+    "turn_id": "turn-1",
+    "user_message": "Explain how the TCP three-way handshake works and why each step is needed",
+    "conversation_history": [],
+    "is_first_turn": true,
+    "model": "anthropic/claude-sonnet-4.6",
+    "platform": "cli",
+    "sender_id": "",
+    "telemetry_schema_version": 1
+  }
+}

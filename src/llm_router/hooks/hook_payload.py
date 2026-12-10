@@ -150,6 +150,62 @@ def tool_output(payload: dict) -> str:
     return out
 
 
+# ── Host dialects: lifecycle hooks that are not Claude Code's ────────────────
+#
+# Hermes Agent runs a ``hooks:`` command per event (agent/shell_hooks.py). It
+# writes ONE JSON object to stdin: ``hook_event_name``, ``tool_name``,
+# ``tool_input`` (the tool args; null for non-tool events), ``session_id``,
+# ``cwd`` and an ``extra`` object holding every other kwarg of the event. For
+# ``pre_llm_call`` the user's text is ``extra.user_message``; there is no
+# top-level ``prompt``. It reads ONE JSON object from stdout: ``{"context": str}``
+# injects text into the turn's user message (``pre_llm_call``), and
+# ``{"action": "block", "message": str}`` vetoes a ``pre_tool_call`` (the
+# Claude-Code spelling ``{"decision": "block", "reason": ...}`` is also accepted
+# by Hermes 0.19.0 and v1.0.0, but only the canonical one is written here).
+# Fixtures captured from that source: tests/fixtures/hermes_*.json.
+
+DIALECT_HERMES = "hermes"
+_DIALECTS = (DIALECT_HERMES,)
+
+
+def normalize(payload: dict, dialect: str = DIALECT_HERMES) -> dict:
+    """One host-neutral view of a lifecycle payload.
+
+    Returns ``event``, ``session_id``, ``prompt``, ``tool_name`` (the host's own
+    spelling, MCP prefix kept: Hermes names MCP tools ``mcp__<server>__<tool>``),
+    ``tool_input`` (a dict) and ``cwd``. A missing key is an empty value, never an
+    exception. An unknown dialect raises: reading Hermes keys out of another
+    host's payload would return empties forever and fail silently.
+    """
+    if dialect not in _DIALECTS:
+        raise ValueError(f"unknown hook dialect {dialect!r}; expected one of {', '.join(_DIALECTS)}")
+    if not isinstance(payload, dict):
+        payload = {}
+    extra = payload.get("extra") if isinstance(payload.get("extra"), dict) else {}
+    message = extra.get("user_message")
+    args = payload.get("tool_input")
+    name = payload.get("tool_name")
+    return {
+        "event": str(payload.get("hook_event_name") or ""),
+        "session_id": str(payload.get("session_id") or ""),
+        "prompt": message if isinstance(message, str) else "",
+        "tool_name": name if isinstance(name, str) else "",
+        "tool_input": args if isinstance(args, dict) else {},
+        "cwd": str(payload.get("cwd") or ""),
+    }
+
+
+def render(kind: str, text: str, dialect: str = DIALECT_HERMES) -> dict:
+    """The stdout object for ``kind`` ``"context"`` (inject text) or ``"block"`` (veto a tool)."""
+    if dialect not in _DIALECTS:
+        raise ValueError(f"unknown hook dialect {dialect!r}; expected one of {', '.join(_DIALECTS)}")
+    if kind == "context":
+        return {"context": text}
+    if kind == "block":
+        return {"action": "block", "message": text}
+    raise ValueError(f"unknown hook response kind {kind!r}; expected 'context' or 'block'")
+
+
 # ── Untrusted-text neutralisation ────────────────────────────────────────────
 #
 # Tag-shaped: `<` immediately followed by `/` or a letter is what makes text

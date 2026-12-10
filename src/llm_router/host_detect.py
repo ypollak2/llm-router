@@ -46,6 +46,8 @@ _HOSTS: dict[str, tuple[str, str]] = {
     # Qwen Code: `llm-router install --host qwen-code` merges into ~/.qwen/settings.json.
     "qwen-code": ("qwen", ".qwen"),
     "kimi": ("kimi", ".kimi"),
+    # Hermes Agent and Hermes Desktop share ~/.hermes; wired only by `install --host hermes`.
+    "hermes": ("hermes", ".hermes"),
 }
 
 

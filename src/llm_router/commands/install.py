@@ -352,7 +352,9 @@ def _after_plain_install(args: list[str]) -> int:
 # README headline uses `--host claude-code` / `claude-desktop`, neither of
 # which is a distinct snippet: claude-code IS the default LLM Router install
 # target, and claude-desktop maps onto the existing `desktop` snippet.
-_HOST_ALIASES = {"claude-desktop": "desktop", "claude_desktop": "desktop", "qwen": "qwen-code", "droid": "factory"}
+_HOST_ALIASES = {"claude-desktop": "desktop", "claude_desktop": "desktop", "qwen": "qwen-code", "droid": "factory",
+                 # Hermes Desktop is the same agent with a window; one ~/.hermes/config.yaml.
+                 "hermes-agent": "hermes", "hermes-desktop": "hermes"}
 
 # Hosts the README lists as planned: `--host <id>` reports the reason and exits
 # 2, and auto-detect reports them instead of skipping them silently (v16 P0.4).
@@ -1361,6 +1363,12 @@ Written from Factory's docs; not yet measured inside a real Droid session.
 Adds mcpServers.llm_router to ~/.pi/agent/mcp.json; other servers are kept.
 The end-of-turn line on Pi is planned in 16.1.
 """,
+
+    "hermes": """\
+{bold}Hermes Agent / Hermes Desktop (Nous Research){reset}  (MCP server + hooks)
+Adds mcp_servers.llm_router and the pre_llm_call / pre_tool_call hooks to ~/.hermes/config.yaml
+(a .llm-router.bak copy is kept; YAML comments are not preserved). Needs `hermes-agent[mcp]`.
+""",
 }
 
 
@@ -2168,6 +2176,13 @@ def uninstall_host_integrations() -> list[str]:
     except Exception as e:  # noqa: BLE001 — one host must never abort the rest
         actions.append(f"  copilot-cli hooks cleanup skipped: {e}")
 
+    try:
+        from llm_router.hosts import hermes
+
+        actions += hermes.uninstall()
+    except Exception as e:  # noqa: BLE001 — one host must never abort the rest
+        actions.append(f"  host cleanup skipped for Hermes: {e}")
+
     # Gemini CLI extension directory (whole llm_router extension).
     try:
         ext_dir = home / ".gemini" / "extensions" / "llm_router"
@@ -2963,6 +2978,12 @@ def pi_row() -> dict:
     return row
 
 
+def _install_hermes_files() -> list[str]:
+    from llm_router.hosts import hermes
+
+    return hermes.install()
+
+
 def _install_copilot_cli_files() -> list[str]:
     """Write GitHub Copilot CLI config files and return a list of actions taken."""
     actions: list[str] = []
@@ -3132,6 +3153,7 @@ def _install_host(host: str, mode: str = "auto") -> None:
         "windsurf":   (_install_windsurf_files,     f"Restart Windsurf and run {route_tool('llm_savings')} to verify."),
         "qwen-code":  (_install_qwen_code_files,    f"Restart Qwen Code and run `qwen mcp list` (llm_router: Connected); then {route_tool('llm_savings')}."),
         "pi":         (_install_pi_files,           "Run `pi mcp list` to verify (llm_router: connected), then /reload in Pi."),
+        "hermes":     (_install_hermes_files,       "Run `hermes mcp test llm_router`, then restart Hermes (and Hermes Desktop)."),
     }
 
     pi_failed = False
@@ -3141,6 +3163,12 @@ def _install_host(host: str, mode: str = "auto") -> None:
             from llm_router import host_detect
             if not host_detect.detect_hosts()["pi"].present:
                 print("  pi: not detected (no `pi` binary, no ~/.pi); skipped\n")
+                print("─" * min(w, 70))
+                continue
+        if h == "hermes" and host == "all":
+            from llm_router.hosts import hermes as _hermes
+            if not (shutil.which("hermes") or _hermes.hermes_home().is_dir()):
+                print("  hermes: not detected (no `hermes` binary, no ~/.hermes); skipped\n")
                 print("─" * min(w, 70))
                 continue
         if h in _FILE_WRITERS:

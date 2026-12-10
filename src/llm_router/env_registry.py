@@ -688,6 +688,8 @@ ENV_REGISTRY: dict[str, tuple[str, str, int]] = {
     "CLAUDE_CODE_PATH": ("external_tool", "claude_agent.py", 1),
     # Codex's own state directory; codex_meter.py reads the rollouts under it (read-only) for the Plus meter.
     "CODEX_HOME": ("external_tool", "codex_meter.py", 1),
+    # Hermes Agent's own home directory; hosts/hermes.py writes config.yaml under it (as get_hermes_home does).
+    "HERMES_HOME": ("external_tool", "hosts/hermes.py", 1),
     # P0.13: the project root llm_act may write in, when the MCP client sends no roots.
     "CLAUDE_PROJECT_DIR": ("external_tool", "tools/agentic.py", 1),
     "CLAUDE_CODE_SESSION_ID": ("external_tool", "hooks/agent-depth-release.py", 3),
