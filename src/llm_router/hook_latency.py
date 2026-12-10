@@ -273,7 +273,7 @@ def detect_host(script: str) -> str | None:
     """The CLI that ran this hook process, or None when nothing says.
 
     In order: the installed name (``install`` copies ``auto-route.py`` to
-    ``codex-auto-route.py`` / ``gemini-cli-auto-route.py``); a ``.codex`` / ``.gemini``
+    ``codex-auto-route.py`` / ``gemini-cli-auto-route.py`` / ``droid-auto-route.py``); a ``.codex`` / ``.gemini``
     directory in the script's path (Codex caches plugins under ``~/.codex/plugins``); the
     plugin root the host exported (``CODEX_PLUGIN_ROOT`` / ``CLAUDE_PLUGIN_ROOT``) when it
     contains the script; Claude Code's own environment (``CLAUDE_CODE_ENTRYPOINT``,
@@ -287,6 +287,8 @@ def detect_host(script: str) -> str | None:
         return "codex"
     if name.startswith("gemini"):
         return "gemini"
+    if name.startswith("droid-"):
+        return "droid"
     parts = {p.lower() for p in path.replace("\\", "/").split("/")}
     if ".codex" in parts:
         return "codex"

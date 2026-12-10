@@ -352,7 +352,7 @@ def _after_plain_install(args: list[str]) -> int:
 # README headline uses `--host claude-code` / `claude-desktop`, neither of
 # which is a distinct snippet: claude-code IS the default LLM Router install
 # target, and claude-desktop maps onto the existing `desktop` snippet.
-_HOST_ALIASES = {"claude-desktop": "desktop", "claude_desktop": "desktop", "qwen": "qwen-code"}
+_HOST_ALIASES = {"claude-desktop": "desktop", "claude_desktop": "desktop", "qwen": "qwen-code", "droid": "factory"}
 
 # Hosts the README lists as planned: `--host <id>` reports the reason and exits
 # 2, and auto-detect reports them instead of skipping them silently (v16 P0.4).
@@ -471,7 +471,7 @@ def _run_install(flags: list[str]) -> InstalledHosts | None:
 #: install, so the "wire one with --host" hint would be wrong for them.
 _NOT_GLOBALLY_WIRABLE = {
     "windsurf": "its config is per project; run `llm-router install --host windsurf` inside each project",
-    "factory": "install the plugin with `factory plugin install ypollak2/llm_router`",
+    "factory": "run `llm-router install --host factory` (writes ~/.factory/mcp.json and hooks.json)",
 }
 
 
@@ -1338,7 +1338,10 @@ product with hooks: use `llm-router install --host copilot-cli`.
 """,
 
     "factory": """\
-{bold}Factory Droid{reset}  — writing config files…
+{bold}Factory Droid{reset}  (alias: droid) — MCP server + routing hooks in ~/.factory
+Merges mcpServers.llm_router into ~/.factory/mcp.json and UserPromptSubmit +
+PreToolUse entries into ~/.factory/hooks.json; other entries are kept.
+Written from Factory's docs; not yet measured inside a real Droid session.
 """,
 
     "vscode": """\
@@ -2173,6 +2176,14 @@ def uninstall_host_integrations() -> list[str]:
             actions.append(f"✓ Removed Gemini CLI extension dir {ext_dir}")
     except Exception as e:  # noqa: BLE001
         actions.append(f"  gemini extension cleanup skipped: {e}")
+
+    # Factory Droid: MCP entry, hooks.json entries and copied hook scripts.
+    try:
+        from llm_router import droid_host
+
+        actions += droid_host.uninstall()
+    except Exception as e:  # noqa: BLE001
+        actions.append(f"  factory cleanup skipped: {e}")
 
     # Cursor routing-rules file llm_router authored.
     try:
@@ -3021,18 +3032,10 @@ def _install_trae_files() -> list[str]:
 
 
 def _install_factory_files() -> list[str]:
-    """Factory Droid uses .claude-plugin/ format natively — just confirm it's present."""
-    import pathlib
+    """Factory Droid: MCP server + routing hooks in ~/.factory (see llm_router.droid_host)."""
+    from llm_router import droid_host
 
-    actions: list[str] = []
-    plugin_dir = pathlib.Path(__file__).parent.parent.parent.parent / ".factory-plugin"
-    if plugin_dir.exists():
-        actions.append("✓ .factory-plugin/ manifest present — Factory Droid will auto-load it")
-        actions.append("  Install via: factory plugin install ypollak2/llm_router")
-    else:
-        actions.append("  .factory-plugin/ not found in repo root — run from the llm_router repo dir")
-    actions.append("  Or install .claude-plugin/ directly: factory plugin install ypollak2/llm_router")
-    return actions
+    return droid_host.install()
 
 
 def _install_vscode_files() -> list[str]:
@@ -3123,7 +3126,7 @@ def _install_host(host: str, mode: str = "auto") -> None:
         "copilot-cli":(lambda: _install_copilot_cli_files() + _copilot_cli_hooks.install(),  "Restart Copilot CLI; hooks load from ~/.copilot/hooks (or $COPILOT_HOME/hooks). Not yet measured in a live Copilot session."),
         "openclaw":   (_install_openclaw_files,     f"Restart OpenClaw and run {route_tool('llm_savings')} to verify."),
         "trae":       (_install_trae_files,         f"Restart Trae IDE and run {route_tool('llm_savings')} to verify."),
-        "factory":    (_install_factory_files,      "Run: factory plugin install ypollak2/llm_router"),
+        "factory":    (_install_factory_files,      "Droid reloads hooks live; `/hooks` and `/mcp` in Droid show what was added."),
         "vscode":     (_install_vscode_files,       "Restart VS Code and enable MCP in Copilot settings."),
         "cursor":     (_install_cursor_files,       f"Restart Cursor and run {route_tool('llm_savings')} to verify."),
         "windsurf":   (_install_windsurf_files,     f"Restart Windsurf and run {route_tool('llm_savings')} to verify."),

@@ -23,6 +23,7 @@ This page documents **exactly which features work where**, without sugar-coating
 - *Codex: the prompt-routing hook (`UserPromptSubmit`) is installed and on by default; tool-call enforcement (`PreToolUse`) is not — `hosts/events.py:routing_ready("codex")` is False until its payload keys are verified*
 - *Gemini CLI: the prompt-routing hook (`UserPromptSubmit`) is installed and on by default; tool-call enforcement (`PreToolUse`) is not implemented — `hosts/events.py:routing_ready("gemini-cli")` is False*
 - †*Qwen Code: push + pull (`llm-router install --host qwen-code`). Hook firing verified with a stub model on qwen-code 0.29.7 (prompt hint delivered as `additionalContext`, `PreToolUse` ran); routing quality on real Qwen model turns is unmeasured, and there is no PostToolUse/Stop telemetry for it yet*
+- *Factory Droid (`llm-router install --host factory`, alias `droid`): install + hooks shipped from docs; unmeasured (needs Factory login). Writes `~/.factory/mcp.json` and `~/.factory/hooks.json` (`UserPromptSubmit` routing context, `PreToolUse` enforcement via a tool-name adapter); Droid was not run, so no routing or enforcement result inside Droid is claimed*
 - *VS Code/Cursor: Manual routing via MCP tools, no automatic native-turn hooks
 - **Manual analytics requires running `llm-router snapshot` periodically
 
@@ -41,6 +42,7 @@ it, **🔜** means we haven't built it.
 | Gemini CLI | `UserPromptSubmit` | yes | shipped |
 | Qwen Code | `UserPromptSubmit` (+ `PreToolUse` deny) | yes | shipped (`llm-router install --host qwen-code`); firing verified with a stub model, routing quality unmeasured |
 | GitHub Copilot CLI | `sessionStart` (context) + `preToolUse` (deny); `userPromptSubmitted` output is dropped by the CLI | `preToolUse` only (`permissionDecision: "deny"`) | hooks shipped (`llm-router install --host copilot-cli` writes `~/.copilot/hooks/llm-router.json`), unmeasured (needs Copilot login); door-call release unmeasured (Copilot's MCP tool-name form is assumed); contract from docs.github.com/en/copilot/reference/hooks-configuration, read 2026-12-10 |
+| Factory Droid | `UserPromptSubmit` | yes — `{"decision":"block"}` | install + hooks shipped from docs; unmeasured (needs Factory login) |
 
 Codex hooks are enabled by default and its `PreToolUse` can additionally
 *rewrite* tool arguments via `updatedInput`, which the Claude Code path cannot.
@@ -370,6 +372,7 @@ Automatic session tracking logs every routing decision for analytics. Manual tra
 | Claude Code | — | — | — | Hooks catch every decision |
 | Codex CLI | — | — | — | Prompt hook routes; tool calls not enforced |
 | Gemini CLI | — | — | — | Prompt hook installed; tool-call enforcement not implemented |
+| Factory Droid | — | — | — | `llm-router install --host factory` writes `~/.factory/mcp.json` + `hooks.json` (prompt hook + `PreToolUse` enforcement); built from Factory's docs, unmeasured (needs Factory login) |
 | Pi (pi.dev) | — | — | — | Not installable today |
 | VS Code/Cursor | — | — | — | Only when you invoke tools |
 | Terminal dashboard | — | — | — | Read-only—no active routing |
