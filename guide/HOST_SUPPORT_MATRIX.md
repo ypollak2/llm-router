@@ -42,7 +42,7 @@ it, **🔜** means we haven't built it.
 | Gemini CLI | `UserPromptSubmit` | yes | shipped |
 | Qwen Code | `UserPromptSubmit` (+ `PreToolUse` deny) | yes | shipped (`llm-router install --host qwen-code`); firing verified with a stub model, routing quality unmeasured |
 | GitHub Copilot CLI | `sessionStart` (context) + `preToolUse` (deny); `userPromptSubmitted` output is dropped by the CLI | `preToolUse` only (`permissionDecision: "deny"`) | hooks shipped (`llm-router install --host copilot-cli` writes `~/.copilot/hooks/llm-router.json`), unmeasured (needs Copilot login); door-call release unmeasured (Copilot's MCP tool-name form is assumed); contract from docs.github.com/en/copilot/reference/hooks-configuration, read 2026-12-10 |
-| Factory Droid | `UserPromptSubmit` | yes — `{"decision":"block"}` | install + hooks shipped from docs; unmeasured (needs Factory login) |
+| Factory Droid | `UserPromptSubmit` | per docs, untested | install + hooks shipped from docs; unmeasured (needs Factory login) |
 
 Codex hooks are enabled by default and its `PreToolUse` can additionally
 *rewrite* tool arguments via `updatedInput`, which the Claude Code path cannot.

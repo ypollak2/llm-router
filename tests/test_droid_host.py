@@ -212,6 +212,29 @@ def test_the_adapter_is_what_makes_execute_count(home):
     assert raw.stdout.strip() == ""
 
 
+def test_pretool_hard_block_is_one_json_object_and_logged(home):
+    """Droid's contract: exactly one JSON object on stdout for a hard violation."""
+    droid_host.install()
+    _pending(home, "sess-droid-hard")
+    r = _run_registered(home, "PreToolUse", _pre("sess-droid-hard", "Execute", {"command": "rm -rf /tmp/scratch"}),
+                        LLM_ROUTER_ENFORCE="hard")
+    assert r.returncode == 0, r.stderr
+    out = json.loads(r.stdout)  # exactly one JSON object, as Droid's contract needs
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert "BLOCKED" in (home / ".llm-router" / "enforcement.log").read_text()
+
+
+def test_pretool_soft_violation_is_logged_and_allowed(home):
+    """Soft mode: violation is logged but the tool is allowed (empty stdout)."""
+    droid_host.install()
+    _pending(home, "sess-droid-soft")
+    r = _run_registered(home, "PreToolUse", _pre("sess-droid-soft", "Execute", {"command": "rm -rf /tmp/scratch"}),
+                        LLM_ROUTER_ENFORCE="soft")
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == ""  # allowed: no JSON deny object
+    assert "VIOLATION" in (home / ".llm-router" / "enforcement.log").read_text()
+
+
 def test_pretool_allows_the_routing_door_and_without_pending(home):
     droid_host.install()
     r = _run_registered(home, "PreToolUse", _pre("sess-droid-3", "Execute", {"command": "ls"}),
@@ -242,6 +265,26 @@ def test_prompt_hook_stdout_is_one_json_object_or_nothing(home):
     out = json.loads(r.stdout)  # a prompt this long always yields context; empty stdout would fail here
     hso = out["hookSpecificOutput"]
     assert hso["hookEventName"] == "UserPromptSubmit" and hso["additionalContext"].strip()
+
+
+@pytest.mark.parametrize("flags", [["-S"], ["-I", "-S"]], ids=["no_site", "isolated_no_site"])
+def test_pretool_fails_open_when_llm_router_is_not_importable(home, flags):
+    """The registered interpreter may have no llm_router (another venv). The PreToolUse
+    adapter must still run, through the sibling hook_payload copy, and still deny.
+    (The prompt hook is NOT covered: auto-route.py imports llm_router.grounding
+    unconditionally, so it exits non-zero there. See docs/bugs/PARITY-DROID.md.)"""
+    droid_host.install()
+    script = str(home / ".llm-router" / "hooks" / droid_host.PRETOOL)
+    probe = subprocess.run([sys.executable, *flags, "-c", "import llm_router"],
+                           capture_output=True, text=True)
+    assert probe.returncode != 0, "test environment unexpectedly has llm_router importable"
+    _pending(home, "sess-droid-nopkg")
+    r = subprocess.run([sys.executable, *flags, script],
+                       input=json.dumps(_pre("sess-droid-nopkg", "Execute", {"command": "git log -5"})),
+                       capture_output=True, text=True,
+                       env=_env(home, LLM_ROUTER_ENFORCE="strict"), timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
 def test_hook_host_label_is_droid():

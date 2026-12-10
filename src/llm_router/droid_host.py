@@ -74,6 +74,7 @@ def _install_mcp(fdir: pathlib.Path) -> list[str]:
     servers = doc.setdefault("mcpServers", {})
     if MCP_SERVER in servers:
         return [f"  llm_router already in {path} (skipped)"]
+    # Bare command name, as the other hosts do (install.py): Droid must have it on PATH.
     servers[MCP_SERVER] = {"type": "stdio", "command": "llm-router", "args": []}
     _dump(path, doc)
     install_manifest.record("json_mcp", path, root_key="mcpServers", server=MCP_SERVER)
@@ -98,7 +99,8 @@ def _install_hooks(fdir: pathlib.Path) -> list[str]:
     for src, name in (("auto-route.py", ROUTE), ("droid-pretool.py", PRETOOL),
                       ("enforce-route.py", ENFORCE), ("hook_payload.py", PAYLOAD)):
         _copy(pkg / src, hooks_dir / name)
-    # The module the scripts fall back to when llm_router is not importable.
+    # What droid-pretool.py / the enforce copy load when llm_router is not importable under the
+    # registered interpreter. droid-auto-route.py (a copy of auto-route.py) still needs the package.
     _copy(pkg.parent / "tool_surface.py", hooks_dir / "llm_router_tool_surface.py")
 
     path = fdir / "hooks.json"
@@ -112,6 +114,8 @@ def _install_hooks(fdir: pathlib.Path) -> list[str]:
         return [f"  Hooks already in {path} (skipped)"]
     _strip_ours(doc)  # a stale entry (moved interpreter or state dir) is replaced, not duplicated
     for event, cmd in wanted.items():
+        # No timeout/onFailure set: Factory documents a 60s default and fail-open on error
+        # (hooks-reference, fetched 2026-12-09); the hook scripts finish well inside that.
         doc.setdefault(event, []).append({"hooks": [{"type": "command", "command": cmd}]})
     _dump(path, doc)
     return [f"✓ Registered UserPromptSubmit + PreToolUse hooks in {path}"]
