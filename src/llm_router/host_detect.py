@@ -43,6 +43,8 @@ _HOSTS: dict[str, tuple[str, str]] = {
     # Pi is wired by `llm-router install` (MCP config only, D-315); Kimi is
     # detected so install can report it with a reason (planned in 16.1).
     "pi": ("pi", ".pi"),
+    # Qwen Code: `llm-router install --host qwen-code` merges into ~/.qwen/settings.json.
+    "qwen-code": ("qwen", ".qwen"),
     "kimi": ("kimi", ".kimi"),
 }
 
@@ -55,6 +57,7 @@ _ROUTER_FILES: dict[str, frozenset[str]] = {
     "openclaw": frozenset({"mcp.json", "openclaw.json", "instructions.md", "workspace"}),
     "trae": frozenset({"mcp.json"}),
     "cursor": frozenset({"mcp.json", "rules"}),
+    "qwen-code": frozenset({"settings.json"}),
 }
 
 

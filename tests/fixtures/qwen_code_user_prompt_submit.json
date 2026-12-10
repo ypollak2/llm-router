@@ -1,0 +1,11 @@
+{
+  "session_id": "11111111-2222-4333-8444-555555555555",
+  "transcript_path": "/home/u/.qwen/projects/-work-proj/chats/11111111-2222-4333-8444-555555555555.jsonl",
+  "cwd": "/work/proj",
+  "hook_event_name": "UserPromptSubmit",
+  "timestamp": "2026-12-09T23:28:15.415Z",
+  "permission_mode": "yolo",
+  "prompt_id": "11111111-2222-4333-8444-555555555555########0",
+  "prompt": "say hello",
+  "submitted_prompt": "say hello"
+}

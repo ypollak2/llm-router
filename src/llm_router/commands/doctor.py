@@ -1546,6 +1546,19 @@ def _run_doctor(host: Optional[str] = None, fix: bool = False) -> tuple[int, lis
         for line in _codex_report(issues):
             print(f"  {line}")
 
+    try:
+        from llm_router.hosts import qwen_code as _qwen
+        if _detect_hosts()["qwen-code"].present:
+            _q_lines, _q_issues = _qwen.doctor_lines()
+            print(f"\n{_bold('  Qwen Code')}")
+            for _ln in _q_lines:
+                print(f"  {_dim(_ln)}")
+            for _i in _q_issues:
+                print(_warn(_i))
+            issues.extend(_q_issues)
+    except Exception:  # noqa: BLE001 -- doctor must never crash on a host read
+        pass
+
     print(f"\n{_bold('  Claude Desktop')}")
     desktop_path = claude_desktop_config_path()
     if desktop_path is None:

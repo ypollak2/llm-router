@@ -4,16 +4,16 @@ This page documents **exactly which features work where**, without sugar-coating
 
 ## Feature Availability by Host
 
-| Feature | Claude Code | Codex CLI | Gemini CLI | Pi (pi.dev) | VS Code/Cursor | Terminal dashboard | Local CLI |
-|---------|:-----------:|:---------:|:----------:|:-----------:|:--------------:|:-------:|:---------:|
-| **Auto-Routing Hooks** | ✅ Full | ⚠️ Prompt hook only | ⚠️ Prompt hook only | ❌ None (MCP only) | 🔜 Not yet | ❌ No | ✅ Limited |
-| **Session-End Tracking** | ✅ Yes | ❌ No | ✅ Yes | 🔜 Not yet (16.1) | ❌ No | ❌ No | ✅ Manual |
-| **Quota Pressure Display** | ✅ Yes | ❌ No | ✅ Yes | ❌ No | ❌ No | ❌ No | ❌ No |
-| **MCP tools (direct)** | ✅ Yes | ✅ Yes | ✅ Yes | ✅ Yes | ✅ Yes | ✅ Yes | ✅ Yes |
-| **Cost Optimization** | ✅ — | ⚠️ Opt-in* | ✅ — | ⚠️ Routed calls only | ⚠️ Partial* | ❌ No | ✅ Manual |
-| **Free-First Routing** | ✅ Yes | ⚠️ Opt-in | ✅ Yes | ⚠️ Routed calls only | ⚠️ Opt-in | ❌ No | ⚠️ Opt-in |
-| **Saved Usage Analytics** | ✅ Yes | ⚠️ Routed calls only | ✅ Yes | ⚠️ Routed calls only | ⚠️ Manual** | ❌ No | ✅ Yes |
-| **Decision Replay** | ✅ Yes | ⚠️ Routed calls only | ✅ Yes | ⚠️ Routed calls only | ❌ No | ❌ No | ✅ Yes |
+| Feature | Claude Code | Codex CLI | Gemini CLI | Qwen Code | Pi (pi.dev) | VS Code/Cursor | Terminal dashboard | Local CLI |
+|---------|:-----------:|:---------:|:----------:|:---------:|:-----------:|:--------------:|:-------:|:---------:|
+| **Auto-Routing Hooks** | ✅ Full | ⚠️ Prompt hook only | ⚠️ Prompt + tool hooks, unmeasured† | ⚠️ Prompt hook only | ❌ None (MCP only) | 🔜 Not yet | ❌ No | ✅ Limited |
+| **Session-End Tracking** | ✅ Yes | ❌ No | ❌ No | ✅ Yes | 🔜 Not yet (16.1) | ❌ No | ❌ No | ✅ Manual |
+| **Quota Pressure Display** | ✅ Yes | ❌ No | ❌ No | ✅ Yes | ❌ No | ❌ No | ❌ No | ❌ No |
+| **MCP tools (direct)** | ✅ Yes | ✅ Yes | ✅ Yes | ✅ Yes | ✅ Yes | ✅ Yes | ✅ Yes | ✅ Yes |
+| **Cost Optimization** | ✅ — | ⚠️ Opt-in* | ⚠️ Unmeasured | ✅ — | ⚠️ Routed calls only | ⚠️ Partial* | ❌ No | ✅ Manual |
+| **Free-First Routing** | ✅ Yes | ⚠️ Opt-in | ⚠️ Unmeasured | ✅ Yes | ⚠️ Routed calls only | ⚠️ Opt-in | ❌ No | ⚠️ Opt-in |
+| **Saved Usage Analytics** | ✅ Yes | ⚠️ Routed calls only | ⚠️ Routed calls only | ✅ Yes | ⚠️ Routed calls only | ⚠️ Manual** | ❌ No | ✅ Yes |
+| **Decision Replay** | ✅ Yes | ⚠️ Routed calls only | ⚠️ Routed calls only | ✅ Yes | ⚠️ Routed calls only | ❌ No | ❌ No | ✅ Yes |
 
 **Legend:**
 - ✅ **Yes** — Fully supported, automatic
@@ -22,6 +22,7 @@ This page documents **exactly which features work where**, without sugar-coating
 - ❌ **No** — Not possible on this host
 - *Codex: the prompt-routing hook (`UserPromptSubmit`) is installed and on by default; tool-call enforcement (`PreToolUse`) is not — `hosts/events.py:routing_ready("codex")` is False until its payload keys are verified*
 - *Gemini CLI: the prompt-routing hook (`UserPromptSubmit`) is installed and on by default; tool-call enforcement (`PreToolUse`) is not implemented — `hosts/events.py:routing_ready("gemini-cli")` is False*
+- †*Qwen Code: push + pull (`llm-router install --host qwen-code`). Hook firing verified with a stub model on qwen-code 0.29.7 (prompt hint delivered as `additionalContext`, `PreToolUse` ran); routing quality on real Qwen model turns is unmeasured, and there is no PostToolUse/Stop telemetry for it yet*
 - *VS Code/Cursor: Manual routing via MCP tools, no automatic native-turn hooks
 - **Manual analytics requires running `llm-router snapshot` periodically
 
@@ -38,6 +39,7 @@ it, **🔜** means we haven't built it.
 | Codex CLI | `UserPromptSubmit` | yes — `{"decision":"block"}` | shipped (`llm-router install`; hook trust record written to config.toml) |
 | Cursor | `beforeSubmitPrompt` | yes | not yet |
 | Gemini CLI | `UserPromptSubmit` | yes | shipped |
+| Qwen Code | `UserPromptSubmit` (+ `PreToolUse` deny) | yes | shipped (`llm-router install --host qwen-code`); firing verified with a stub model, routing quality unmeasured |
 
 Codex hooks are enabled by default and its `PreToolUse` can additionally
 *rewrite* tool arguments via `updatedInput`, which the Claude Code path cannot.
@@ -158,6 +160,42 @@ llm-router install --host gemini-cli
 - Gemini Free tier has daily limits
 - No real-time quota display
 - Requires Gemini account setup
+
+---
+
+### 🟡 Qwen Code (push + pull, unmeasured)
+
+**Tier: Automatic Routing (push) + MCP**
+
+QwenLM's agent CLI. Its hook system mirrors Claude Code's, so the shared
+`auto-route` / `enforce-route` hooks run behind one thin dispatcher
+(`hooks/qwen-code-hook.py`, the `qwen_code` hook dialect).
+
+**Activation:**
+```bash
+llm-router install --host qwen-code      # alias: --host qwen
+qwen mcp list                            # llm_router listed
+```
+
+**What is written** (merged into `~/.qwen/settings.json`; your other settings,
+servers and hooks are kept; `llm-router uninstall` removes only these):
+- `mcpServers.llm_router` — the MCP server.
+- `hooks.UserPromptSubmit` → `~/.llm-router/hooks/qwen-code-hook.py` → auto-route
+  (the ROUTE hint arrives as `additionalContext`).
+- `hooks.PreToolUse` → the same dispatcher → enforce-route (a held tool call is
+  denied with `permissionDecision: "deny"`).
+
+`llm-router doctor` reports the Qwen Code section when the host is present.
+
+**Evidence (2026-12-09, qwen-code 0.29.7, isolated prefix, stub OpenAI-compatible
+server instead of a model):** the hook fired, its context reached the model
+request, `PreToolUse` ran and read Qwen's `run_shell_command` as read-only Bash.
+Payload keys come from that real run (`tests/fixtures/qwen_code_*.json`).
+
+**Limitations:**
+- Routing quality on real Qwen model turns is unmeasured.
+- Not auto-wired by plain `llm-router install`; use `--host qwen-code`.
+- No PostToolUse/Stop telemetry hook yet; `hosts/events.py` has no Qwen row.
 
 ---
 
