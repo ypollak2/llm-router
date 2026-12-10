@@ -224,7 +224,7 @@ def apply_uninstall() -> list[str]:
                 actions += _restore_json_key(
                     path, rec.get("key", ""), bool(rec.get("had_key")), rec.get("previous")
                 )
-            elif kind == "codex_hooks":
+            elif kind in ("codex_hooks", "host_hooks"):  # same {"hooks": {event: [groups]}} shape
                 actions += _remove_codex_hooks(path)
             elif kind == "codex_agents_block":
                 actions += _remove_codex_agents_block(path)

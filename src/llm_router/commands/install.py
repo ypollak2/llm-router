@@ -143,7 +143,7 @@ Usage:
   llm-router install                     Install for Claude Code (hooks + rules + MCP)
   llm-router install --host <name>       Install/print config for a specific host
                                      (claude-code, claude-desktop, cursor, copilot,
-                                     windsurf, gemini-cli, codex, …)
+                                     windsurf, gemini-cli, codex, qwen-code, …)
   llm-router install --mode <mode>       Install mode (auto | gateway)
   llm-router install --no-hosts          Claude Code only; skip other detected hosts (Codex, Gemini CLI)
   llm-router install --auto              Full install with no prompts (for npm postinstall, plugins,
@@ -352,7 +352,7 @@ def _after_plain_install(args: list[str]) -> int:
 # README headline uses `--host claude-code` / `claude-desktop`, neither of
 # which is a distinct snippet: claude-code IS the default LLM Router install
 # target, and claude-desktop maps onto the existing `desktop` snippet.
-_HOST_ALIASES = {"claude-desktop": "desktop", "claude_desktop": "desktop"}
+_HOST_ALIASES = {"claude-desktop": "desktop", "claude_desktop": "desktop", "qwen": "qwen-code"}
 
 # Hosts the README lists as planned: `--host <id>` reports the reason and exits
 # 2, and auto-detect reports them instead of skipping them silently (v16 P0.4).
@@ -1258,6 +1258,16 @@ Legacy config.yaml / config.json / rules/llm_router.md entries are removed: Code
 Restart Codex, then run {savings_tool} to verify the DB is shared.
 """,
 
+    "qwen-code": """\
+{bold}Qwen Code{reset}  (MCP server + push-routing hooks)
+──────────────────────────────────────────────────
+Merges into ~/.qwen/settings.json (everything else in it is kept):
+  mcpServers.llm_router   the llm_router MCP server
+  hooks.UserPromptSubmit  auto-route (routing hint as additionalContext)
+  hooks.PreToolUse        enforce-route (holds a tool call until the prompt is routed)
+`llm-router uninstall` removes exactly these entries. Restart Qwen Code, then check with `qwen mcp list`.
+""",
+
     "desktop": """\
 {bold}Claude Desktop{reset}  (capability extension — no cost-routing)
 ──────────────────────────────────────────────────────────────────
@@ -1603,6 +1613,12 @@ def _dedupe_codex_router_servers(text: str) -> tuple[str, list[str]]:
     except tomllib.TOMLDecodeError:
         ok = False
     return (out, removed) if ok else (text, [])
+
+
+def _install_qwen_code_files() -> list[str]:
+    from llm_router.hosts import qwen_code
+
+    return qwen_code.install_files()
 
 
 def _install_codex_files(mode: str = "mcp") -> list[str]:
@@ -3105,6 +3121,7 @@ def _install_host(host: str, mode: str = "auto") -> None:
         "vscode":     (_install_vscode_files,       "Restart VS Code and enable MCP in Copilot settings."),
         "cursor":     (_install_cursor_files,       f"Restart Cursor and run {route_tool('llm_savings')} to verify."),
         "windsurf":   (_install_windsurf_files,     f"Restart Windsurf and run {route_tool('llm_savings')} to verify."),
+        "qwen-code":  (_install_qwen_code_files,    f"Restart Qwen Code and run `qwen mcp list` (llm_router: Connected); then {route_tool('llm_savings')}."),
         "pi":         (_install_pi_files,           "Run `pi mcp list` to verify (llm_router: connected), then /reload in Pi."),
     }
 

@@ -252,3 +252,88 @@ def codex_deny_output(decision: object) -> dict | None:
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse",
                                    "permissionDecision": "deny",
                                    "permissionDecisionReason": reason}}
+
+
+# ── Qwen Code dialect ────────────────────────────────────────────────────────
+#
+# Qwen Code (QwenLM/qwen-code 0.29.7) takes Claude Code's hook shape almost
+# verbatim, with one difference that matters here: its built-in tools carry
+# snake_case names (``run_shell_command``, ``read_file``, ``edit`` ...) where
+# Claude Code uses ``Bash`` / ``Read`` / ``Edit``. The enforce hook decides what
+# is a "read-only" or "mutating" call from those names, so an un-mapped Qwen
+# payload would be classified as an unknown tool. MCP tools are already
+# ``mcp__<server>__<tool>`` on both hosts.
+#
+# Input keys were captured from a real ``qwen -p`` run against a stub model
+# (tests/fixtures/qwen_code_*.json): session_id, transcript_path, cwd,
+# hook_event_name, timestamp, permission_mode, prompt_id, prompt,
+# submitted_prompt (UserPromptSubmit); tool_name, tool_input, tool_use_id,
+# tool_call_id (PreToolUse/PostToolUse). Output contract: the host docs
+# (node_modules/@qwen-code/qwen-code/bundled/qc-helper/docs/features/hooks.md,
+# "Hook Output Structure", read 2026-12-09) — a JSON object on stdout with
+# ``hookSpecificOutput.{hookEventName, additionalContext | permissionDecision +
+# permissionDecisionReason}`` and top-level ``decision``. Any other stdout is
+# plain text that Qwen injects into the model context, so a hook must print one
+# JSON object or nothing.
+QWEN_CODE = "qwen_code"
+
+QWEN_TOOL_NAMES = {
+    "run_shell_command": "Bash",
+    "read_file": "Read",
+    "write_file": "Write",
+    "edit": "Edit",
+    "grep_search": "Grep",
+    "glob": "Glob",
+    "list_directory": "LS",
+    "web_fetch": "WebFetch",
+    "web_search": "WebSearch",
+    "todo_write": "TodoWrite",
+    "notebook_edit": "NotebookEdit",
+    "agent": "Task",
+    "skill": "Skill",
+}
+
+_DIALECTS = (QWEN_CODE,)
+
+
+def normalize_input(payload: dict, dialect: str) -> dict:
+    """Return a copy of a host hook payload in the shape the shared hooks read.
+
+    ``qwen_code``: built-in tool names are mapped to their Claude Code spelling
+    (``QWEN_TOOL_NAMES``); every other key, MCP tool names included, is kept.
+    The original name is preserved as ``host_tool_name``.
+    """
+    if dialect not in _DIALECTS:
+        raise ValueError(f"unknown hook dialect {dialect!r}; known: {', '.join(_DIALECTS)}")
+    if not isinstance(payload, dict):
+        return {}
+    out = dict(payload)
+    name = out.get("tool_name")
+    if isinstance(name, str) and name in QWEN_TOOL_NAMES:
+        out["host_tool_name"] = name
+        out["tool_name"] = QWEN_TOOL_NAMES[name]
+    return out
+
+
+def render_output(output: Any, dialect: str, event: str) -> dict | None:
+    """Spell a shared hook's JSON answer the way ``dialect`` reads it.
+
+    Returns None when there is nothing the host can read (not a dict, or
+    empty): the caller then prints nothing. For ``qwen_code`` the context key
+    ``contextForAgent`` becomes ``additionalContext``, and
+    ``hookSpecificOutput.hookEventName`` is always set to ``event`` (Qwen's
+    output structure requires it).
+    """
+    if dialect not in _DIALECTS:
+        raise ValueError(f"unknown hook dialect {dialect!r}; known: {', '.join(_DIALECTS)}")
+    if not isinstance(output, dict) or not output:
+        return None
+    out = dict(output)
+    hso = out.get("hookSpecificOutput")
+    if isinstance(hso, dict):
+        hso = dict(hso)
+        if "contextForAgent" in hso:
+            hso["additionalContext"] = hso.pop("contextForAgent")
+        hso["hookEventName"] = event
+        out["hookSpecificOutput"] = hso
+    return out

@@ -1,0 +1,22 @@
+{
+  "session_id": "11111111-2222-4333-8444-555555555555",
+  "transcript_path": "/home/u/.qwen/projects/-work-proj/chats/11111111-2222-4333-8444-555555555555.jsonl",
+  "cwd": "/work/proj",
+  "hook_event_name": "PostToolUse",
+  "timestamp": "2026-12-09T23:28:15.606Z",
+  "permission_mode": "yolo",
+  "prompt_id": "11111111-2222-4333-8444-555555555555########0",
+  "tool_name": "run_shell_command",
+  "tool_input": {
+    "command": "echo stub-tool-ran",
+    "is_background": false,
+    "description": "stub"
+  },
+  "tool_response": {
+    "llmContent": "Directory: (root)\nOutput (stdout and stderr combined): stub-tool-ran\nExecution Error: (none)\nExit Code: 0\nSignal: (none)\nProcess Group PGID: (none)",
+    "returnDisplay": "stub-tool-ran"
+  },
+  "tool_use_id": "toolu_1796858895549_bvq7o83jt",
+  "tool_call_id": "call_stub1",
+  "duration_ms": 7
+}
