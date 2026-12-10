@@ -79,8 +79,8 @@ HELP_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
         ("snapshot", "mid-session accuracy trends and gap detection"),
         ("retrospect", "session debrief with routing directives"),
         ("sessions", "list recorded sessions"),
-        ("dashboard", "interactive TUI dashboard (--web: legacy web)"),
-        ("tui", "full-screen dashboard (needs the tui extra)"),
+        ("dashboard", "full-screen terminal dashboard"),
+        ("tui", "same as dashboard"),
         ("statusline", "refresh or print the status line"),
     )),
     ("Check health", (

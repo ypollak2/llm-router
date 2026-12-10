@@ -29,8 +29,6 @@ import llm_router
 # Optional extras. Absent on a default install BY DESIGN, and each is declared in
 # pyproject's optional-dependencies.
 OPTIONAL = {
-    "llm_router.dashboard.tui": "textual",
-    "llm_router.tui": "textual",
     "llm_router.integrations.agno": "agno",
 }
 
@@ -290,9 +288,6 @@ UNRESOLVABLE_ALLOWED: dict[str, str] = {
     "llm_router.enterprise.rbac.permissions_for_role": "enterprise, not shipped downstream",
 
     # ── optional extras (declared in pyproject optional-dependencies) ──
-    "llm_router.dashboard.tui.run": "optional extra: textual",
-    "llm_router.tui.LLMRouterDashboard": "optional extra: textual",
-    "llm_router.tui.run_dashboard": "optional extra: textual",
 
     # ── KNOWN DEFECTS — these raise on every call. Remove when fixed. ──
     "llm_router.auto_profile.PROFILE_PATH":

@@ -1,20 +1,14 @@
-"""Entry point for: python -m llm_router.dashboard [--port N]"""
+"""Entry point for: python -m llm_router.dashboard (the terminal dashboard)."""
 
 from __future__ import annotations
 
-import asyncio
 import sys
 
 
 def main() -> None:
-    port = 7337
-    args = sys.argv[1:]
-    for i, arg in enumerate(args):
-        if arg == "--port" and i + 1 < len(args):
-            port = int(args[i + 1])
+    from llm_router.commands.dashboard import cmd_dashboard
 
-    from llm_router.dashboard.server import run
-    asyncio.run(run(port=port))
+    sys.exit(cmd_dashboard(sys.argv[1:]))
 
 
 if __name__ == "__main__":

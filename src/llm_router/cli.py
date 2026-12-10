@@ -46,8 +46,7 @@ Usage:
     llm-router semantic status  — project scope, derived index, and selected arm
     llm-router semantic explain — what a prompt would retrieve, without sending it
     llm-router demo             — show routing decisions for sample prompts
-    llm-router dashboard        — launch interactive TUI dashboard (real-time monitoring)
-    llm-router dashboard --web [--port 7338]  — legacy web dashboard at localhost:7337
+    llm-router dashboard        — terminal dashboard (full screen; `tui` is the same command)
     llm-router set-enforce <mode>  — switch enforcement mode (smart|soft|hard|off)
     llm-router prefer "<text>"     — natural-language routing priorities (English and Hebrew)
     llm-router team report [period]  — show team savings report (default: week)
@@ -111,7 +110,7 @@ Usage:
     llm-router invoice          — provider invoice reconciliation
     llm-router audit            — audit-trail queries
     llm-router team-sync        — sync team savings to the configured channel
-    llm-router tui              — full-screen dashboard (needs the `tui` extra)
+    llm-router tui              — same as `llm-router dashboard`
 
   Testing and diagnostics
     llm-router test             — run the routing self-test
@@ -1288,26 +1287,9 @@ def main() -> None:
             watch=watch, watch_interval=watch_interval,
         ))
     elif args and args[0] == "tui":
-        # T-18: this raised a raw `ModuleNotFoundError: No module named 'textual'`
-        # traceback at the user. `textual` is a DECLARED optional extra — the
-        # command is absent by design on a default install — so the honest
-        # response names the extra and the command to install it, not a stack
-        # trace that reads like a bug in llm-router.
-        try:
-            from llm_router.dashboard.tui import run as _tui_run
-        except ImportError as exc:
-            missing = getattr(exc, "name", "") or "textual"
-            print(
-                f"llm-router tui needs the optional '{missing}' dependency.\n"
-                f"\n"
-                f"  pip install 'llm-routing[tui]'\n"
-                f"\n"
-                f"Everything else works without it; `llm-router status` and "
-                f"`llm-router dashboard` cover the same data.",
-                file=sys.stderr,
-            )
-            sys.exit(1)
-        _tui_run()
+        # UX-TUI-1: `tui` and `dashboard` are one command with one missing-textual hint.
+        from llm_router.commands.dashboard import cmd_dashboard
+        sys.exit(cmd_dashboard(args[1:]))
     elif args and args[0] == "test":
         from llm_router.commands.test import cmd_test
         sys.exit(cmd_test(args[1:]))

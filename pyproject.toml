@@ -48,6 +48,13 @@ dependencies = [
     # `local_platforms.py` import it unguarded; it resolved only because litellm
     # happens to pull it in transitively, which is not a dependency declaration.
     "requests>=2.31.0",
+    # UX-TUI-1. `llm-router dashboard` (alias `tui`) is the one terminal dashboard and it is
+    # Textual, so Textual is core: a pure-Python wheel (<1 MB) whose own dependencies (rich,
+    # markdown-it-py, pygments) are already here or tiny, and a `uv tool install llm-routing`
+    # then has a dashboard that starts. It was the optional `tui` extra, which the live uv-tool
+    # install never had, so the documented command printed an install hint instead of a screen.
+    # Guarded by tests/test_ux_one_tui.py.
+    "textual>=0.80.0",
 ]
 
 [project.optional-dependencies]
@@ -81,6 +88,8 @@ code-context = [
     "tree-sitter>=0.23.0",
     "tree-sitter-languages>=1.10.0",
 ]
+# Kept so `pip install 'llm-routing[tui]'` in older notes still resolves; textual is a core
+# dependency now (above), so this extra adds nothing.
 tui = [
     "textual>=0.80.0",
 ]

@@ -86,7 +86,7 @@ def test_cost_where_clauses_convert_column_to_localtime():
 
 # ── Dashboard / statusline / cost "today" & daily follow-ups (localtime) ──────
 def test_dashboards_group_daily_by_localtime():
-    for rel in ("tools/dashboard.py", "dashboard/server.py", "dashboard/tui.py"):
+    for rel in ("tools/dashboard.py", "dashboard/tui.py"):
         strings = _strings(rel)
         assert not [s for s in strings if "date(timestamp) as day" in s], rel
         assert any("date(timestamp,'localtime') as day" in s for s in strings), rel
@@ -94,7 +94,7 @@ def test_dashboards_group_daily_by_localtime():
 
 def test_today_filters_no_bare_utc_start_of_day():
     # cost.py + dashboards must not gate "today" on a UTC start-of-day boundary.
-    for rel in ("cost.py", "dashboard/server.py", "dashboard/tui.py"):
+    for rel in ("cost.py", "dashboard/tui.py"):
         strings = _strings(rel)
         for bad in ("datetime('now', 'start of day')",
                     "datetime('now','start of day')"):

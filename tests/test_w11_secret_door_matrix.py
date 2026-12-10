@@ -94,13 +94,11 @@ MATRIX: dict[tuple[str, str, str], tuple[int, str, str]] = {
     ("tools/text.py", "llm_code", "route_and_call"): (1, ROUTER, "MCP"),
     ("tools/text.py", "llm_edit", "route_and_call"): (1, ROUTER, "MCP llm_edit (exempt only from eligibility)"),
     ("tools/text.py", "_llm_text_job", "route_and_call"): (1, ROUTER, "MCP text job; also pass-only local"),
-    ("tui/cli.py", "_run_classic_mode", "route_and_call"): (1, ROUTER, "TUI classic mode"),
     # ---- gateway / SDK doors reach the router through these (route_payload_async) or their own chain cut
     ("gateway.py", "_route", "route_payload_async"): (1, ROUTER, "gateway /route; chat, responses, messages, ollama"),
     ("gateway.py", "route", "route_payload_async"): (1, ROUTER, "gateway POST /route"),
     ("route_server.py", "make_handler._Handler.do_POST", "route_payload"): (1, ROUTER, "stand-alone route server HTTP"),
     ("route_server.py", "route_payload", "route_payload_async"): (1, ROUTER, "stand-alone route server"),
-    ("tui/app.py", "run_dashboard.stream_worker", "route_and_stream"): (1, ROUTER, "TUI streaming"),
     # ---- the provider layer itself
     ("providers.py", "call_llm", "acompletion"): (2, PROVIDER, "private_dispatch_active -> _private_refusals"),
     ("providers.py", "_stream_events", "acompletion"): (1, PROVIDER, "same refusals (LC-12h)"),

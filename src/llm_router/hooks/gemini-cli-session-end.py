@@ -100,14 +100,6 @@ async def get_session_summary() -> dict:
     except Exception:
         summary["spend"] = None
 
-    # Dashboard URL
-    try:
-        from llm_router.dashboard.server import _get_or_create_token, DEFAULT_PORT
-        token = _get_or_create_token()
-        summary["dashboard_url"] = f"http://localhost:{DEFAULT_PORT}/?token={token}"
-    except Exception:
-        summary["dashboard_url"] = None
-
     return summary
 
 
@@ -191,9 +183,8 @@ def hook_handler(event_data: dict) -> dict:
             lines.append("")
             lines.append(format_savings_panel(summary["spend"]))
 
-        if summary.get("dashboard_url"):
-            lines.append("")
-            lines.append(f"  \033[1mDashboard:\033[0m \033[4;34m{summary['dashboard_url']}\033[0m")
+        lines.append("")
+        lines.append("  \033[1mTerminal dashboard:\033[0m llm-router dashboard")
 
         lines.append("  " + "\033[2m" + div + "\033[0m\n")
 

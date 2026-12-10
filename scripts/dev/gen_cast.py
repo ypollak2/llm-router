@@ -75,7 +75,7 @@ STATUS_LINES = [
     f"  {B}Subcommands{R}",
     f"    {B}llm-router update{R}     — update hooks to latest version",
     f"    {B}llm-router doctor{R}     — full health check",
-    f"    {B}llm-router dashboard{R}  — web dashboard (localhost:7337)",
+    f"    {B}llm-router dashboard{R}  — terminal dashboard",
     SEP,
     "",
 ]

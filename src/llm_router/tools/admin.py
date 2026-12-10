@@ -561,58 +561,6 @@ async def llm_providers() -> str:
     return "\n".join(lines)
 
 
-async def llm_dashboard(port: int = 7337) -> str:
-    """Plain-text routing summary: today's calls, spend and the provider mix.
-
-    UX-10: this used to start a detached web server and send the user to a browser.
-    It now returns a text table and starts nothing; ``port`` is accepted and ignored
-    so existing callers keep working. For the interactive view run
-    ``llm-router dashboard`` (terminal UI) in a terminal.
-
-    Money: spend is the real billed cost. There is no savings figure here; the
-    savings view (an upper bound only) is ``llm_savings`` / ``llm-router savings``.
-    """
-    from llm_router.cost import get_daily_spend
-
-    await import_savings_log()
-    await import_routing_quality_ledger()
-    config = get_config()
-    today = await get_daily_spend()
-    month = await get_monthly_spend()
-    summary = await get_savings_summary("today")
-    calls = int(summary.get("total_calls", 0) or 0)
-    tokens = int(summary.get("total_tokens", 0) or 0)
-
-    W = 58
-    HR = "+" + "-" * W + "+"
-
-    def row(text: str) -> str:
-        return f"| {text:<{W - 1}}|"
-
-    lines = [HR, "|" + " LLM Router - routing summary ".center(W) + "|", HR]
-    lines.append(row(f"  Routed calls today: {calls}    Tokens: {tokens:,}"))
-    lines.append(row(f"  Spend today:        ${today:.4f}"))
-    budget = config.llm_router_monthly_budget
-    if budget > 0:
-        lines.append(row(f"  Spend this month:   ${month:.2f} / ${budget:.2f}"))
-    else:
-        lines.append(row(f"  Spend this month:   ${month:.2f}  (no budget set)"))
-    lines.append(HR)
-    by_model = summary.get("by_model") or {}
-    if by_model:
-        lines.append(row("  Model        Calls    Tokens"))
-        for model, data in by_model.items():
-            lines.append(row(f"  {str(model):<12} {int(data.get('calls', 0)):>5}  {int(data.get('tokens', 0)):>8,}"))
-        lines.append(HR)
-    elif not calls:
-        lines.append(row("  No routed calls yet today."))
-        lines.append(HR)
-    lines.append(row("  More: `llm-router status`, `llm-router savings`,"))
-    lines.append(row("  `llm-router dashboard` (terminal UI)."))
-    lines.append(HR)
-    return "\n".join(lines)
-
-
 async def llm_savings() -> str:
     """Show the savings dashboard: the ONE upper bound, plus calls and real spend per period.
 
@@ -1620,8 +1568,6 @@ def register(mcp, should_register=None) -> None:
         mcp.tool()(llm_hook_health)
     if gate("llm_providers"):
         mcp.tool()(llm_providers)
-    if gate("llm_dashboard"):
-        mcp.tool()(llm_dashboard)
     if gate("llm_team_report"):
         mcp.tool()(llm_team_report)
     if gate("llm_team_push"):

@@ -328,40 +328,6 @@
       "no_colors": true
     }
   },
-  "web_dashboard": {
-    "css_variables": {
-      "--color-orchestrate": "#0066CC",
-      "--color-memory": "#CC8800",
-      "--color-confidence": "#00AA44",
-      "--color-warning": "#DD3333",
-      "--color-info": "#666666",
-      "--color-subtle": "#AAAAAA",
-      "--font-heading": "system-ui, -apple-system, sans-serif",
-      "--font-body": "system-ui, -apple-system, sans-serif",
-      "--font-mono": "Menlo, Monaco, Courier New, monospace",
-      "--max-width-card": "600px",
-      "--max-width-content": "1000px"
-    },
-    "animations": {
-      "routing_decision": {
-        "type": "slide_in",
-        "duration_ms": 300,
-        "easing": "ease-out"
-      },
-      "escalation": {
-        "type": "pulse",
-        "duration_ms": 600,
-        "easing": "ease-in-out",
-        "color": "#DD3333"
-      },
-      "savings_update": {
-        "type": "bounce",
-        "duration_ms": 400,
-        "easing": "ease-out",
-        "color": "#00AA44"
-      }
-    }
-  },
   "implementation": {
     "python_module": "src/llm_router/terminal_style.py",
     "test_module": "tests/test_terminal_styling.py",
