@@ -1349,7 +1349,7 @@ async def llm_gain(period: str = "week") -> str:
         period: Time period to analyze: "today", "week" (default), "month", or "all"
 
     Returns:
-        Formatted savings dashboard
+        Formatted routing history: the bound line, billed cost, breakdowns and compression counts
     """
     try:
         period_lower = period.lower().strip()

@@ -158,6 +158,11 @@ _TOOL_DOC_BANNED = BANNED + (
 )
 
 
+#: Function names whose docstring is an MCP tool description: ``llm`` (the front door), ``llm_*``, and the two
+#: registered families not named ``llm_*``.
+_TOOL_NAME = re.compile(r"^(llm|llm_\w+|web_search|agoragentic_\w+)$")
+
+
 def test_mcp_tool_descriptions_carry_no_savings_claim():
     """The grep-gate above skips docstrings (they explain the removed forms). An MCP tool's docstring is
     different: it IS the tool description the model reads, so it is held to the same rule."""
@@ -166,8 +171,8 @@ def test_mcp_tool_descriptions_carry_no_savings_claim():
         if "__pycache__" in path.parts:
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        for node in tree.body:
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("llm_"):
+        for node in ast.walk(tree):  # nested too: the front-door ``llm`` is defined inside a register function
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and _TOOL_NAME.match(node.name):
                 scanned += 1
                 doc = ast.get_docstring(node) or ""
                 bad += [f"{path.relative_to(REPO)}:{node.lineno} {node.name}: {m.group(0)!r}"
