@@ -239,7 +239,9 @@ def history_main(argv: list[str] | None = None) -> int:
     if argv and argv[0] == "rewrite-quality":
         print(render_rewrite_quality(int(argv[1]) if len(argv) > 1 and argv[1].isdigit() else 30))
         return 0
-    print(render_history(detail="--detail" in (argv or [])))
+    from llm_router.terminal_style import fit_text
+
+    print(fit_text(render_history(detail="--detail" in (argv or []))))
     return 0
 
 

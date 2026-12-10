@@ -13,9 +13,32 @@ Design tokens: .claude-plugin/design-tokens.json
 """
 
 import os
+import re
+import sys
 from enum import Enum
 from typing import Optional
 from dataclasses import dataclass
+
+
+def colors_enabled(stream=None) -> bool:
+    """True when ANSI colour may be written to ``stream`` (default ``sys.stdout``).
+
+    UX-CLI-1 (UX-24): ``last``, ``okf status``, ``semantic status`` and ``doctor`` printed raw
+    ``\\x1b[`` sequences into pipes and chat panes because nothing checked the stream. Order:
+    ``NO_COLOR`` (any non-empty value, https://no-color.org) is off; ``FORCE_COLOR`` or
+    ``LLM_ROUTER_FORCE_COLOR`` (anything but empty/``0``) is on; otherwise on only for a TTY.
+    """
+    if os.environ.get("NO_COLOR"):
+        return False
+    if os.environ.get("FORCE_COLOR", "") not in ("", "0"):
+        return True
+    if os.environ.get("LLM_ROUTER_FORCE_COLOR", "") not in ("", "0"):
+        return True
+    target = stream if stream is not None else sys.stdout
+    try:
+        return bool(target.isatty())
+    except (AttributeError, ValueError):
+        return False
 
 
 class Color(Enum):
@@ -36,8 +59,8 @@ class Color(Enum):
 
     @property
     def is_enabled(self) -> bool:
-        """Check if ANSI colors are enabled (respects NO_COLOR env var)."""
-        return os.environ.get("NO_COLOR") != "1"
+        """Check if ANSI colors are enabled (NO_COLOR, FORCE_COLOR, and whether stdout is a TTY)."""
+        return colors_enabled()
 
     def __call__(self, text: str) -> str:
         """Apply color to text, respecting NO_COLOR env var."""
@@ -326,16 +349,117 @@ def format_savings_card(
 def disable_colors() -> None:
     """Disable ANSI colors globally (for testing or NO_COLOR env var)."""
     os.environ["NO_COLOR"] = "1"
+    os.environ.pop("FORCE_COLOR", None)
 
 
 def enable_colors() -> None:
-    """Enable ANSI colors globally."""
+    """Enable ANSI colors globally (forces them on, even when stdout is not a TTY)."""
     os.environ.pop("NO_COLOR", None)
+    os.environ["FORCE_COLOR"] = "1"
 
 
-def colors_enabled() -> bool:
-    """Check if ANSI colors are enabled."""
-    return os.environ.get("NO_COLOR") != "1"
+_SGR = {
+    "bold": "\033[1m",
+    "dim": "\033[2m",
+    "red": "\033[31m",
+    "green": "\033[32m",
+    "yellow": "\033[33m",
+    "blue": "\033[34m",
+    "magenta": "\033[35m",
+    "cyan": "\033[36m",
+}
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def style(text: str, *names: str, stream=None) -> str:
+    """The one styling helper for CLI text: ``style("ok", "bold", "green")``.
+
+    Returns ``text`` unchanged when colour is off for ``stream`` (not a TTY, ``NO_COLOR`` set) so a
+    pipe or a chat pane never receives escape codes. Unknown style names are ignored."""
+    if not colors_enabled(stream):
+        return text
+    codes = "".join(_SGR.get(n, "") for n in names)
+    return f"{codes}{text}\033[0m" if codes else text
+
+
+def terminal_width() -> Optional[int]:
+    """Columns to fit output into, or ``None`` when there is no limit to honour.
+
+    ``COLUMNS`` (a positive integer) wins, so a caller or a test can say 80; otherwise the width of
+    a TTY stdout. Piped output has no width: it is never truncated or re-wrapped."""
+    raw = os.environ.get("COLUMNS", "").strip()
+    if raw.isdigit() and int(raw) > 0:
+        return int(raw)
+    try:
+        if sys.stdout.isatty():
+            return os.get_terminal_size(sys.stdout.fileno()).columns
+    except (AttributeError, ValueError, OSError):
+        pass
+    return None
+
+
+def _ellipsize(text: str, width: int) -> str:
+    return text if len(text) <= width else text[: max(0, width - 1)] + "\u2026"
+
+
+def fit_text(text: str, width: Optional[int] = None) -> str:
+    """``text`` with every line wider than the terminal wrapped to it (UX-31).
+
+    The wrap keeps the line's own indent and indents continuation lines four spaces further, so
+    ``key: a, b, c, ...`` lists and footers stay readable at 80 columns. No width (a pipe) or a
+    line that already fits is returned unchanged. Words longer than the width are not split."""
+    import textwrap
+
+    width = terminal_width() if width is None else width
+    if not width or width < 20:
+        return text
+    out: list[str] = []
+    for line in text.split("\n"):
+        if len(line) <= width:
+            out.append(line)
+            continue
+        indent = line[: len(line) - len(line.lstrip(" "))]
+        out.extend(textwrap.wrap(
+            line.strip(), width=width, initial_indent=indent, subsequent_indent=indent + "    ",
+            break_long_words=False, break_on_hyphens=False,
+        ) or [line])
+    return "\n".join(out)
+
+
+def fit_table(headers: tuple[str, ...], rows: list[tuple[str, ...]], width: Optional[int] = None,
+              sep: str = "  ") -> str:
+    """An aligned text table; stacked when it would not fit ``width`` columns (UX-31).
+
+    Wide enough (or no width): one aligned row per record, ``headers`` first. Too wide: each record
+    becomes its first cell on a line of its own (ellipsised to the width) followed by indented
+    ``header: value`` pairs wrapped to the width. A cell that is empty or ``-`` is left off."""
+    import textwrap
+
+    width = terminal_width() if width is None else width
+    cols = len(headers)
+    widths = [max(len(headers[i]), *(len(r[i]) for r in rows)) if rows else len(headers[i]) for i in range(cols)]
+    natural = sum(widths) + len(sep) * (cols - 1)
+    if not width or natural <= width:
+        lines = [sep.join(c.ljust(w) for c, w in zip(r, widths)).rstrip() for r in [headers, *rows]]
+        return "\n".join(lines)
+    out: list[str] = []
+    for r in rows:
+        out.append(_ellipsize(r[0], width))
+        pairs = "   ".join(f"{h}: {v}" for h, v in zip(headers[1:], r[1:]) if v not in ("", "-"))
+        out.extend(textwrap.wrap(pairs, width=width, initial_indent="    ", subsequent_indent="    ",
+                                 break_long_words=False, break_on_hyphens=False) or [])
+    return "\n".join(out)
+
+
+def strip_ansi(text: str) -> str:
+    """``text`` without SGR escape sequences."""
+    return _ANSI_RE.sub("", text)
+
+
+def plain_unless_color(text: str, stream=None) -> str:
+    """Pre-rendered ``text`` as-is when colour is on for ``stream``, else with its escapes removed.
+    For renderers that build their own escapes (the MCP savings dashboard; MCP stdout is never a TTY)."""
+    return text if colors_enabled(stream) else strip_ansi(text)
 
 
 __all__ = [
@@ -351,4 +475,10 @@ __all__ = [
     "disable_colors",
     "enable_colors",
     "colors_enabled",
+    "style",
+    "strip_ansi",
+    "plain_unless_color",
+    "terminal_width",
+    "fit_text",
+    "fit_table",
 ]

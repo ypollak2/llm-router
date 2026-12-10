@@ -22,21 +22,23 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+from llm_router.terminal_style import style
+
 
 def _b(s: str) -> str:
-    return f"\033[1m{s}\033[0m"
+    return style(s, "bold")
 
 
 def _dim(s: str) -> str:
-    return f"\033[2m{s}\033[0m"
+    return style(s, "dim")
 
 
 def _g(s: str) -> str:
-    return f"\033[32m{s}\033[0m"
+    return style(s, "green")
 
 
 def _y(s: str) -> str:
-    return f"\033[33m{s}\033[0m"
+    return style(s, "yellow")
 
 
 def _print_help() -> None:

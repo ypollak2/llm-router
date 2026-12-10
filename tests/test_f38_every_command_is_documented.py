@@ -48,12 +48,14 @@ def test_every_dispatchable_command_appears_in_help():
     help_text = _help_text()
     missing = sorted(
         c for c in commands
-        if not re.search(rf"llm-router\s+{re.escape(c)}(\s|$)", help_text, re.M)
+        # UX-28: `--help` is grouped, one `  <command>   <description>` line per command.
+        if not re.search(rf"^  {re.escape(c)}\s{{2,}}\S", help_text, re.M)
     )
     assert not missing, (
         f"{len(missing)} dispatchable command(s) are absent from `--help`: "
         f"{missing}\n\nAdd a line for each to the module docstring in "
-        "src/llm_router/cli.py. T-19 found 28 such commands."
+        "HELP_GROUPS in src/llm_router/cli_help.py (and the per-command reference in the "
+        "module docstring of src/llm_router/cli.py). T-19 found 28 such commands."
     )
 
 
@@ -71,5 +73,5 @@ def test_the_scan_finds_the_commands_at_all():
 def test_help_actually_rendered():
     """And that `--help` produced something to search."""
     text = _help_text()
-    assert "llm-router install" in text
+    assert re.search(r"^  install\s{2,}\S", text, re.M)
     assert len(text) > 500, "help output is suspiciously short"

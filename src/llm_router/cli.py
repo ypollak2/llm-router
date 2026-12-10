@@ -973,9 +973,13 @@ def _subcommand_help(args: list[str]) -> bool:
                   file=sys.stderr)
             sys.exit(2)
         lines = [f"{prefix} [options]"]
+    import textwrap
+
     print("usage:")
     for ln in lines:
-        print(f"  {ln}")
+        # UX-28: one entry is 1,500+ characters; wrap at 80 columns, continuation indented.
+        print(textwrap.fill(ln, width=80, initial_indent="  ", subsequent_indent="      ",
+                            break_long_words=False, break_on_hyphens=False))
     print()
     print("options:")
     print("  -h, --help    show this message and exit")
@@ -992,7 +996,9 @@ def main() -> None:
     args = sys.argv[1:]
 
     if args and args[0] in ("-h", "--help"):
-        print(__doc__)
+        from llm_router.cli_help import render_grouped_help
+
+        print(render_grouped_help())
         return
 
     if args and args[0] in ("-v", "--version"):

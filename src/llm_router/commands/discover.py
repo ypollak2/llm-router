@@ -29,7 +29,9 @@ def cmd_discover(args) -> int:
             ("Keys removed", result.keys_removed),
             ("Seats changed", result.seats_changed),
         ):
-            print(f"{label}: {len(names)}" + (f" ({', '.join(names)})" if names else ""))
+            from llm_router.terminal_style import fit_text
+
+            print(fit_text(f"{label}: {len(names)}" + (f" ({', '.join(names)})" if names else "")))
         if not result.changed:
             print("no changes")
         if not result.ollama_reachable:
@@ -49,10 +51,13 @@ def cmd_discover(args) -> int:
         })
         print(json.dumps(view, sort_keys=True))
         return 0
-    print("Models: " + (", ".join(models) or "(none cached)"))
-    print("Key names: " + (", ".join(keys) or "(none)"))
-    print(f"Last checked: {state['checked_at'] if state else 'never'}")
+    from llm_router.terminal_style import fit_text
+
+    lines = ["Models: " + (", ".join(models) or "(none cached)"),
+             "Key names: " + (", ".join(keys) or "(none)"),
+             f"Last checked: {state['checked_at'] if state else 'never'}"]
     if cached_seats is not None:
-        print(cached_seats.summary_line())
-    print("Run llm-router discover --rescan to refresh.")
+        lines.append(cached_seats.summary_line())
+    lines.append("Run llm-router discover --rescan to refresh.")
+    print(fit_text("\n".join(lines)))
     return 0

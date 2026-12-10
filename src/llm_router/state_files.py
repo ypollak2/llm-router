@@ -16,7 +16,7 @@ Fixing writers one by one has failed before, so this module is the single place 
   that already exist.
 * :func:`harden_tree` / :func:`harden_state` -- repair of files written by older versions or by
   writers that are not routed through this module yet. :func:`harden_state` runs on EVERY
-  doctor run and server start (W0-4b: a once-only marker left every later 0644 file wide
+  server start and on ``doctor --fix`` (a plain ``doctor`` only reports, UX-CLI-1) (W0-4b: a once-only marker left every later 0644 file wide
   forever; a full pass over 3,000 files costs 0.04 s when every file needs a chmod and 0.008 s when none does;
   scripts/time_harden_state.py, 2026-10-25). Never follows a symlink, never touches
   anything outside the root, records COUNTS only (no file names, no content).
@@ -37,8 +37,9 @@ DIR_MODE = 0o700
 _SQLITE_SIDECARS = ("-wal", "-shm", "-journal")
 
 
-def _tighten(path: str | os.PathLike, want: int, keep_owner_x: bool = False) -> bool:
-    """chmod ``path`` to ``want`` if it grants group/other anything. True when changed.
+def _tighten(path: str | os.PathLike, want: int, keep_owner_x: bool = False, dry_run: bool = False) -> bool:
+    """chmod ``path`` to ``want`` if it grants group/other anything. True when changed
+    (``dry_run``: True when it WOULD change, and nothing is chmod-ed).
     A symlink is never followed. Never raises."""
     try:
         st = os.lstat(path)
@@ -48,7 +49,8 @@ def _tighten(path: str | os.PathLike, want: int, keep_owner_x: bool = False) -> 
         target = want | (cur & 0o100 if keep_owner_x else 0)
         if cur == target:
             return False
-        os.chmod(path, target)
+        if not dry_run:
+            os.chmod(path, target)
         return True
     except OSError:
         return False
@@ -137,10 +139,13 @@ def connect_aiosqlite(path: str | os.PathLike, *, create: bool = True, **kwargs)
     return aiosqlite.connect(path if isinstance(path, str) else str(path), **kwargs)
 
 
-def harden_tree(root: str | os.PathLike | None = None) -> dict[str, int]:
+def harden_tree(root: str | os.PathLike | None = None, *, dry_run: bool = False) -> dict[str, int]:
     """Tighten every regular file under ``root`` (default: the state dir) to 0600 and every
     directory to 0700. Symlinks are skipped and never followed; nothing outside ``root`` is
-    touched. An owner-execute bit on a file is kept. Returns counts only."""
+    touched. An owner-execute bit on a file is kept. Returns counts only.
+
+    ``dry_run`` changes nothing: ``files_fixed`` / ``dirs_fixed`` then count what WOULD be
+    tightened (``llm-router doctor`` reports that and leaves the repair to ``doctor --fix``)."""
     base = Path(root) if root is not None else paths.llm_router_home()
     counts = {"files_scanned": 0, "files_fixed": 0, "dirs_scanned": 0, "dirs_fixed": 0, "symlinks_skipped": 0}
     try:
@@ -152,7 +157,7 @@ def harden_tree(root: str | os.PathLike | None = None) -> dict[str, int]:
     while stack:
         d = stack.pop()
         counts["dirs_scanned"] += 1
-        if _tighten(d, DIR_MODE):
+        if _tighten(d, DIR_MODE, dry_run=dry_run):
             counts["dirs_fixed"] += 1
         try:
             entries = list(os.scandir(d))
@@ -166,14 +171,14 @@ def harden_tree(root: str | os.PathLike | None = None) -> dict[str, int]:
                     stack.append(e.path)
                 elif e.is_file(follow_symlinks=False):
                     counts["files_scanned"] += 1
-                    if _tighten(e.path, FILE_MODE, keep_owner_x=True):
+                    if _tighten(e.path, FILE_MODE, keep_owner_x=True, dry_run=dry_run):
                         counts["files_fixed"] += 1
             except OSError:
                 continue
     return counts
 
 
-def harden_state(root: str | os.PathLike | None = None) -> dict[str, int] | None:
+def harden_state(root: str | os.PathLike | None = None, *, dry_run: bool = False) -> dict[str, int] | None:
     """Run :func:`harden_tree` over the state directory. Called on every doctor run and server
     start, so a file that a legacy writer created at 0644 is repaired on the next start, and a
     chmod that failed is simply retried. Returns the counts, or ``None`` when the state
@@ -182,7 +187,7 @@ def harden_state(root: str | os.PathLike | None = None) -> dict[str, int] | None
         base = Path(root) if root is not None else paths.llm_router_home()
         if not base.is_dir() or os.path.islink(base):
             return None
-        return harden_tree(base)
+        return harden_tree(base, dry_run=dry_run)
     except Exception:  # noqa: BLE001 -- housekeeping must never break a caller
         return None
 

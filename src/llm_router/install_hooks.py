@@ -466,16 +466,11 @@ def claw_code_settings_path() -> Path | None:
     d = _claw_code_dir()
     return d / "settings.json" if d is not None else None
 
-# Provider API keys — used for post-install validation
-_PROVIDER_KEYS: dict[str, str] = {
-    "OPENAI_API_KEY": "OpenAI",
-    "GEMINI_API_KEY": "Gemini",
-    "ANTHROPIC_API_KEY": "Anthropic",
-    "PERPLEXITY_API_KEY": "Perplexity",
-    "GROQ_API_KEY": "Groq",
-    "DEEPSEEK_API_KEY": "DeepSeek",
-    "MISTRAL_API_KEY": "Mistral",
-}
+# Provider API keys — post-install validation reads the ONE catalog the resolver and the router use
+# (``resolver.inventory.API_KEY_ENV``, same names as ``Config._PROVIDER_MAP``). UX-21: a private
+# seven-entry copy here said "No external provider API keys found" on a machine with OPENROUTER_API_KEY
+# and XAI_API_KEY set. ``PERPLEXITY_API_KEY`` is also read (the on-disk ``perplexity.key`` name).
+_PERPLEXITY_ALIAS = "PERPLEXITY_API_KEY"
 _SUBSCRIPTION_VAR = "LLM_ROUTER_CLAUDE_SUBSCRIPTION"
 
 _RULES_VERSION_RE = re.compile(r"<!--\s*llm_router-rules-version:\s*(\d+)\s*-->")
@@ -1643,8 +1638,10 @@ def check_api_keys() -> list[str]:
 
     found: list[str] = []
     missing: list[str] = []
-    for var, label in _PROVIDER_KEYS.items():
-        if os.environ.get(var):
+    from llm_router.resolver.inventory import API_KEY_ENV
+
+    for label, var in API_KEY_ENV.items():
+        if os.environ.get(var) or (var == "PERPLEXITYAI_API_KEY" and os.environ.get(_PERPLEXITY_ALIAS)):
             found.append(label)
         else:
             missing.append(label)

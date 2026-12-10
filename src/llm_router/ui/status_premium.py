@@ -43,9 +43,63 @@ class PremiumStatusCommand:
         self.usage_json = self.state_dir / "usage.json"
         self.db_path = self.state_dir / "usage.db"
 
+    def health_reasons(self) -> list[str]:
+        """Why the router is not fully healthy, from the same state the panels below print.
+
+        UX-22: the header said "Health: Optimal" unconditionally (a hard-coded string) over a screen
+        listing thousands of fail-open events and a half-open breaker. There is no scoring and no
+        threshold: any one of these facts, each shown in its own panel, makes the header say
+        "degraded". An empty list means none of them is present. A source that cannot be read adds
+        a reason; unknown is never reported as healthy.
+        """
+        reasons: list[str] = []
+        try:
+            from llm_router import failopen
+
+            counts = failopen.snapshot()
+            if not counts.readable:
+                reasons.append("fail-open counters unreadable")
+            else:
+                if counts.total:
+                    reasons.append(f"{counts.total} fail-open events")
+                if counts.unpersisted_total:
+                    reasons.append(f"{counts.unpersisted_total} fail-open events not recorded")
+        except Exception:  # noqa: BLE001 — status must still render
+            reasons.append("fail-open counters unreadable")
+        try:
+            from llm_router import quality_breaker
+
+            n_open = len(quality_breaker.open_classes())
+            if n_open:
+                reasons.append(f"{n_open} quality-breaker class(es) open or half-open")
+        except Exception:  # noqa: BLE001
+            reasons.append("quality breaker unreadable")
+        try:
+            from llm_router import provider_reset
+
+            n_wait = len(provider_reset.all_provider_resets())
+            if n_wait:
+                reasons.append(f"{n_wait} provider(s) waiting for a reset")
+        except Exception:  # noqa: BLE001
+            reasons.append("provider resets unreadable")
+        try:
+            from llm_router.health import effective_circuit_state, read_health_snapshot
+
+            providers = (read_health_snapshot() or {}).get("providers", {})
+            tripped = sorted(
+                name for name, st in providers.items()
+                if effective_circuit_state(st) in ("open", "rate_limited", "half_open")
+            )
+            if tripped:
+                reasons.append("provider breaker open: " + ", ".join(tripped))
+        except Exception:  # noqa: BLE001
+            reasons.append("provider breakers unreadable")
+        return reasons
+
     def render_header(self) -> str:
         """Render premium header with health status."""
-        health = "Optimal"  # Could be computed from actual state
+        reasons = self.health_reasons()
+        health = "OK" if not reasons else "degraded: " + "; ".join(reasons)
         header = f"⚡ LLM_ROUTER Status  ·  Health: {health}"
         return f"[bold {PALETTE.accent}]{header}[/]"
 
@@ -407,7 +461,11 @@ class PremiumStatusCommand:
 
     def print_status(self) -> None:
         """Print complete status to console."""
-        status = self.render_full_status()
+        from llm_router import ledger_view
+
+        # The four savings windows read the same proxy ledger; parse it once, not four times.
+        with ledger_view.scan_cache():
+            status = self.render_full_status()
         self.console.print(status)
 
 

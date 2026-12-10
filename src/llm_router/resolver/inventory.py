@@ -137,6 +137,16 @@ def _resets() -> dict[str, float]:
 def _codex_pressure() -> float | None:
     if not paths.state_path("codex_quota.json").exists():
         return None   # no counter yet: unknown, not 0.0
+    # UX-27: a counter written on an earlier UTC day says nothing about today; get_codex_pressure
+    # would report 0.0 for it and the table would print "ok 0%". Unknown is never 0%.
+    try:
+        from datetime import datetime, timezone
+
+        counter = json.loads(paths.state_path("codex_quota.json").read_text())
+        if counter.get("date") != datetime.now(timezone.utc).date().isoformat():
+            return None
+    except Exception:  # noqa: BLE001 -- unreadable counter: unknown
+        return None
     from llm_router.quota_balance import get_codex_pressure
 
     try:
@@ -895,8 +905,9 @@ def render_table(inv: Inventory) -> str:
             f"{m.effective_context // 1000}k" if m.effective_context else "?",
             f"{m.tier_ceiling or '-'}/{m.tier_basis}", _fmt_caps(m),
         ))
-    widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
-    lines = ["  ".join(c.ljust(w) for c, w in zip(r, widths)).rstrip() for r in rows]
+    from llm_router.terminal_style import fit_table
+
+    lines = [fit_table(rows[0], rows[1:])]
     lines.append("")
     for name, st in inv.sources.items():
         lines.append(f"{'ok ' if st.ok else '-- '}{name}: {st.detail}")

@@ -26,10 +26,11 @@ def cmd_map(args: list[str]) -> int:
     from llm_router import resource_map as rm
 
     data = rm.refresh_if_stale()
-    print(rm.view_json(data) if "--json" in args else rm.render_table(data))
-    if "--json" not in args:
-        from llm_router.auto_profile import profile_status_lines
+    if "--json" in args:
+        print(rm.view_json(data))
+        return 0
+    from llm_router.auto_profile import profile_status_lines
+    from llm_router.terminal_style import fit_text
 
-        for line in profile_status_lines():
-            print(line)
+    print(fit_text("\n".join([rm.render_table(data), *profile_status_lines()])))
     return 0
