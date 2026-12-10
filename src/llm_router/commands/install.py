@@ -3120,7 +3120,7 @@ def _install_host(host: str, mode: str = "auto") -> None:
                        "Restart Codex and run `llm-router doctor --host codex` to verify."),
         "opencode":   (_install_opencode_files,     f"Restart OpenCode and run {route_tool('llm_savings')} to verify."),
         "gemini-cli": (_install_gemini_cli_files,   f"Restart Gemini CLI and run {route_tool('llm_savings')} to verify."),
-        "copilot-cli":(lambda: _install_copilot_cli_files() + _copilot_cli_hooks.install(),  f"Restart Copilot CLI; hooks load from ~/.copilot/hooks (or $COPILOT_HOME/hooks). Not yet measured in a live Copilot session."),
+        "copilot-cli":(lambda: _install_copilot_cli_files() + _copilot_cli_hooks.install(),  "Restart Copilot CLI; hooks load from ~/.copilot/hooks (or $COPILOT_HOME/hooks). Not yet measured in a live Copilot session."),
         "openclaw":   (_install_openclaw_files,     f"Restart OpenClaw and run {route_tool('llm_savings')} to verify."),
         "trae":       (_install_trae_files,         f"Restart Trae IDE and run {route_tool('llm_savings')} to verify."),
         "factory":    (_install_factory_files,      "Run: factory plugin install ypollak2/llm_router"),
