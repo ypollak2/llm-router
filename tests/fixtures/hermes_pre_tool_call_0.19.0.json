@@ -1,0 +1,17 @@
+{
+  "hook_event_name": "pre_tool_call",
+  "tool_name": "web_search",
+  "tool_input": {
+    "query": "tcp handshake"
+  },
+  "session_id": "20261209_101010_ab12cd",
+  "cwd": "/work/project",
+  "extra": {
+    "task_id": "t1",
+    "tool_call_id": "call_1",
+    "turn_id": "turn-1",
+    "api_request_id": "req-1",
+    "middleware_trace": [],
+    "telemetry_schema_version": 1
+  }
+}
