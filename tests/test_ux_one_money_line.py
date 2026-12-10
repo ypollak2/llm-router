@@ -149,6 +149,38 @@ def test_allowlist_has_no_stale_entries():
     assert not stale, f"allowlist entries that no longer match anything: {stale}"
 
 
+#: A tool description promising a figure the output no longer prints (UX-GAIN-DOC-1: ``llm_gain`` still said
+#: "vs. Opus baseline and efficiency multiplier" after UX-MONEY-1 removed both from the output).
+_TOOL_DOC_BANNED = BANNED + (
+    re.compile(r"(?i)efficiency multiplier"),
+    re.compile(r"(?i)opus baseline"),
+    re.compile(r"(?i)total savings"),
+)
+
+
+#: Function names whose docstring is an MCP tool description: ``llm`` (the front door), ``llm_*``, and the two
+#: registered families not named ``llm_*``.
+_TOOL_NAME = re.compile(r"^(llm|llm_\w+|web_search|agoragentic_\w+)$")
+
+
+def test_mcp_tool_descriptions_carry_no_savings_claim():
+    """The grep-gate above skips docstrings (they explain the removed forms). An MCP tool's docstring is
+    different: it IS the tool description the model reads, so it is held to the same rule."""
+    scanned, bad = 0, []
+    for path in sorted((SRC / "llm_router").rglob("*.py")):
+        if "__pycache__" in path.parts:
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):  # nested too: the front-door ``llm`` is defined inside a register function
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and _TOOL_NAME.match(node.name):
+                scanned += 1
+                doc = ast.get_docstring(node) or ""
+                bad += [f"{path.relative_to(REPO)}:{node.lineno} {node.name}: {m.group(0)!r}"
+                        for pat in _TOOL_DOC_BANNED if (m := pat.search(doc))]
+    assert scanned >= 40, f"found only {scanned} llm_* tool functions; the scan is not looking where the tools are"
+    assert not bad, "tool descriptions with a savings claim (UX-GAIN-DOC-1):\n" + "\n".join(bad)
+
+
 def test_rules_file_has_no_dollar_saving_example():
     """The rules file is loaded into every session; its style example told Claude to say ``Saved ~$0.012``."""
     text = (SRC / "llm_router" / "rules" / "llm_router.md").read_text(encoding="utf-8")
