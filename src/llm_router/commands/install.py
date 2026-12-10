@@ -1498,17 +1498,46 @@ def _codex_stable_python() -> str | None:
     script was built with (the ``uv tool`` / pipx environment) is used instead. None when
     that is volatile or missing too: the installer then writes no python hook.
     """
-    from llm_router.install_hooks import _python_exe, _router_bin
+    from llm_router.install_hooks import _python_exe
 
     from llm_router import codex_host
 
     py = _python_exe()
     if not codex_host.is_volatile_python(py):
         return py
-    tool_py = codex_host.python_from_console_script(_router_bin())
-    if tool_py and not codex_host.is_volatile_python(tool_py):
+    # The same interpreter the MCP entry is about to name (finding 4): the stable tool-env
+    # python when the hooks are not already under a stable one.
+    tool_py = _stable_tool_python()
+    if tool_py:
         return tool_py
     return None
+
+
+def _stable_tool_python() -> str | None:
+    """The interpreter the installed ``llm-router`` console script was built with, or None
+    when that script is missing, has no absolute shebang interpreter, or points into a git
+    worktree / research venv (the same check the hooks get: ``codex_host.is_volatile_python``)."""
+    from llm_router.install_hooks import _router_bin
+
+    from llm_router import codex_host
+
+    tool_py = codex_host.python_from_console_script(_router_bin())
+    return None if tool_py and codex_host.is_volatile_python(tool_py) else tool_py
+
+
+def _router_command_warning() -> list[str]:
+    """A warning line when the ``llm-router`` command written into the MCP table comes from a
+    volatile path (same check as the hook interpreter, ``codex_host.is_volatile_python``),
+    and nothing when the command is stable or is not an absolute path."""
+    from llm_router.install_hooks import _router_bin
+
+    from llm_router import codex_host
+
+    command = _router_bin()
+    if command and codex_host.is_volatile_python(command):
+        return [f"  ⚠ The llm-router binary ({command}) sits inside a git worktree or research "
+                "venv and can disappear; reinstall llm-router with `uv tool install` or pipx."]
+    return []
 
 
 def _codex_hook_command(dst, python: str) -> str:
@@ -1602,6 +1631,8 @@ def _install_codex_files(mode: str = "mcp") -> list[str]:
     original = config_toml.read_text() if config_toml.exists() else ""
     text = original
 
+    actions.extend(_router_command_warning())
+
     # 1. MCP server ----------------------------------------------------------
     # Surgical TOML insert, not `codex mcp add`: the CLI rewrites the whole
     # file (re-orders the user's tables, drops blank lines and `args = []`).
@@ -1615,9 +1646,16 @@ def _install_codex_files(mode: str = "mcp") -> list[str]:
         actions.extend(cleanup)
     else:
         command, args = entry["command"], list(entry.get("args") or [])
-        text = codex_host.upsert_toml_table(
-            text, codex_host.MCP_TABLE, codex_host.mcp_table_body(command, args),
-        )
+        # Only command/args are ours: a hand-added env subtable or startup_timeout_sec on
+        # the llm_router table survives byte for byte (PARITY review finding 2).
+        transport = {"command": codex_host.toml_string(command),
+                     "args": f"[{', '.join(codex_host.toml_string(a) for a in args)}]"}
+        text, skipped_keys = codex_host.replace_toml_keys(text, codex_host.MCP_TABLE, transport)
+        if skipped_keys:
+            actions.append(
+                f"  ⚠ A hand-edited {codex_host.MCP_TABLE} key (command/args) spans several lines; "
+                "it was left as is — set it to a single line or it will not be updated"
+            )
         install_manifest.record("toml_table", config_toml, header=codex_host.MCP_TABLE)
         # `codex exec` runs with approval policy "never": an MCP tool without
         # approval_mode = "approve" fails with "MCP tool call requires
@@ -1698,6 +1736,8 @@ def _install_codex_files(mode: str = "mcp") -> list[str]:
         except (OSError, ValueError):
             actions.append(f"  {hooks_json} is not valid JSON -- leaving it alone; hooks not installed")
             doc = None
+    # Read back from disk after the write: the pruner must judge records against the
+    # hooks.json Codex will read, and a file that failed to parse (doc is None) proves nothing.
     if doc is not None:
         hooks = doc.setdefault("hooks", {})
         changed = False
@@ -1757,7 +1797,16 @@ def _install_codex_files(mode: str = "mcp") -> list[str]:
             actions.append("✓ Trusted the hooks in config.toml (Codex skips untrusted hooks silently)")
         # Records for hooks.json positions that no longer exist (older installs appended a group per
         # run; the live file had ~250). Records for any other hooks file are not touched.
-        stale = codex_host.stale_trust_keys(text, hooks_json, doc)
+        # Judged against the hooks.json on disk after the write; a file that did not parse
+        # (doc is None) proves nothing and nothing is pruned.
+        live_doc = doc
+        if hooks_json.exists():
+            try:
+                live_doc = _json.loads(hooks_json.read_text())
+            except (OSError, ValueError):
+                live_doc = None
+        live = set(codex_host.read_trust_records(text))
+        stale = [k for k in codex_host.stale_trust_keys(text, hooks_json, live_doc) if k in live]
         for key in stale:
             text = codex_host.remove_toml_subtree(text, codex_host.hook_state_table(key))
         if stale:

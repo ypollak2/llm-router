@@ -26,6 +26,7 @@ PRE_TOOL = ROOT / "src" / "llm_router" / "hooks" / "codex-pre-tool.py"
 LABELS = {"UserPromptSubmit": "user_prompt_submit", "Stop": "stop", "PreToolUse": "pre_tool_use",
           "PostToolUse": "post_tool_use"}
 OLD = "chu" + "zom"  # check_identity forbids the literal name outside allowlisted files
+PY = "/u/.rsi/x/.venv/bin/python"  # a python-looking exe; the interpreter itself does not matter
 VOLATILE_PY = "/Users/x/.rsi/research/primary-plan/v16/coord/wt-p20-run/.venv/bin/python"
 
 
@@ -153,13 +154,33 @@ def test_other_files_hooks_and_records_are_not_pruned(home):
     hooks_json.write_text(json.dumps({"hooks": {"Stop": [
         {"hooks": [{"type": "command", "command": "/theirs-a.sh"}]},
         {"hooks": [{"type": "command", "command": "/theirs-b.sh"}]}]}}))
-    (codex / "config.toml").write_text(
-        f'[hooks.state."{hooks_json}:stop:1:0"]\ntrusted_hash = "sha256:mine"\n\n'
-        f'[hooks.state."{hooks_json}:stop:9:0"]\ntrusted_hash = "sha256:gone"\n')
+    cfg = (f'[hooks.state."{hooks_json}:stop:1:0"]\ntrusted_hash = "sha256:mine"\n\n'
+           f'[hooks.state."{hooks_json}:stop:9:0"]\ntrusted_hash = "sha256:gone"\n')
+    (codex / "config.toml").write_text(cfg)
+    # an index that no longer exists on the router's event is pruned; a user hook's is not
     install._install_codex_files()
     state = tomllib.loads((codex / "config.toml").read_text())["hooks"]["state"]
     assert state[f"{hooks_json}:stop:1:0"]["trusted_hash"] == "sha256:mine", "a live index of a user hook stays"
     assert f"{hooks_json}:stop:9:0" not in state
+
+
+def test_user_hooks_at_router_event_indexes_are_not_pruned(home):
+    """Finding 1: a record of a hook the user put at an index the router uses, or at an
+    index the router no longer has but on an event it does not register, survives."""
+    codex = home / ".codex"
+    codex.mkdir()
+    hooks_json = codex / "hooks.json"
+    hooks_json.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "/u/my-stop.py"}]}]}}))
+    (codex / "config.toml").write_text(
+        f'[hooks.state."{hooks_json}:stop:0:0"]\ntrusted_hash = "sha256:user"\n\n'
+        f'[hooks.state."{hooks_json}:session_start:3:0"]\ntrusted_hash = "sha256:user2"\n\n')
+    install._install_codex_files()
+    state = tomllib.loads((codex / "config.toml").read_text())["hooks"]["state"]
+    assert state[f"{hooks_json}:stop:0:0"]["trusted_hash"] == "sha256:user"
+    assert state[f"{hooks_json}:session_start:3:0"]["trusted_hash"] == "sha256:user2"
+    events = json.loads(hooks_json.read_text())["hooks"]
+    assert any("codex-stop.py" in h["command"] for h in events["Stop"][-1]["hooks"]), (
+        "the router still installed its own stop hook (after the user's)")
 
 
 def test_pi_mcp_json_keeps_exactly_one_router_entry(home, monkeypatch):
@@ -200,8 +221,8 @@ OWNER = ("Explain the difference between a mutex and a semaphore, with a short e
          "Python, and say when each one is the right tool please")
 
 
-def _codex_payload(tool: str, tool_input: dict) -> dict:
-    return {"session_id": SESSION, "turn_id": "turn-1", "transcript_path": None, "cwd": "/tmp",
+def _codex_payload(tool: str, tool_input: dict, session: str = SESSION) -> dict:
+    return {"session_id": session, "turn_id": "turn-1", "transcript_path": None, "cwd": "/tmp",
             "hook_event_name": "PreToolUse", "model": "gpt-6.1-sol", "permission_mode": "default",
             "tool_name": tool, "tool_input": tool_input, "tool_use_id": "call-1"}
 
@@ -270,3 +291,196 @@ def test_garbage_payload_fails_open_silently(tmp_path, stdin):
     r = subprocess.run([sys.executable, str(PRE_TOOL)], input=stdin, capture_output=True, text=True,
                        env=env, timeout=60)
     assert r.returncode == 0 and r.stdout == ""
+
+
+# ── the hold, engaged end to end: prompt hook writes the route, PreToolUse holds it ──────
+
+CODEX_SID = "019e_codex_sess"  # Codex session ids contain "-"; _safe_sid() maps it to "_"
+
+
+def _codex_prompt_payload(prompt: str) -> dict:
+    return {"session_id": CODEX_SID, "turn_id": "turn-0", "transcript_path": "/tmp/does-not-exist.jsonl",
+            "cwd": "/tmp", "hook_event_name": "UserPromptSubmit", "model": "gpt-6.1-sol",
+            "permission_mode": "default", "prompt": prompt}
+
+
+def _hook_env(home: pathlib.Path, mode: str) -> dict:
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("LLM_ROUTER_", "PYTEST_")) and k != "HOME"}
+    # PYTEST_* is dropped: the hooks take a test-mode path (no enforcement) when they see it.
+    env.update(HOME=str(home), LLM_ROUTER_HOME=str(home / ".llm-router"), LLM_ROUTER_ENFORCE=mode,
+               LLM_ROUTER_BASH_INTERCEPT="off", LLM_ROUTER_NO_DETACHED_SPAWN="1",
+               LLM_ROUTER_DISABLE_LLM_CLASSIFIERS="1", LLM_ROUTER_DIRECT_EXECUTION="0",
+               # No model reachable: the hook classifies by heuristic only, and a stray call
+               # fails fast instead of leaving the test hanging.
+               OLLAMA_HOST="127.0.0.1:9", OPENAI_BASE_URL="http://127.0.0.1:9",
+               ANTHROPIC_BASE_URL="http://127.0.0.1:9", OPENAI_API_KEY="", GEMINI_API_KEY="")
+    return env
+
+
+def _run_script(home: pathlib.Path, script: pathlib.Path, payload: dict, mode: str) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, "-I", str(script)], input=json.dumps(payload),
+                          capture_output=True, text=True, env=_hook_env(home, mode), timeout=180)
+
+
+@pytest.mark.parametrize("mode", ["smart", "hard"])
+def test_codex_prompt_hook_holds_tools_until_the_route_is_made(home, mode):
+    """The full Codex turn, as the installer wires it: UserPromptSubmit writes the pending
+    route from a Codex payload (the packaged auto-route.py, run with the interpreter and
+    cwd the installer's hooks.json names), then PreToolUse denies a Bash call in the same
+    session, and the routing door's own MCP call releases the hold."""
+    tmp_path = home
+    install._install_codex_files()
+    hooks = json.loads((tmp_path / ".codex" / "hooks.json").read_text())["hooks"]
+    route_cmd = hooks["UserPromptSubmit"][0]["hooks"][0]["command"]
+    python, route_script = route_cmd.split(" ", 1)
+    assert pathlib.Path(route_script).name == "codex-auto-route.py" and pathlib.Path(route_script).exists()
+
+    prompt = "Write a Python function that parses ISO 8601 dates and returns a datetime object, with type hints"
+    first = _run_script(tmp_path, pathlib.Path(route_script), _codex_prompt_payload(prompt), mode)
+    assert first.returncode == 0, first.stderr
+    json.loads(first.stdout)  # exactly one JSON object
+    pending = tmp_path / ".llm-router" / f"pending_route_{CODEX_SID}.json"
+    assert pending.exists(), "the Codex prompt payload must write a pending route"
+    assert json.loads(pending.read_text())["session_id"] == CODEX_SID
+
+    bash = _run_script(tmp_path, PRE_TOOL, _codex_payload("Bash", {"command": "git push origin main"}, CODEX_SID), mode)
+    assert bash.returncode == 0, bash.stderr
+    deny = json.loads(bash.stdout)
+    assert deny["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert deny["hookSpecificOutput"]["hookEventName"] == "PreToolUse"
+
+    door = _run_script(tmp_path, PRE_TOOL, _codex_payload("mcp__llm_router__llm", {"prompt": prompt}, CODEX_SID), mode)
+    assert door.returncode == 0 and door.stdout == ""
+    assert not pending.exists(), "the routed door releases the hold"
+    after = _run_script(tmp_path, PRE_TOOL, _codex_payload("Bash", {"command": "git push origin main"}, CODEX_SID), mode)
+    assert after.stdout == ""
+
+
+def test_install_preserves_a_hand_edited_llm_router_table(home):
+    """The live shape: [mcp_servers.llm_router.env] with LLM_ROUTER_* vars and
+    [mcp_servers.llm_router.tools.<x>] subtables next to a main table that carries
+    startup_timeout_sec and a comment. Only command/args change; the rest stays byte for byte."""
+    codex = home / ".codex"
+    codex.mkdir()
+    config = codex / "config.toml"
+    head = 'model = "gpt-6.1-sol"\n\n'
+    main = ('[mcp_servers.llm_router]\n# hand-tuned\ncommand = "/old/llm-router"\nargs = ["--debug"]\n'
+            'startup_timeout_sec = 120\n\n')
+    subs = ('[mcp_servers.llm_router.env]\nLLM_ROUTER_HOME = "~/keep"\nLLM_ROUTER_ENFORCE = "soft"\n'
+            'LLM_ROUTER_NO_DETACHED_SPAWN = "1"\n\n'
+            '[mcp_servers.llm_router.tools.llm]\napproval_mode = "approve"\n\n'
+            '[mcp_servers.llm_router.tools.llm_router_admin]\napproval_mode = "prompt"\n\n')
+    tail = '[mcp_servers.other]\ncommand = "/x"\n'
+    config.write_text(head + main + subs + tail)
+    actions = install._install_codex_files()
+    assert not any("spans several lines" in a for a in actions)
+    text = config.read_text()
+    server = tomllib.loads(text)["mcp_servers"]["llm_router"]
+    assert server["command"] == str(home / "bin" / "llm-router") and server["args"] == []
+    assert server["startup_timeout_sec"] == 120
+    assert server["tools"]["llm_router_admin"]["approval_mode"] == "prompt", "a tool table we do not own stays"
+    assert text.startswith(head + '[mcp_servers.llm_router]\n# hand-tuned\n')
+    assert subs.split("[mcp_servers.llm_router.tools.llm]")[0] in text, "env subtable byte for byte"
+    assert '[mcp_servers.llm_router.tools.llm_router_admin]\napproval_mode = "prompt"\n' in text
+    assert text.endswith(tail) or tail in text
+    before = text
+    install._install_codex_files()
+    assert config.read_text() == before
+
+
+def test_install_preserves_inline_env_and_multiline_command(home):
+    """Inline ``env = {...}`` and startup_timeout_sec directly in the main table survive; a
+    command written over several lines is left alone and reported, never half-rewritten."""
+    codex = home / ".codex"
+    codex.mkdir()
+    config = codex / "config.toml"
+    config.write_text('[mcp_servers.llm_router]\ncommand = "/old"\nargs = []\n'
+                      'env = { LLM_ROUTER_DEBUG = "1", LLM_ROUTER_ENFORCE = "soft" }\n'
+                      'startup_timeout_sec = 90\n')
+    install._install_codex_files()
+    server = tomllib.loads(config.read_text())["mcp_servers"]["llm_router"]
+    assert server["env"] == {"LLM_ROUTER_DEBUG": "1", "LLM_ROUTER_ENFORCE": "soft"}
+    assert server["startup_timeout_sec"] == 90 and server["command"] == str(home / "bin" / "llm-router")
+
+    config.write_text('[mcp_servers.llm_router]\ncommand = [\n  "/old",\n]\nenv = { A = "1" }\n')
+    actions = install._install_codex_files()
+    parsed = tomllib.loads(config.read_text())["mcp_servers"]["llm_router"]  # still valid TOML
+    assert parsed["env"] == {"A": "1"}
+    assert any("spans several lines" in a for a in actions)
+
+
+# ── stale_trust_keys: prune only what is provably stale ─────────────────────────
+
+def _records(*keys: str) -> str:
+    return "".join(f'[hooks.state."{k}"]\ntrusted_hash = "sha256:x"\n\n' for k in keys)
+
+
+def test_stale_trust_keys_keeps_unknown_labels_and_unparsed_hooks():
+    hj = "/h/hooks.json"
+    # index 0 a user hook, index 1 another user hook the router did not write.
+    doc = {"hooks": {"Stop": [
+        {"hooks": [{"type": "command", "command": "/u/my-stop.py"}]},
+        {"hooks": [{"type": "command", "command": f"{PY} /u/bin/my-stop-hook.py"}]}]}}
+    cfg = _records(f"{hj}:pre_model_request:0:0", f"{hj}:interrupt:7:3", f"{hj}:stop:0:0", f"{hj}:stop:1:0",
+                   f"{hj}:stop:x:0", f"{hj}:session_start:9:0", f"{hj}:permission_request:2:0",
+                   "/other/hooks.json:stop:9:9")
+    assert codex_host.stale_trust_keys(cfg, hj, doc) == [], (
+        "labels this router does not use or Codex does not define, a malformed index, user "
+        "hooks sitting on router-event indices, and other hooks files are all kept")
+    # a router event whose group/handler is gone is pruned; a user hook now on the index is not
+    doc2 = {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": f"{PY} /u/bin/my-stop-hook.py"}]}]}}
+    cfg2 = _records(f"{hj}:stop:0:0", f"{hj}:pre_tool_use:5:2", f"{hj}:stop:3:0")
+    assert sorted(codex_host.stale_trust_keys(cfg2, hj, doc2)) == sorted(
+        [f"{hj}:pre_tool_use:5:2", f"{hj}:stop:3:0"])
+    assert codex_host.stale_trust_keys(cfg, hj, None) == [], "hooks.json that did not parse: keep everything"
+
+
+def test_install_with_unparseable_hooks_json_prunes_nothing(home):
+    codex = home / ".codex"
+    codex.mkdir()
+    (codex / "hooks.json").write_text("{ not json")
+    hj = codex / "hooks.json"
+    (codex / "config.toml").write_text(_records(f"{hj}:stop:5:0", f"{hj}:pre_model_request:0:0"))
+    install._install_codex_files()
+    state = tomllib.loads((codex / "config.toml").read_text())["hooks"]["state"]
+    assert f"{hj}:stop:5:0" in state and f"{hj}:pre_model_request:0:0" in state
+    assert (codex / "hooks.json").read_text() == "{ not json"
+
+
+# ── interpreter heuristic: a marker, not a bare word ───────────────────────────────
+
+@pytest.mark.parametrize("cmd,expected", [
+    ("/Users/x/.rsi/research/primary-plan/v16/coord/wt-p20-run/.venv/bin/python", True),
+    ("/Users/x/dev/worktrees/feature-x/.venv/bin/python", False),  # the word alone is not a marker
+    ("/Users/x/dev/wt-feature/.venv/bin/python", False),
+    ("/Users/x/.local/share/uv/tools/llm-router/bin/python", False),
+    ("/Users/x/Projects/worktree-tools/.venv/bin/python", False),
+    ("/Users/x/Projects/my-worktrees-notes/uvtool/bin/python", False),
+    ("/opt/homebrew/bin/python3", False),
+    ("python3", False),
+    ("/usr/local/bin/llm-router run-hook", False),
+])
+def test_volatile_python_heuristic_names(cmd, expected):
+    assert _REAL_IS_VOLATILE(cmd) is expected
+
+
+def test_volatile_python_needs_a_marker_not_the_word(tmp_path):
+    """A uv-tool env whose path merely contains 'worktrees' is stable; the same path below a
+    linked worktree (a ``.git`` file) is volatile. Both are decided by the marker."""
+    tool = tmp_path / "my-worktrees-archive" / "uv" / "tools" / "llm-router" / "bin" / "python"
+    tool.parent.mkdir(parents=True)
+    tool.write_text("")
+    assert _REAL_IS_VOLATILE(str(tool)) is False
+    (tmp_path / "my-worktrees-archive" / "uv" / ".git").write_text("gitdir: /repo/.git/worktrees/x\n")
+    assert _REAL_IS_VOLATILE(str(tool)) is True
+    (tmp_path / "my-worktrees-archive" / "uv" / ".git").unlink()
+    (tmp_path / "my-worktrees-archive" / "uv" / ".git").mkdir()  # a real repo's .git dir is not a worktree
+    assert _REAL_IS_VOLATILE(str(tool)) is False
+
+
+def test_router_command_warning(home, monkeypatch):
+    monkeypatch.setattr("llm_router.install_hooks._router_bin",
+                        lambda: "/Users/x/.rsi/a/wt-run/.venv/bin/llm-router")
+    assert install._router_command_warning(), "a volatile llm-router binary is reported"
+    monkeypatch.setattr("llm_router.install_hooks._router_bin", lambda: str(home / "bin" / "llm-router"))
+    assert install._router_command_warning() == []
