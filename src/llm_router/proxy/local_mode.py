@@ -157,6 +157,7 @@ EXEMPT_COORDINATOR = "coordinator_session"
 EXEMPT_SUBAGENT = "subagent_thread"
 EXEMPT_COORDINATOR_MAIN = "exempt_coordinator_main"  # PR-D: a coordinator session's main thread only
 EXEMPT_MAIN = "exempt_main_thread"  # D-649: ANY session's main thread
+EXEMPT_HEADLESS = "headless_session"  # SAVEFIX-A2: a sub-agent thread of a headless (claude -p / SDK) session
 
 #: D-455: which exempt classes refuse local serving. Read per request from this variable.
 EXEMPT_POLICY_ENV = "LLM_ROUTER_LOCAL_EXEMPT"
@@ -192,6 +193,36 @@ def exempt_policy(raw: str | None = None) -> tuple[str, bool, bool, str | None]:
         return (",".join(n for n, on in (("coordinator", coord), ("coordinator_main", cmain), ("main", main),
                                          ("subagent", sub)) if on), coord, sub, None)
     return EXEMPT_POLICY_DEFAULT, True, True, (raw or "").strip()[:80]
+
+
+#: SAVEFIX-A2: sub-agent threads of a session whose kind is ``headless`` (``session_kind.kind_of``: the owner's
+#: override first, then the tag) are refused local serving, whatever ``LLM_ROUTER_LOCAL_EXEMPT`` says (the live
+#: plist sets that variable explicitly, so a new default there would not reach it). ``off`` / ``0`` / ``false``
+#: / ``no`` opt out; anything else, unset included, is on. Read per request. ECON audit 2026-12-10 (7.1 row 2):
+#: such sub-agents served locally were mostly handed back to Claude and cost more than all-Claude.
+HEADLESS_EXEMPT_ENV = "LLM_ROUTER_LOCAL_EXEMPT_HEADLESS"
+
+
+def headless_exempt() -> bool:
+    """False only when ``LLM_ROUTER_LOCAL_EXEMPT_HEADLESS`` is ``off`` / ``0`` / ``false`` / ``no``."""
+    raw = os.environ.get("LLM_ROUTER_LOCAL_EXEMPT_HEADLESS", "")
+    return raw.strip().lower() not in ("off", "0", "false", "no")
+
+
+def _headless_subagent(body: dict, session_id: str | None) -> str | None:
+    """``EXEMPT_HEADLESS`` for a sub-agent call (positive evidence only, MAINLABEL-1: a ``claude -p --tools ...``
+    main thread has no launcher and must not read as a sub-agent) of a ``headless`` session, while
+    :func:`headless_exempt`; else None. An error reading either signal refuses nothing (the behaviour before)."""
+    if not headless_exempt():
+        return None
+    from llm_router import session_kind
+    from llm_router.proxy.steps import is_subagent_request
+    try:
+        if session_kind.kind_of(session_id) == session_kind.KIND_HEADLESS and is_subagent_request(body):
+            return EXEMPT_HEADLESS
+    except Exception:  # noqa: BLE001 - a read error keeps the pre-A2 behaviour (not exempt)
+        return None
+    return None
 
 
 def main_exempt(effective: str) -> bool:
@@ -420,7 +451,9 @@ def exempt_reason(body: dict, session_id: str | None,
     class off. PR-D: the ``coordinator_main`` token returns ``EXEMPT_COORDINATOR_MAIN`` for a coordinator
     session's non-sub-agent call; its sub-agent calls fall to the ``subagent`` token (served locally without it).
     The overrides file is read, and the fail-closed rule applies, only while coordinators are
-    exempt (``coordinator`` or ``coordinator_main``); with ``subagent`` or ``none`` an unreadable file refuses nothing."""
+    exempt (``coordinator`` or ``coordinator_main``); with ``subagent`` or ``none`` an unreadable file refuses nothing.
+    SAVEFIX-A2: without the ``subagent`` token, a sub-agent call of a ``headless`` session still returns
+    ``EXEMPT_HEADLESS`` unless ``LLM_ROUTER_LOCAL_EXEMPT_HEADLESS`` is off (:func:`_headless_subagent`)."""
     from llm_router import session_kind
     from llm_router.proxy.steps import is_main_thread, is_subagent_request
 
@@ -464,7 +497,7 @@ def exempt_reason(body: dict, session_id: str | None,
             if not is_sub:
                 return EXEMPT_COORDINATOR_MAIN, problem
     if not sub_exempt:
-        return None, problem
+        return _headless_subagent(body, session_id), problem  # SAVEFIX-A2; with ``subagent`` the check below covers it
     try:
         if is_subagent_request(body):
             return EXEMPT_SUBAGENT, problem
@@ -796,6 +829,8 @@ def banner_lines(*, model: str | None, num_ctx: int | None, kill_path: Path, kil
         f"  exempt policy ({EXEMPT_POLICY_ENV}): {effective}"
         + (f" (invalid value {invalid!r}, default applied)" if invalid else "")
         + "; a class not listed is served locally.",
+        f"  headless sub-agents ({HEADLESS_EXEMPT_ENV}): {'on' if headless_exempt() else 'off'}"
+        "; on keeps sub-agents of claude -p / SDK sessions on Claude (off opts out).",
         f"  kill switch: touch {kill_path} (remove to re-enable); takes effect on the next request.",
     ]
     if with_tiers:

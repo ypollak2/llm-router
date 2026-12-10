@@ -355,6 +355,9 @@ ENV_REGISTRY: dict[str, tuple[str, str, int]] = {
     # "coordinator", "coordinator_main" (PR-D; main thread of a coordinator session only; not with
     # "coordinator"), "subagent" or "none"; case-insensitive.
     "LLM_ROUTER_LOCAL_EXEMPT": ("llm_router", "proxy/local_mode.py", 1),
+    # SAVEFIX-A2: on (default) | off/0/false/no. Sub-agent threads of a headless (claude -p / SDK)
+    # session are refused local serving whatever LLM_ROUTER_LOCAL_EXEMPT says (proxy/local_mode.py, per request).
+    "LLM_ROUTER_LOCAL_EXEMPT_HEADLESS": ("llm_router", "proxy/local_mode.py", 1),
     # Opt-in SHADOW mode (proxy/local_shadow.py): off (default) or on.
     "LLM_ROUTER_PROXY_LOCAL_GATE": ("llm_router", "proxy/server.py", 1),
     "LLM_ROUTER_PROXY_LOCAL_SHADOW": ("llm_router", "proxy/server.py", 1),
