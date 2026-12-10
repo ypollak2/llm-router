@@ -161,8 +161,8 @@ _HOP = {"host", "content-length", "connection", "accept-encoding", "transfer-enc
 #   on            per-turn (PR #215): the classifier decides on every eligible
 #                 call; the conversation's first call is exempt (Key finding
 #                 1.2: a mid-task switch re-writes the whole prompt cache, and
-#                 Opus 5.5 / Sonnet 5.5 read cache at the same rate, so a
-#                 switch on a short task loses money).
+#                 the cheaper tier's per-call saving is a fraction of a cent,
+#                 so a switch on a short task loses money).
 #   conversation  Phase 1.2b: the first call IS classified, and its tier holds
 #                 for the whole conversation via stickiness (escalating only
 #                 at a cold point or a clear rise in complexity).

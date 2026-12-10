@@ -1,0 +1,1 @@
+Claude Sonnet 5.5 cache reads are now priced at $0.10 per million tokens instead of being derived as one tenth of the input rate, per the Claude API reference bundled with Claude Code (claude-api skill, `shared/models.md` and `shared/prompt-caching.md`).

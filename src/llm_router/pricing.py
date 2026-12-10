@@ -226,7 +226,14 @@ _ANTHROPIC: dict[str, Price] = {
     # proxy row unpriced (docs/BUGS.md HAIKU55-1).
     "claude-haiku-5-5": Price("claude-haiku-5-5", 0.10, 0.50, long_prompt_over=100_000,
                               long_input=0.50, long_output=2.50),
-    "claude-sonnet-5-5": Price("claude-sonnet-5-5", 2.00, 10.00),
+    # Sonnet 5.5: $2/$10 like Sonnet 5, but its cache read is NOT the standard
+    # 0.1x. Claude API reference bundled with Claude Code (claude-api skill),
+    # shared/models.md: "Claude Sonnet 5.5 - Successor to Claude Sonnet 5 in the
+    # Sonnet line, at the same prices ($2 / $10 per MTok), except cache reads at
+    # $0.10." and shared/prompt-caching.md: "0.05x on Claude Opus 5.5
+    # ($0.20/MTok) and Claude Sonnet 5.5 ($0.10/MTok)" (checked 2026-12-10,
+    # SAVEFIX-A1). Deriving it gave $0.20, double the real rate. Writes derive.
+    "claude-sonnet-5-5": Price("claude-sonnet-5-5", 2.00, 10.00, cache_read=0.10),
     # Fable 5.1: same $10/$50 as Fable 5, but "Cache hits and refreshes on
     # Claude Fable 5.1 ... are priced at 0.025x the base input price" (pricing
     # page footnote 1, re-checked 2026-09-28): $0.25, not the derived $1.00.
