@@ -58,6 +58,10 @@ EVENT_LABELS = {
     "Stop": "stop",
 }
 
+# The events this router registers hooks for; trust records of any other event label are
+# never the router's and are never pruned (PARITY review finding 1).
+ROUTER_EVENTS = ("UserPromptSubmit", "PostToolUse", "Stop", "PreToolUse")
+
 # Events whose matcher survives normalization. For the others Codex drops it
 # before hashing (codex-rs/hooks/src/events/common.rs matcher_pattern_for_event).
 EVENTS_WITH_MATCHER = frozenset({
@@ -135,6 +139,114 @@ def trust_records(hooks_json: Path | str, hooks_doc: dict, *, only_commands: set
     return out
 
 
+# ── install hygiene ─────────────────────────────────────────────────────────
+# A hook command that names an interpreter inside a git worktree or a research
+# venv dies silently the day that directory is removed, and a moved interpreter
+# changes the trust hash. Evidence: the live ~/.codex/hooks.json ran its hooks
+# under ~/.rsi/.../wt-p20-run/.venv (PARITY.md gap 9, 2026-12-09).
+
+# A research directory (PARITY.md gap 9: ~/.rsi/research/primary-plan/v16/coord/wt-p20-run/.venv)
+# is volatile by name: ``.rsi`` is the owner's research tree and is deleted wholesale. Any other
+# directory is volatile only when it is below a linked git worktree (a ``.git`` that is a FILE),
+# which is exact. A bare word such as "worktrees" or "wt-" in a path is NOT enough: a uv tool
+# env under ~/dev/worktrees-archive/ is stable (PARITY review finding 5).
+_RESEARCH_DIRS = (".rsi",)
+
+
+def is_volatile_python(command: str) -> bool:
+    """True when the interpreter in a hook command lives somewhere that gets deleted: below
+    a ``.rsi`` research directory, or below any directory holding a ``.git`` file (a linked
+    git worktree). Only an absolute path is judged; a bare ``python3`` or
+    ``<binary> run-hook`` is never volatile."""
+    first = (command or "").strip().split(" ")[0]
+    if not first.startswith("/"):
+        return False
+    path = Path(first)
+    if any(part in _RESEARCH_DIRS for part in path.parts):
+        return True
+    return any((parent / ".git").is_file() for parent in path.parents)
+
+
+def python_from_console_script(script: str | None) -> str | None:
+    """The interpreter a console script (``llm-router``) was installed with, from its
+    shebang -- for a ``uv tool`` / pipx install that is the tool environment's python."""
+    if not script:
+        return None
+    try:
+        with open(script, "rb") as fh:
+            head = fh.readline(512).decode("utf-8", "replace").strip()
+    except OSError:
+        return None
+    if not head.startswith("#!"):
+        return None
+    interp = head[2:].strip().split(" ")[0]
+    if interp.startswith("/") and "env" not in Path(interp).name and Path(interp).exists():
+        return interp
+    return None
+
+
+def _script_name(command: object) -> str | None:
+    """The file name of the command's script argument, if the command is ``<exe> <abs path>``."""
+    if not isinstance(command, str):
+        return None
+    parts = command.split()
+    if len(parts) < 2:
+        return None
+    script = Path(parts[1])
+    return script.name if script.is_absolute() else None
+
+
+def router_hook_command_names() -> set:
+    """The hook script file names the router copies into ``~/.llm-router/hooks`` on Codex
+    install (this package's ``hooks/codex-*.py``). A trust record the router wrote has a
+    command there; the pruner uses this so it removes only records the router itself
+    created, never a user hook that happens to sit on an index the router used."""
+    return {f"{p.name}" for p in (Path(__file__).parent / "hooks").glob("codex-*.py")}
+
+
+def stale_trust_keys(config_toml_text: str, hooks_json: Path | str, hooks_doc: dict | None) -> list[str]:
+    """Trust-record keys for ``hooks_json`` that are stale records of the ROUTER.
+
+    A record is pruned only when every proof holds: numeric event/group/handler indices;
+    an event label Codex defines and this router registers a hook for (``ROUTER_EVENTS``);
+    a hooks document that parsed (``None`` -> keep everything); and the handler the
+    document now has at that index being a hook script the router ships
+    (``router_hook_command_names``).
+    A record whose handler is now a user hook, or whose group was replaced by the router,
+    is kept too. Records for an event label this router does not use or does not know
+    (Codex documents PreModelRequest, PostModelRequest and Interrupt, and adds more), a
+    malformed key, and everything when ``hooks_doc`` is None, are kept. Records for any
+    other hooks file are never listed."""
+    {v: k for k, v in EVENT_LABELS.items()}
+    owned = {v: k for k, v in EVENT_LABELS.items() if k in ROUTER_EVENTS}
+    prefix = f"{hooks_json}:"
+    stale: list[str] = []
+    for key in read_trust_records(config_toml_text):
+        if not key.startswith(prefix):
+            continue
+        parts = key[len(prefix):].split(":")
+        if hooks_doc is None or len(parts) != 3 or parts[0] not in owned \
+                or not (parts[1].isdigit() and parts[2].isdigit()):
+            continue  # not a router event label, or no proof either way: keep
+        event = owned[parts[0]]
+        groups = (hooks_doc.get("hooks") or {}).get(event)
+        gi, hi = int(parts[1]), int(parts[2])
+        names = router_hook_command_names()
+        group = groups[gi] if isinstance(groups, list) and gi < len(groups) else None
+        if not isinstance(group, dict):
+            stale.append(key)  # router event, router hook index, no such group: out of range
+            continue
+        handlers = group.get("hooks")
+        handler = (handlers[hi] if isinstance(handlers, list) and hi < len(handlers) else None)
+        command = handler.get("command") if isinstance(handler, dict) else None
+        if _script_name(command) in names:
+            continue  # still the router's own hook at that position: trusted, keep
+        if isinstance(handler, dict) and isinstance(command, str) and command.strip():
+            continue  # a user hook now sits at that index: keep it
+        stale.append(key)  # no handler left at that index, or an empty command
+    return stale
+
+
 # ── config.toml text surgery ────────────────────────────────────────────────
 # Codex users hand-edit config.toml; never rewrite the file, only insert or
 # replace the one table we own. tomllib reads, regex writes.
@@ -158,6 +270,48 @@ def upsert_toml_table(text: str, header_literal: str, body: str) -> str:
         return block
     sep = "" if text.endswith("\n") else "\n"
     return f"{text}{sep}\n{block}"
+
+
+def replace_toml_keys(text: str, header_literal: str, values: dict[str, str]) -> tuple[str, bool]:
+    """Update only the listed keys of the table ``[header_literal]``; keep every other
+    line of it byte for byte (comments, a hand-added ``env`` subtable, ``tools.*``
+    approvals), and append the missing keys at the end of the table.
+
+    A key whose value spans more than one line is not rewritten: only its first line would
+    be replaced, and that would corrupt the file. It is left exactly as it is, and the
+    second element of the result says so, so the caller can report it instead.
+    ``values`` are already TOML-encoded strings."""
+    pat = _table_pattern(header_literal)
+    match = pat.search(text)
+    if match is None:
+        return upsert_toml_table(text, header_literal, "\n".join(f"{k} = {v}" for k, v in values.items())), False
+    block = match.group(0)
+    lines = block.splitlines(keepends=True)
+    done: dict[str, str] = {}
+    skipped = False
+    for li, line in enumerate(lines):
+        kv = _KEY_VALUE_LINE.match(line)
+        if kv is None:
+            continue
+        key = (_key_path(kv.group(1)) or [""])[0]
+        if key not in values:
+            continue
+        if _whole_key_value(line):
+            lines[li] = f"{key} = {values[key]}\n"
+            done[key] = values[key]
+        else:
+            skipped = True
+    missing = [k for k in values if k not in done]
+    if missing and skipped:
+        return text, True  # a missing key next to a multi-line one could duplicate it: leave the table as is
+    last = len(lines)
+    while last and not lines[last - 1].strip():
+        last -= 1  # new keys go before the table's trailing blank lines
+    if last and not lines[last - 1].endswith("\n"):
+        lines[last - 1] += "\n"
+    for offset, key in enumerate(missing):
+        lines.insert(last + offset, f"{key} = {values[key]}\n")
+    return text[:match.start()] + "".join(lines) + text[match.end():], skipped
 
 
 def remove_toml_table(text: str, header_literal: str) -> str:

@@ -1282,6 +1282,11 @@ def _hermetic_host_state(monkeypatch, tmp_path_factory):
         return _real_install_codex_files(mode=mode)
 
     monkeypatch.setattr(_install_module, "_install_codex_files", _install_codex_files_guarded)
+    #    `_install_codex_files` refuses an interpreter that sits in a git worktree or a research
+    #    venv (codex_host.is_volatile_python). This suite runs from exactly such a checkout, so
+    #    without this every install test would depend on where the repo happens to live.
+    #    tests/test_codex_hold_and_hygiene.py restores the real check for the tests about it.
+    monkeypatch.setattr("llm_router.codex_host.is_volatile_python", lambda command: False)
     # The LLM-first ensemble makes live Ollama classifier calls, which in unit
     # tests punch through host-state isolation — real model latency,
     # non-determinism, and background warmup threads that leak global state

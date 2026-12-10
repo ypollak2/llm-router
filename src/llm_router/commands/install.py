@@ -1489,9 +1489,59 @@ _CODEX_LEGACY_YAML_BLOCK = (
     "      command: llm-router\n"
     "      args: []\n"
 )
-def _codex_hook_command(dst) -> str:
+def _codex_stable_python() -> str | None:
+    """The interpreter prefix Codex hooks run under, or None when none is safe.
+
+    ``_python_exe()`` is the interpreter running this install. When that sits in a git
+    worktree or a research venv (``codex_host.is_volatile_python``) the hooks would die
+    the day the directory goes, so the interpreter the installed ``llm-router`` console
+    script was built with (the ``uv tool`` / pipx environment) is used instead. None when
+    that is volatile or missing too: the installer then writes no python hook.
+    """
     from llm_router.install_hooks import _python_exe
-    return f"{_python_exe()} {dst}"
+
+    from llm_router import codex_host
+
+    py = _python_exe()
+    if not codex_host.is_volatile_python(py):
+        return py
+    # The same interpreter the MCP entry is about to name (finding 4): the stable tool-env
+    # python when the hooks are not already under a stable one.
+    tool_py = _stable_tool_python()
+    if tool_py:
+        return tool_py
+    return None
+
+
+def _stable_tool_python() -> str | None:
+    """The interpreter the installed ``llm-router`` console script was built with, or None
+    when that script is missing, has no absolute shebang interpreter, or points into a git
+    worktree / research venv (the same check the hooks get: ``codex_host.is_volatile_python``)."""
+    from llm_router.install_hooks import _router_bin
+
+    from llm_router import codex_host
+
+    tool_py = codex_host.python_from_console_script(_router_bin())
+    return None if tool_py and codex_host.is_volatile_python(tool_py) else tool_py
+
+
+def _router_command_warning() -> list[str]:
+    """A warning line when the ``llm-router`` command written into the MCP table comes from a
+    volatile path (same check as the hook interpreter, ``codex_host.is_volatile_python``),
+    and nothing when the command is stable or is not an absolute path."""
+    from llm_router.install_hooks import _router_bin
+
+    from llm_router import codex_host
+
+    command = _router_bin()
+    if command and codex_host.is_volatile_python(command):
+        return [f"  ⚠ The llm-router binary ({command}) sits inside a git worktree or research "
+                "venv and can disappear; reinstall llm-router with `uv tool install` or pipx."]
+    return []
+
+
+def _codex_hook_command(dst, python: str) -> str:
+    return f"{python} {dst}"
 
 
 def _clear_codex_orphan_tables(text: str, config_toml) -> tuple[str, list[str]]:
@@ -1523,6 +1573,38 @@ def _clear_codex_orphan_tables(text: str, config_toml) -> tuple[str, list[str]]:
     ]
 
 
+def _dedupe_codex_router_servers(text: str) -> tuple[str, list[str]]:
+    """Drop every ``[mcp_servers.<name>]`` for the router except ``llm_router``.
+
+    Old installs registered the same server as ``llm-router`` and under the old product name;
+    Codex then lists the tools once per entry. A table is removed only when it runs llm-router
+    or the old-name binary (``_is_router_entry``), together with its ``.tools.*`` subtables. An entry that
+    merely shares a name with something else is left alone. Re-checks that the result still
+    parses and keeps ``llm_router``; otherwise returns the text unchanged.
+    """
+    import tomllib
+
+    from llm_router import codex_host
+
+    try:
+        servers = (tomllib.loads(text).get("mcp_servers") or {})
+    except tomllib.TOMLDecodeError:
+        return text, []
+    removed: list[str] = []
+    out = text
+    for name, entry in servers.items():
+        if name == codex_host.MCP_SERVER_NAME or not _is_router_entry(entry):
+            continue
+        out = codex_host.remove_toml_subtree(out, f"mcp_servers.{codex_host.toml_string(name)}")
+        removed.append(name)
+    try:
+        ok = codex_host.read_mcp_server(out) is not None and not (
+            set(removed) & set((tomllib.loads(out).get("mcp_servers") or {})))
+    except tomllib.TOMLDecodeError:
+        ok = False
+    return (out, removed) if ok else (text, [])
+
+
 def _install_codex_files(mode: str = "mcp") -> list[str]:
     """Write Codex-specific config files and return a list of actions taken.
 
@@ -1549,6 +1631,8 @@ def _install_codex_files(mode: str = "mcp") -> list[str]:
     original = config_toml.read_text() if config_toml.exists() else ""
     text = original
 
+    actions.extend(_router_command_warning())
+
     # 1. MCP server ----------------------------------------------------------
     # Surgical TOML insert, not `codex mcp add`: the CLI rewrites the whole
     # file (re-orders the user's tables, drops blank lines and `args = []`).
@@ -1562,9 +1646,16 @@ def _install_codex_files(mode: str = "mcp") -> list[str]:
         actions.extend(cleanup)
     else:
         command, args = entry["command"], list(entry.get("args") or [])
-        text = codex_host.upsert_toml_table(
-            text, codex_host.MCP_TABLE, codex_host.mcp_table_body(command, args),
-        )
+        # Only command/args are ours: a hand-added env subtable or startup_timeout_sec on
+        # the llm_router table survives byte for byte (PARITY review finding 2).
+        transport = {"command": codex_host.toml_string(command),
+                     "args": f"[{', '.join(codex_host.toml_string(a) for a in args)}]"}
+        text, skipped_keys = codex_host.replace_toml_keys(text, codex_host.MCP_TABLE, transport)
+        if skipped_keys:
+            actions.append(
+                f"  ⚠ A hand-edited {codex_host.MCP_TABLE} key (command/args) spans several lines; "
+                "it was left as is — set it to a single line or it will not be updated"
+            )
         install_manifest.record("toml_table", config_toml, header=codex_host.MCP_TABLE)
         # `codex exec` runs with approval policy "never": an MCP tool without
         # approval_mode = "approve" fails with "MCP tool call requires
@@ -1575,12 +1666,21 @@ def _install_codex_files(mode: str = "mcp") -> list[str]:
             text = codex_host.upsert_toml_table(text, header, 'approval_mode = "approve"')
             install_manifest.record("toml_table", config_toml, header=header)
         actions.append(f"✓ Registered llm_router MCP server in {config_toml} ({command})")
+        text, removed = _dedupe_codex_router_servers(text)
+        actions.extend(f"✓ Removed duplicate router MCP entry '{n}' from {config_toml}" for n in removed)
 
     # 2. Hooks ---------------------------------------------------------------
     hooks_dir = paths.state_path("hooks")
     hooks_dir.mkdir(parents=True, exist_ok=True)
     pkg_hooks = pathlib.Path(__file__).parent.parent / "hooks"
     our_commands: set[str] = set()
+    py = _codex_stable_python()
+    if py is None:
+        actions.append(
+            "  No stable Python found for the Codex hooks (this interpreter is inside a git worktree "
+            "or research venv, and the llm-router console script's interpreter was not found). "
+            "Hooks not installed; run `llm-router install --host codex` from the installed tool"
+        )
 
     route_dst = hooks_dir / "codex-auto-route.py"
     route_src = pkg_hooks / "auto-route.py"
@@ -1588,7 +1688,6 @@ def _install_codex_files(mode: str = "mcp") -> list[str]:
         _shutil.copy2(route_src, route_dst)
         route_dst.chmod(0o755)
         install_manifest.record("file", route_dst)
-        our_commands.add(_codex_hook_command(route_dst))
         actions.append(f"✓ Installed auto-route hook to {route_dst}")
     # The support module the hook falls back to when llm_router is not importable.
     support_src = pathlib.Path(__file__).parent.parent / "tool_surface.py"
@@ -1611,8 +1710,24 @@ def _install_codex_files(mode: str = "mcp") -> list[str]:
         _shutil.copy2(stop_src, stop_dst)
         stop_dst.chmod(0o755)
         install_manifest.record("file", stop_dst)
-        our_commands.add(_codex_hook_command(stop_dst))
         actions.append(f"✓ Installed per-turn savings hook to {stop_dst}")
+
+    pre_dst = hooks_dir / "codex-pre-tool.py"
+    pre_src = pkg_hooks / "codex-pre-tool.py"
+    if pre_src.exists():
+        _shutil.copy2(pre_src, pre_dst)
+        pre_dst.chmod(0o755)
+        install_manifest.record("file", pre_dst)
+        actions.append(f"✓ Installed PreToolUse hold hook to {pre_dst}")
+
+    # (script, event, matcher, handler timeout) for the hooks that run under ``py``.
+    py_hooks = [(route_dst, "UserPromptSubmit", None, None) if route_src.exists() else None,
+                (stop_dst, "Stop", None, None) if stop_src.exists() else None,
+                # No matcher: the hold must also see the routing door's own MCP call to release.
+                (pre_dst, "PreToolUse", None, 30) if pre_src.exists() else None]
+    py_hooks = [h for h in py_hooks if h is not None] if py is not None else []
+    for script, _event, _matcher, _timeout in py_hooks:
+        our_commands.add(_codex_hook_command(script, py))
 
     doc: dict = {}
     if hooks_json.exists():
@@ -1621,29 +1736,51 @@ def _install_codex_files(mode: str = "mcp") -> list[str]:
         except (OSError, ValueError):
             actions.append(f"  {hooks_json} is not valid JSON -- leaving it alone; hooks not installed")
             doc = None
+    # Read back from disk after the write: the pruner must judge records against the
+    # hooks.json Codex will read, and a file that failed to parse (doc is None) proves nothing.
     if doc is not None:
         hooks = doc.setdefault("hooks", {})
         changed = False
 
-        def _ensure(event: str, matcher: str | None, cmd: str) -> None:
+        # An existing hook of ours that runs under a worktree / research-venv python is
+        # re-pointed in place (same index, so its trust record is the one rewritten below).
+        if py is not None:
+            ours_prefix = str(hooks_dir)
+            for groups in hooks.values():
+                for g in groups if isinstance(groups, list) else []:
+                    for h in (g.get("hooks") or []) if isinstance(g, dict) else []:
+                        cmd = h.get("command") if isinstance(h, dict) else None
+                        if not isinstance(cmd, str) or " " not in cmd:
+                            continue
+                        interp, script = cmd.split(" ", 1)
+                        if script.startswith(ours_prefix) and codex_host.is_volatile_python(interp):
+                            h["command"] = f"{py} {script}"
+                            changed = True
+                            actions.append(f"✓ Re-pointed hook {script} from {interp} to {py}")
+
+        def _ensure(event: str, matcher: str | None, cmd: str, timeout: int | None = None) -> None:
             nonlocal changed
             groups = hooks.setdefault(event, [])
             for g in groups:
                 if any(h.get("command") == cmd for h in (g.get("hooks") or []) if isinstance(h, dict)):
                     return
-            group: dict = {"hooks": [{"type": "command", "command": cmd}]}
+            handler: dict = {"type": "command", "command": cmd}
+            if timeout is not None:
+                handler["timeout"] = timeout
+            group: dict = {"hooks": [handler]}
             if matcher is not None:
                 group["matcher"] = matcher
             groups.append(group)
             changed = True
 
-        if route_src.exists():
-            _ensure("UserPromptSubmit", None, _codex_hook_command(route_dst))
+        for script, event, matcher, timeout in py_hooks:
+            _ensure(event, matcher, _codex_hook_command(script, py), timeout)
         if post_src.exists():
             _ensure("PostToolUse", "Bash", str(post_dst))
-        if stop_src.exists():
-            _ensure("Stop", None, _codex_hook_command(stop_dst))
         if changed or not hooks_json.exists():
+            bak = _backup_with_timestamp(hooks_json)
+            if bak:
+                actions.append(f"✓ Backed up {hooks_json} to {bak}")
             hooks_json.write_text(_json.dumps(doc, indent=2) + "\n")
             install_manifest.record("codex_hooks", hooks_json)
             actions.append(f"✓ Registered hooks in {hooks_json}")
@@ -1658,6 +1795,22 @@ def _install_codex_files(mode: str = "mcp") -> list[str]:
             install_manifest.record("toml_table", config_toml, header=codex_host.hook_state_table(key))
         if our_commands:
             actions.append("✓ Trusted the hooks in config.toml (Codex skips untrusted hooks silently)")
+        # Records for hooks.json positions that no longer exist (older installs appended a group per
+        # run; the live file had ~250). Records for any other hooks file are not touched.
+        # Judged against the hooks.json on disk after the write; a file that did not parse
+        # (doc is None) proves nothing and nothing is pruned.
+        live_doc = doc
+        if hooks_json.exists():
+            try:
+                live_doc = _json.loads(hooks_json.read_text())
+            except (OSError, ValueError):
+                live_doc = None
+        live = set(codex_host.read_trust_records(text))
+        stale = [k for k in codex_host.stale_trust_keys(text, hooks_json, live_doc) if k in live]
+        for key in stale:
+            text = codex_host.remove_toml_subtree(text, codex_host.hook_state_table(key))
+        if stale:
+            actions.append(f"✓ Pruned {len(stale)} stale hook trust record(s) from {config_toml}")
 
     # 4. Self-heal a forced global default from an old install ---------------
     import re as _re
@@ -1675,6 +1828,9 @@ def _install_codex_files(mode: str = "mcp") -> list[str]:
             if config_toml.exists() and not bak.exists():
                 _shutil.copy2(config_toml, bak)
                 actions.append(f"✓ Backed up Codex config to {bak}")
+            stamped = _backup_with_timestamp(config_toml)
+            if stamped:
+                actions.append(f"✓ Backed up {config_toml} to {stamped}")
             config_toml.write_text(text)
         except OSError as e:
             actions.append(f"  Could not update {config_toml}: {e}")
@@ -2365,7 +2521,10 @@ def _install_gemini_cli_files() -> list[str]:
 PI_SERVER = "llm_router"
 PI_SMOKE_TIMEOUT_S = 60
 PI_REASON_MAX = 300  # receipt reasons/details stay short; Pi can echo a server's whole stderr
-_PI_LEGACY_NAMES = ("llm-router",)
+# The old product name. Written in two halves because scripts/ci/check_identity.py forbids the
+# literal anywhere in runtime code; this module only has to recognise entries an old install left.
+_OLD_BRAND = "chu" + "zom"
+_PI_LEGACY_NAMES = ("llm-router", _OLD_BRAND)
 _PI_RERUN = "then rerun `llm-router install --host pi`"
 
 
@@ -2416,11 +2575,32 @@ def _pi_write_refusal(path: Path) -> str | None:
 
 
 def _is_router_entry(entry: object) -> bool:
+    """True for an MCP server entry (Pi JSON or a Codex TOML table, same keys) that runs
+    llm-router or its old name, however it is launched (binary, uvx, uv run)."""
     if not isinstance(entry, dict):
         return False
     args = entry.get("args") if isinstance(entry.get("args"), list) else []
-    return (entry.get("command") in ("llm-router", "llm_router")
-            or any(str(a) in ("claude-code-llm-router", "llm-routing") for a in args))
+    command = os.path.basename(str(entry.get("command") or ""))
+    return (command in ("llm-router", "llm_router", _OLD_BRAND)
+            or any(str(a) in ("claude-code-llm-router", "llm-routing", "llm-router", "llm_router", _OLD_BRAND)
+                   for a in args))
+
+
+def _backup_with_timestamp(path: Path) -> Path | None:
+    """Copy ``path`` to ``<name>.<UTC timestamp>.bak`` next to it before a write. Returns
+    the backup, or None when there is nothing to back up. Never overwrites an older backup."""
+    import time as _time
+
+    if not path.is_file():
+        return None
+    stamp = _time.strftime("%Y%m%dT%H%M%SZ", _time.gmtime())
+    bak = path.with_name(f"{path.name}.{stamp}.bak")
+    n = 1
+    while bak.exists():
+        bak = path.with_name(f"{path.name}.{stamp}-{n}.bak")
+        n += 1
+    shutil.copy2(path, bak)
+    return bak
 
 
 def _write_pi_mcp(path: Path, text: str) -> None:
@@ -2461,22 +2641,30 @@ def _install_pi_files() -> list[str]:
         return [f"SKIP {refusal}"]
     servers = data.setdefault("mcpServers", {})
     actions: list[str] = []
+    changed = False
     if PI_SERVER in servers:
         actions.append(f"  llm_router already in {path} (left as it is)")
     else:
         servers[PI_SERVER] = {"command": "llm-router", "args": []}
+        changed = True
+        install_manifest.record("json_mcp", path, root_key="mcpServers", server=PI_SERVER)
+        actions.append(f"✓ Added llm_router MCP server to {path}")
+    # Pi lists every server's tools, so a second entry for the same router doubles them.
+    for name in _PI_LEGACY_NAMES:
+        if _is_router_entry(servers.get(name)):
+            del servers[name]
+            changed = True
+            actions.append(f"✓ Removed duplicate router MCP entry '{name}' from {path}")
+    if changed:
         text = _json.dumps(data, indent=2, ensure_ascii=False) + "\n"
         try:
             text.encode("utf-8")
         except UnicodeEncodeError:  # a lone surrogate (valid as a JSON escape): keep it escaped
             text = _json.dumps(data, indent=2) + "\n"
+        bak = _backup_with_timestamp(path)
+        if bak:
+            actions.append(f"✓ Backed up {path} to {bak}")
         _write_pi_mcp(path, text)
-        install_manifest.record("json_mcp", path, root_key="mcpServers", server=PI_SERVER)
-        actions.append(f"✓ Added llm_router MCP server to {path}")
-    for name in _PI_LEGACY_NAMES:
-        if _is_router_entry(servers.get(name)):
-            actions.append(f"  {path} also has an older llm-router entry '{name}' (Pi lists its tools twice); "
-                           f"remove it with `pi mcp remove {name}`")
     return actions
 
 

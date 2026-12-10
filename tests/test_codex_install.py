@@ -99,6 +99,9 @@ def test_hooks_are_registered_and_trusted(home):
     assert doc["hooks"]["UserPromptSubmit"] == [{"hooks": [{"type": "command", "command": route_cmd}]}]
     assert doc["hooks"]["PostToolUse"] == [{"matcher": "Bash", "hooks": [{"type": "command", "command": post_cmd}]}]
     assert doc["hooks"]["Stop"] == [{"hooks": [{"type": "command", "command": stop_cmd}]}]
+    assert doc["hooks"]["PreToolUse"] == [{"hooks": [{"type": "command", "timeout": 30,
+        "command": f"/opt/py/bin/python3 {home}/.llm-router/hooks/codex-pre-tool.py"}]}]
+    assert (home / ".llm-router" / "hooks" / "codex-pre-tool.py").exists()
     assert (home / ".llm-router" / "hooks" / "codex-stop.py").exists()
     assert (home / ".llm-router" / "hooks" / "codex-auto-route.py").exists()
     assert (home / ".llm-router" / "hooks" / "llm_router_tool_surface.py").exists()
@@ -106,7 +109,7 @@ def test_hooks_are_registered_and_trusted(home):
     hooks_json = home / ".codex" / "hooks.json"
     records = codex_host.read_trust_records(_toml(home))
     expected = codex_host.trust_records(hooks_json, doc)
-    assert records == expected and len(records) == 3, "every hook we wrote must carry its trust record"
+    assert records == expected and len(records) == 4, "every hook we wrote must carry its trust record"
     assert records[f"{hooks_json}:user_prompt_submit:0:0"] == codex_host.hook_trust_hash(
         "UserPromptSubmit", {"type": "command", "command": route_cmd})
 

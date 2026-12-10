@@ -190,6 +190,12 @@ def _no_registry_probe():
     return False
 agentic_registry.populate_in_background = _no_registry_probe
 
+# This child runs under the interpreter of whatever checkout the suite runs from; the Codex
+# installer refuses an interpreter inside a git worktree, which would make this receipt test
+# depend on where the repo lives. (codex_host.is_volatile_python has its own tests.)
+from llm_router import codex_host
+codex_host.is_volatile_python = lambda command: False
+
 from llm_router import host_detect, seats
 _home = Path.home()
 _detect = host_detect.detect_hosts
