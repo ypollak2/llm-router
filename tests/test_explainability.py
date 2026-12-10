@@ -38,11 +38,11 @@ def _make_response(**overrides) -> LLMResponse:
 
 
 class TestExplainMode:
-    def test_default_is_footer(self):
+    def test_default_is_off_so_an_answer_is_its_header_line_only(self):
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("LLM_ROUTER_EXPLAIN", None)
             mode = _get_explain_mode()
-            assert mode == "footer"
+            assert mode == "off"
 
     def test_legacy_1_maps_to_header(self):
         with patch.dict(os.environ, {"LLM_ROUTER_EXPLAIN": "1"}):
@@ -157,13 +157,18 @@ class TestRoutingExplanation:
 
 
 class TestFormatResponse:
-    def test_footer_appears_by_default(self):
+    def test_no_footer_by_default_but_the_header_line_names_the_model(self):
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("LLM_ROUTER_EXPLAIN", None)
             resp = _make_response()
             result = _format_response(resp, "query")
-            assert "─────" in result
-            assert "gemini-2.5-flash" in result
+            assert "─────" not in result
+            assert "gemini-2.5-flash" in result.splitlines()[0]
+
+    def test_footer_is_still_there_when_asked_for(self):
+        with patch.dict(os.environ, {"LLM_ROUTER_EXPLAIN": "footer"}):
+            result = _format_response(_make_response(), "query")
+            assert "─────" in result and "gemini-2.5-flash" in result
 
     def test_off_suppresses_footer(self):
         with patch.dict(os.environ, {"LLM_ROUTER_EXPLAIN": "off"}):

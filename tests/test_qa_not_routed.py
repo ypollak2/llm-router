@@ -168,7 +168,7 @@ def test_qa_routing_env_restores_the_previous_behaviour(monkeypatch, tmp_path):
     out, decisions, _, _ = _run_prompt(monkeypatch, tmp_path, prompt, "smart",
                                        LLM_ROUTER_QA_ROUTING="on")
     assert decisions[0]["task_type"] in QA_TYPES
-    assert "HARD ENFORCEMENT" in _context(out)
+    assert "SMART ENFORCEMENT (Q&A turn)" in _context(out)
     assert len(_pending(tmp_path)) == 1
 
 

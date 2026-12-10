@@ -1,5 +1,5 @@
 """SubagentStart hook — inject routing context into every new agent's initial messages.
-# llm_router-hook-version: 9
+# llm_router-hook-version: 10
 
 Fires once when Claude spawns an agent (Agent tool call completes the PreToolUse
 gate and runAgent() starts). The hook's additionalContext is prepended to the
@@ -342,8 +342,16 @@ def main() -> None:
                 opus_id = tier_model("opus") or "opus"
             except ImportError:
                 opus_id = "opus"
+            # UX-33: the Haiku id comes from the repo's own Claude Code alias table
+            # (pricing.claude_code_model), never a literal; without the package the alias
+            # `haiku` itself is what `/model` takes.
+            try:
+                from llm_router.pricing import claude_code_model
+                haiku_id = claude_code_model("haiku") or "haiku"
+            except ImportError:
+                haiku_id = "haiku"
             routing_rules = (
-                "simple→Haiku (/model claude-haiku-4-5-20251001) | "
+                f"simple→Haiku (/model {haiku_id}) | "
                 "moderate→Sonnet (current) | "
                 f"complex→Opus (/model {opus_id}) | "
                 f"research→{route_tool('llm_research')} MCP tool"

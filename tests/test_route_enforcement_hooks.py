@@ -11,7 +11,6 @@ from pathlib import Path
 
 import pytest
 
-from llm_router.tool_surface import route_tool
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -106,7 +105,7 @@ def test_enforce_route_blocks_work_tools_in_smart_mode(tmp_path):
     assert result.returncode == 0
     out = json.loads(result.stdout)
     assert out["decision"] == "block"
-    assert "Directive:" in out["reason"]
+    assert "Next step:" in out["reason"]
     assert "Bash" in out["reason"] and "blocked" in out["reason"].lower()
 
 
@@ -426,10 +425,11 @@ def test_auto_route_logs_unrouted_previous_turn_on_next_prompt(tmp_path):
         ctx = out.get("reason", "")
     else:
         pytest.fail(f"Unexpected hook output format: {out}")
-    # Neutral framing (de-fanged): the prior-unrouted-turn notice names the task
-    # and the tool it could have used, without "violation"/"escalated" language.
-    assert "Last turn was not routed" in ctx
-    assert route_tool("llm_query") in ctx and "query/simple" in ctx
+    # UX-14: this turn holds nothing (a Q&A turn, answered directly), so the notice about the
+    # previous turn is not worth a line: the context is the one observation line. The miss itself
+    # is still recorded (NO_ROUTE in enforcement.log, asserted below).
+    assert "Last turn was not routed" not in ctx
+    assert len(ctx.strip().splitlines()) == 1, ctx
 
     # With direct execution (block or echo mode), pending state may or may not exist.
     # With Claude pass-through path (MANDATORY ROUTE directive), pending state is updated.
@@ -444,7 +444,7 @@ def test_auto_route_logs_unrouted_previous_turn_on_next_prompt(tmp_path):
     assert "expected=llm_query" in log_text
     assert "task=query/simple" in log_text
     # Prior unrouted turn context is now in contextForAgent, not systemMessage
-    assert "Last turn was not routed" in ctx or "prior unrouted turn" in ctx
+    assert "Last turn was not routed" not in ctx
 
 
 # ── Read-only Bash allowlist (smart mode, code tasks) ─────────────────────────
@@ -653,9 +653,9 @@ def test_block_message_shows_correct_threshold(tmp_path):
     assert result.returncode == 0
     out = json.loads(result.stdout)
     reason = out["reason"]
-    assert "1/4" in reason or "/4" in reason, (
-        f"block message should mention /4 threshold, got: {reason[:300]}"
-    )
+    # UX-CONTEXT-1: the per-turn counter lives in enforcement.log, not in the model's context.
+    assert "/4" not in reason and "Violation" not in reason, reason
+    assert "Next step:" in reason
     # Old misleading text must not reappear.
     assert "1/2" not in reason
     assert "2/2+" not in reason
@@ -681,14 +681,13 @@ def test_block_message_documents_how_a_hold_is_released(tmp_path):
     out = json.loads(result.stdout)
     reason = out["reason"]
     assert "Routing directive BLOCKED" in reason  # the audit counts this string
-    assert "How this hold is released" in reason
+    assert "Next step:" in reason
     assert "does NOT release" in reason
     assert "Call ANY" not in reason and "even a trivial" not in reason
     assert "Escape valves" not in reason
-    assert "request itself as the prompt" in reason          # the real route
-    assert "retry the same tool" in reason.lower()           # the free valve
-    assert "loop" in reason.lower()
-    assert "`claude:`" in reason                              # the user's bypass
+    assert "request as the prompt" in reason                 # the real route
+    assert "retry Bash" in reason and "second block releases" in reason   # the free valve
+    assert "`llm-router set-enforce off`" in reason          # the one line for the user
 
 
 def test_hard_mode_exempts_filesystem_task(tmp_path):

@@ -40,8 +40,8 @@ def _text() -> str:
     step with. Scoping to the block tests the message, not the vocabulary.
     """
     body = _HOOK.read_text()
-    start = body.index("ROUTE DIRECTIVE — HARD ENFORCEMENT")
-    return body[start:start + 3000]
+    start = body.index("ROUTE DIRECTIVE — {_title}")
+    return body[start:start + 1500]
 
 
 def test_no_escalation_threat():
@@ -69,24 +69,18 @@ def test_no_required_sequence_framing():
     assert "FIRST and ONLY action" not in body
 
 
-def test_attribution_is_offered_conditionally():
-    """Dropping it entirely loses real value — the user should see what ran."""
+def test_no_attribution_is_asked_for():
+    """UX-CONTEXT-1: the hold box is three lines. The routed answer's own header line ("> model · tokens
+    · cost") says what ran, so the box neither demands nor templates an attribution (the GH#54 hazard:
+    crediting a model that did not produce the answer being read)."""
     body = _text()
-    assert "🎯" in body, "the attribution line vanished; it is useful when accurate"
-    low = body.lower()
-    assert "only if you relay" in low or "if the routed result is what you actually" in low, (
-        "the attribution must be conditioned on actually relaying the routed "
-        "answer, not requested unconditionally"
-    )
-    assert "do not print it if you verified" in low, (
-        "must say explicitly not to attribute an answer the model did not produce"
-    )
+    assert "🎯" not in body and "ATTRIBUTION" not in body and "<model>" not in body
 
 
 def test_the_actually_useful_content_survives():
     """The message must still tell the reader what is held and how to proceed."""
     body = _text()
-    for essential in ("ENFORCEMENT ACTIVE", "set-enforce off", "PreToolUse"):
+    for essential in ("set-enforce off", "PreToolUse", "releases the hold"):
         assert essential in body, f"dropped essential guidance: {essential}"
 
 

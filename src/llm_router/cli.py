@@ -997,7 +997,7 @@ def main() -> None:
 
     if args and args[0] in ("-v", "--version"):
         from llm_router import __version__
-        print(f"llm_router v{__version__}")
+        print(f"llm-router v{__version__}")
         return
 
     # `run-hook <path>` — execute a hook script in this interpreter.

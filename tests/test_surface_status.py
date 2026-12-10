@@ -203,7 +203,7 @@ def test_compact_line_with_route(state_dir):
     _write_log(state_dir, [_rec(saved=0.03, ts=now - 30)])
     s = ss.compute_status("codex", now=now)
     line = ss.compact_line(s, color=False)
-    assert "⚡ llm_router" in line
+    assert "⚡ llm-router" in line
     assert "hermes3:8b" in line
     assert "code/moderate" in line
     assert "$" not in line  # UX-08: the host line carries no money (savings live in `llm-router savings`)

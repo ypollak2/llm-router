@@ -36,6 +36,8 @@ def _banner(monkeypatch, *, subscription: bool, cloud_key: bool, qa_routing: str
     m = _load()
     monkeypatch.setattr(m, "_CC_MODE", False, raising=False)
     monkeypatch.setattr(m, "_any_cloud_key", lambda: cloud_key)
+    # UX-12: a tier is printed only when a provider for it is configured; pin one so the table renders.
+    monkeypatch.setattr(m, "_configured_chain", lambda keyed, local: ["Ollama"])
     return m._select_banner(subscription)
 
 
@@ -68,9 +70,10 @@ def test_qa_routing_on_restores_the_routing_table(monkeypatch, subscription, clo
 
 
 @pytest.mark.parametrize("subscription,cloud_key", _MODES)
-def test_default_banner_box_is_square_and_names_the_mode(monkeypatch, subscription, cloud_key):
+def test_default_banner_is_short_plain_lines_and_names_the_mode(monkeypatch, subscription, cloud_key):
     banner = _banner(monkeypatch, subscription=subscription, cloud_key=cloud_key, qa_routing=None)
     lines = banner.splitlines()
-    assert len({len(line) for line in lines}) == 1, [len(line) for line in lines]
+    assert len(lines) == 4 and "╔" not in banner, lines
+    assert len(banner) < 300, len(banner)                      # the box version was ~560 chars
     label = "subscription" if subscription else ("API-key" if cloud_key else "local")
     assert label in banner

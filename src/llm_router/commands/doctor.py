@@ -1396,7 +1396,19 @@ def _run_doctor(host: Optional[str] = None) -> tuple[int, list[str]]:
     print(f"\n{_bold('  Routing rules')}")
     rules_dst = _RULES_DST / "llm_router.md"
     if rules_dst.exists():
-        print(_ok("llm_router.md"))
+        # UX-13: "installed" is not "current". The live file had drifted from the packaged copy
+        # (8.5k vs 11.7k bytes) and doctor still printed a tick.
+        try:
+            from llm_router.install_hooks import _RULES_SRC, _rules_content_differs
+
+            _drifted = _rules_content_differs(_RULES_SRC / "llm_router.md", rules_dst)
+        except Exception:  # noqa: BLE001 -- no packaged copy to compare with: say nothing
+            _drifted = False
+        if _drifted:
+            print(_warn("llm_router.md differs from the packaged rules (fix: llm-router install)"))
+            issues.append("Routing rules differ from the packaged copy")
+        else:
+            print(_ok("llm_router.md"))
         _bind_line = _text_job_bind_rules_line(issues)
         if _bind_line:
             print(_bind_line)

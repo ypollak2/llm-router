@@ -81,6 +81,11 @@ _CHUZOM_RE = re.compile(r"chuzom", re.IGNORECASE)
 #   applies — the audit tooling is new CLI wiring, not ported code), so the
 #   same rationale as the WS7/WS8 entries above governs: this is
 #   provenance-of-a-guard, not brand leakage.
+# - tests/test_ux_quiet_true_context.py, docs/bugs/UX-CONTEXT-1.md, changelog.d/UX-CONTEXT-1.changed.md:
+#   UX-CONTEXT-1 (UX-13) makes the installer remove the two files the old product name left in
+#   ~/.claude. The test seeds files with that name and asserts they are backed up and removed, and the
+#   bug entry and the changelog fragment describe it by name. Runtime code stays clean: the installer
+#   assembles the name from parts (install_hooks._OLD_NAME). Provenance of a removal, not brand leakage.
 # - tests/test_pr5_verified_savings_summary.py: PR5 (observability/summary.py's
 #   verified-savings headline + wordmark) is a brand-leak regression test in
 #   the same shape as the WS7/WS8/WS9 entries above —
@@ -130,6 +135,9 @@ ALLOW_FILES: frozenset[str] = frozenset(
         "tests/test_contracts.py",
         "tests/commands/test_audit.py",
         "tests/test_pr5_verified_savings_summary.py",
+        "tests/test_ux_quiet_true_context.py",
+        "docs/bugs/UX-CONTEXT-1.md",
+        "changelog.d/UX-CONTEXT-1.changed.md",
     }
 )
 

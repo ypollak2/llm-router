@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# llm_router-hook-version: 36
+# llm_router-hook-version: 37
 """PreToolUse[Agent] hook — intercept subagent spawning, route reasoning to cheap models.
 
 When Claude spawns a subagent (Agent tool), this hook intercepts and decides:
@@ -3043,7 +3043,7 @@ def _try_codex_subagent_delegation(
     if os.environ.get("LLM_ROUTER_ROUTE_BANNER", "on").strip().lower() not in ("0", "off", "false", "no"):
         try:
             sys.stderr.write(
-                f"🎯 subagent → Codex (NS3) · {res.model} · {task_type}/{complexity} "
+                f"🎯 subagent → Codex · {res.model} · {task_type}/{complexity} "
                 f"· {res.duration_sec:.1f}s · budget {remaining - 1}/{_codex_subagent_daily_budget()} left today\n"
             )
         except Exception:

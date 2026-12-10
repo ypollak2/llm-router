@@ -114,10 +114,10 @@ def test_hard_mode_banner_does_not_claim_edit_write_bash_allowed():
     'Edit/Write/Bash stay allowed' — hard mode blocks them."""
     src = (ROOT / "src" / "llm_router" / "hooks" / "auto-route.py").read_text()
     assert "(Edit/Write/Bash) stay allowed" not in src
-    # It must acknowledge the write tools HARD holds, and that hard does not claim
-    # a blanket "all Bash blocked" (read-only Bash is exempt for code tasks).
-    assert "HARD holds Edit/Write/MultiEdit/NotebookEdit + write Bash" in src
-    assert "read-only Bash (code tasks) proceed" in src
+    # It must name the write tools HARD holds (UX-CONTEXT-1: in three lines, with no internal id), and
+    # not claim a blanket "all Bash blocked" (read-only Bash is exempt for code tasks).
+    assert "Edit/Write/MultiEdit/NotebookEdit and write shell commands" in src
+    assert "CHZ-AUD-A-06" not in src.split("ROUTE DIRECTIVE")[1][:1500]
 
 
 def test_rules_document_guarantee_scope_honestly():
