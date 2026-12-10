@@ -300,6 +300,8 @@ ENV_REGISTRY: dict[str, tuple[str, str, int]] = {
     "LLM_ROUTER_PINFIX_K": ("llm_router", "proxy/local_mode.py", 1),
     "LLM_ROUTER_PINFIX_MAX_FALLBACKS": ("llm_router", "proxy/local_mode.py", 1),
     "LLM_ROUTER_LOOP_GUARD_CAP_NO_PIN": ("llm_router", "proxy/server.py", 1),
+    # SAVEFIX-A3: once Claude answered a sub-agent conversation, it is never served locally again (default on).
+    "LLM_ROUTER_CLAUDE_STICKY": ("llm_router", "proxy/local_mode.py", 1),
     # Cap on content blocks added since the last Claude step (suggested 14, off when unset/0): keeps the next
     # Claude call inside the prompt cache's ~20-block lookback (proxy/loop_guard.py BlockCap).
     "LLM_ROUTER_HANDOVER_AT": ("llm_router", "hooks/status-bar.py", 1),

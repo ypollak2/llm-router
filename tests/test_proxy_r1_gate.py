@@ -221,6 +221,7 @@ async def test_backend_error_is_r1_other_with_reason_code_only(env, monkeypatch)
 
 async def test_an_r1_reject_does_not_pin_and_the_next_step_tries_local_again(env, monkeypatch):  # noqa: F811
     _on(monkeypatch)
+    monkeypatch.setenv("LLM_ROUTER_CLAUDE_STICKY", "off")  # R1's own no-pin rule; with the default the Claude answer keeps the conversation (test_proxy_claude_sticky.py)
     backend = Backend(_ollama("prose only"), _ollama("", [_call("Bash", {"command": "ls"})]))
     app = env.app(backend)
     await _post(app, _sub_first())
@@ -234,6 +235,7 @@ async def test_an_r1_reject_does_not_pin_and_the_next_step_tries_local_again(env
 
 async def test_r1_rejects_do_not_count_toward_the_fallback_cap(env, monkeypatch):  # noqa: F811
     _on(monkeypatch)
+    monkeypatch.setenv("LLM_ROUTER_CLAUDE_STICKY", "off")  # R1's own no-pin rule; with the default the Claude answer keeps the conversation (test_proxy_claude_sticky.py)
     monkeypatch.setenv("LLM_ROUTER_PIN_SCOPE", "turn")
     backend = Backend(_ollama("prose"))
     app = env.app(backend)
@@ -303,6 +305,7 @@ def test_an_r1_reject_does_not_mark_the_classifier_turn_failed_but_upstream_does
 
     marks = []
     real = cls_decide.mark_failed
+    monkeypatch.setenv("LLM_ROUTER_CLAUDE_STICKY", "off")  # R1's own no-pin rule; with the default the Claude answer keeps the conversation (test_proxy_claude_sticky.py)
     monkeypatch.setattr(cls_decide, "mark_failed", lambda store, row: (marks.append(1), real(store, row))[1])
     _on(monkeypatch)
     flags(monkeypatch, authority=True)

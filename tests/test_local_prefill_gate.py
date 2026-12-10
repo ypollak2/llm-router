@@ -455,6 +455,7 @@ def test_a_refusal_does_not_mark_the_classifier_turn_failed(tmp_path, monkeypatc
 
     monkeypatch.setenv("LLM_ROUTER_PROXY_R1_GATE", "1")  # as the R1 test this mirrors: sub-agent steps are eligible
     monkeypatch.setenv("LLM_ROUTER_LOCAL_EXEMPT", "none")
+    monkeypatch.setenv("LLM_ROUTER_CLAUDE_STICKY", "off")  # as the R1 test: the kill-switch turn is a Claude answer, which with the default keeps the conversation on Claude (test_proxy_claude_sticky.py)
     marks = []
     real = cls_decide.mark_failed
     monkeypatch.setattr(cls_decide, "mark_failed", lambda store, row: (marks.append(1), real(store, row))[1])

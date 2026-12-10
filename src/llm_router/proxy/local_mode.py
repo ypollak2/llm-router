@@ -132,6 +132,9 @@ HARD_PIN_REASONS = frozenset({REASON_PINNED_TURN, REASON_PINNED_STICKY})
 REASON_STARTED_ELSEWHERE = "conversation_started_on_claude"
 REASON_MEDIA = "media_present"
 REASON_PROMPT_CAP = "prompt_over_cap"
+#: SAVEFIX-A3 (LLM_ROUTER_CLAUDE_STICKY, default on): Claude has already answered a step of this conversation, so
+#: it is never served locally again (a local run after a Claude answer makes the next Claude call re-write its cache).
+REASON_CLAUDE_ANSWERED = "claude_answered"
 #: Pin reasons the under-cap release (not the once-only P7 lift) may lift. ``REASON_STARTED_ELSEWHERE`` is stored as a
 #: pin reason only by the ``started_elsewhere`` branch (a process that never saw the conversation start, e.g. after a
 #: restart); a failed local step stores no reason or a pinned_turn/sticky one, so it is never in this set.
@@ -389,6 +392,8 @@ class LocalSession:
     pin_reason: str | None = None
     #: Offload experiment: a sub-agent request of an ``off`` task. Refused after the exempt check, before any pin.
     exp_off: bool = False
+    #: SAVEFIX-A3: Claude has answered a step of this conversation (``LocalModeState.claude_answered``).
+    claude_answered: bool = False
 
 
 # Fixed experiment salt: stable across requests and proxy restarts.
@@ -404,6 +409,12 @@ def pinfix_arm(key: str) -> str | None:
 
 def pinfix_treatment(key: str) -> bool:
     return os.environ.get("LLM_ROUTER_PINFIX", "").strip().lower() == "on" or pinfix_arm(key) == "T"
+
+
+def claude_sticky_on() -> bool:
+    """``LLM_ROUTER_CLAUDE_STICKY``, default ON; ``0``/``off``/``false``/``no`` restores the earlier behaviour (a
+    hand-off that does not pin, or a released ``prompt_over_cap`` pin, lets the conversation go local again)."""
+    return os.environ.get("LLM_ROUTER_CLAUDE_STICKY", "").strip().lower() not in ("0", "off", "false", "no")
 
 
 def pinfix_limits() -> tuple[int, int]:
@@ -558,6 +569,11 @@ def decide_local(body: dict, session: LocalSession) -> LocalDecision:
         return LocalDecision(False, REASON_BACKEND_UNHEALTHY, est_tokens=est)
     if not session.breaker_closed:
         return LocalDecision(False, REASON_BREAKER_OPEN, session.breaker_detail, est)
+    if session.claude_answered:
+        # SAVEFIX-A3: last, so it replaces only what would have been a local serve; every earlier reason (pins,
+        # structural refusals, health) keeps its row label. A cleared pin (under-cap release, classifier waiver,
+        # turn pin expiry) still ends here, so nothing re-opens local for this conversation.
+        return LocalDecision(False, REASON_CLAUDE_ANSWERED, est_tokens=est)
     return LocalDecision(True, "local", est_tokens=est)
 
 
@@ -596,6 +612,19 @@ class LocalModeState:
         # Observability (proxy/obs_fields.py): why a conversation was pinned to Claude, and rows since. Memory only.
         self.pin_obs: OrderedDict[str, dict] = OrderedDict()
         self.pinfix_counts: OrderedDict[str, tuple[int, int]] = OrderedDict()
+        # SAVEFIX-A3: conversations Claude has answered a step of. Never released; bounded like the pins (the
+        # oldest key is forgotten past ``max_pins``). Memory only: a restart forgets it, and a conversation seen
+        # again mid-way is pinned to Claude by ``started_elsewhere``, whose forwarded step marks it again.
+        self.claude_answered_keys: OrderedDict[str, bool] = OrderedDict()
+
+    def mark_claude_answered(self, key: str) -> None:
+        self.claude_answered_keys[key] = True
+        self.claude_answered_keys.move_to_end(key)
+        while len(self.claude_answered_keys) > self.max_pins:
+            self.claude_answered_keys.popitem(last=False)
+
+    def claude_answered(self, key: str) -> bool:
+        return key in self.claude_answered_keys
 
     def pinfix_outcome(self, key: str, failed: bool) -> str | None:
         """Bounded (streak, total); success never clears the lifetime ceiling."""
