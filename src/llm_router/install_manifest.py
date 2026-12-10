@@ -187,7 +187,14 @@ def apply_uninstall() -> list[str]:
             kind = rec.get("kind")
             path = pathlib.Path(rec["path"])
             if kind == "json_mcp":
-                actions += _remove_json_key(path, rec.get("root_key", "mcpServers"), rec.get("server", "llm_router"))
+                actions += _remove_json_key(
+                    path, rec.get("root_key", "mcpServers"), rec.get("server", "llm_router"),
+                    created_keys=rec.get("created_keys") or (), file_created=bool(rec.get("file_created")),
+                )
+            elif kind == "json_list_item":
+                actions += _remove_json_list_item(
+                    path, rec.get("key", ""), rec.get("item"), key_created=bool(rec.get("key_created")),
+                )
             elif kind == "toml_table":
                 actions += _remove_toml_table(path, rec.get("header", ""))
             elif kind == "text_block":
@@ -230,18 +237,72 @@ def apply_uninstall() -> list[str]:
     return actions
 
 
-def _remove_json_key(path: pathlib.Path, root_key: str, server: str) -> list[str]:
+def _dig(data: Any, dotted: str) -> Any:
+    """``data`` at a dotted key path ("mcp.servers"); None when any step is missing."""
+    for part in dotted.split("."):
+        if not isinstance(data, dict):
+            return None
+        data = data.get(part)
+    return data
+
+
+def _dump_json(path: pathlib.Path, data: Any) -> None:
+    path.write_text(json.dumps(data, indent=2))
+
+
+def _prune_created(data: Any, dotted_keys: Any) -> None:
+    """Delete the containers install created (deepest first) once they are empty; a container
+    the user filled in meanwhile, or one that existed before install, is never touched."""
+    for dotted in sorted(dotted_keys, key=lambda k: k.count("."), reverse=True):
+        parent_path, _, leaf = dotted.rpartition(".")
+        parent = _dig(data, parent_path) if parent_path else data
+        if isinstance(parent, dict) and parent.get(leaf) in ({}, []):
+            del parent[leaf]
+
+
+def _write_or_delete(path: pathlib.Path, data: Any, file_created: bool) -> str | None:
+    """Write ``data`` back; when install created the file and nothing is left, delete it
+    instead. Returns ``"deleted"`` or None."""
+    if file_created and data == {}:
+        path.unlink()
+        return "deleted"
+    _dump_json(path, data)
+    return None
+
+
+def _remove_json_key(path: pathlib.Path, root_key: str, server: str, *,
+                     created_keys: Any = (), file_created: bool = False) -> list[str]:
     if not path.exists():
         return []
     try:
         data = json.loads(path.read_text())
     except (OSError, ValueError):
         return []
-    servers = data.get(root_key)
+    servers = _dig(data, root_key)
     if isinstance(servers, dict) and server in servers:
         del servers[server]
-        path.write_text(json.dumps(data, indent=2))
-        return [f"✓ Removed {server} from {path}"]
+        _prune_created(data, created_keys)
+        gone = _write_or_delete(path, data, file_created)
+        return [f"✓ Removed {server} from {path}" + (" (file removed: install created it)" if gone else "")]
+    return []
+
+
+def _remove_json_list_item(path: pathlib.Path, key: str, item: Any, *, key_created: bool = False) -> list[str]:
+    """Drop ``item`` from the list at dotted ``key`` (e.g. OpenCode ``instructions``); the list
+    itself goes too when install created it and it is now empty."""
+    if not path.exists() or not key:
+        return []
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return []
+    items = _dig(data, key)
+    if isinstance(items, list) and item in items:
+        items[:] = [i for i in items if i != item]
+        if key_created:
+            _prune_created(data, [key])
+        _dump_json(path, data)
+        return [f"✓ Removed {item} from {key} in {path}"]
     return []
 
 

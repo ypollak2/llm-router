@@ -352,25 +352,10 @@ def _install_cursor_files() -> list[str]:
 
 
 def _install_opencode_files() -> list[str]:
-    """Install llm_router MCP config for OpenCode."""
-    actions = []
-    home = Path.home()
+    """Install llm_router MCP config for OpenCode. One implementation only: the writer lives in commands/install.py."""
+    from llm_router.commands.install import _install_opencode_files as _write
 
-    # OpenCode config
-    config = home / ".config" / "opencode" / "config.json"
-    actions.extend(
-        _merge_json_mcp_block(
-            config,
-            "llm_router",
-            {"command": "llm-router", "args": []},
-        )
-    )
-
-    # OpenCode instructions
-    instructions = home / ".config" / "opencode" / "instructions.md"
-    actions.extend(_append_routing_rules(instructions, "opencode-rules.md"))
-
-    return actions
+    return _write()
 
 
 def _install_gemini_cli_files() -> list[str]:
@@ -419,25 +404,10 @@ def _install_gemini_cli_files() -> list[str]:
 
 
 def _install_copilot_cli_files() -> list[str]:
-    """Install llm_router MCP config for GitHub Copilot CLI."""
-    actions = []
-    home = Path.home()
+    """Install llm_router MCP config for GitHub Copilot CLI. One implementation only: the writer lives in commands/install.py."""
+    from llm_router.commands.install import _install_copilot_cli_files as _write
 
-    # Copilot mcp.json
-    mcp_json = home / ".config" / "gh" / "copilot" / "mcp.json"
-    actions.extend(
-        _merge_json_mcp_block(
-            mcp_json,
-            "llm_router",
-            {"command": "llm-router", "args": []},
-        )
-    )
-
-    # Copilot instructions
-    instructions = home / ".config" / "gh" / "copilot" / "instructions.md"
-    actions.extend(_append_routing_rules(instructions, "copilot-cli-rules.md"))
-
-    return actions
+    return _write()
 
 
 def _install_windsurf_files() -> list[str]:
@@ -596,25 +566,10 @@ Never skip routing for non-trivial tasks. LLM Router routes to the cheapest capa
 
 
 def _install_openclaw_files() -> list[str]:
-    """Install llm_router MCP config for OpenClaw."""
-    actions = []
-    home = Path.home()
+    """Install llm_router MCP config for OpenClaw. One implementation only: the writer lives in commands/install.py."""
+    from llm_router.commands.install import _install_openclaw_files as _write
 
-    # OpenClaw mcp.json
-    mcp_json = home / ".openclaw" / "mcp.json"
-    actions.extend(
-        _merge_json_mcp_block(
-            mcp_json,
-            "llm_router",
-            {"command": "llm-router", "args": []},
-        )
-    )
-
-    # OpenClaw instructions
-    instructions = home / ".openclaw" / "instructions.md"
-    actions.extend(_append_routing_rules(instructions, "openclaw-rules.md"))
-
-    return actions
+    return _write()
 
 
 def _install_trae_files() -> list[str]:

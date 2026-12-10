@@ -998,6 +998,88 @@ def _daily_schedule_section(issues: list[str]) -> None:
         issues.append(f"daily scheduler status unavailable: {exc}")
 
 
+def _host_config_findings(home: Path | None = None) -> list[str]:
+    """Report-only: host configs written by an older llm-router into a location the host
+    never reads (PARITY-HOST-INSTALL-PATHS). One line per stale file whose current location
+    does not hold llm_router; empty when nothing is stale. Never writes."""
+    home = home or Path.home()
+    copilot_home = os.environ.get("COPILOT_HOME")
+    copilot = Path(copilot_home).expanduser() if copilot_home else home / ".copilot"
+    from llm_router.commands.install import _openclaw_config_path
+
+    openclaw = _openclaw_config_path(home)
+    opencode = home / ".config" / "opencode" / "opencode.json"
+
+    def _has(path: Path, *keys: str) -> bool:
+        try:
+            node = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        for k in keys:
+            node = node.get(k) if isinstance(node, dict) else None
+        return isinstance(node, dict) and "llm_router" in node
+
+    rows = (
+        ("OpenCode", home / ".config" / "opencode" / "config.json", ("mcpServers",),
+         lambda: _has(opencode, "mcp") or _has(opencode, "mcp", "servers"), opencode, "opencode"),
+        ("OpenClaw", home / ".openclaw" / "mcp.json", ("mcpServers",),
+         lambda: _has(openclaw, "mcp", "servers"), openclaw, "openclaw"),
+        ("Copilot CLI", home / ".config" / "gh" / "copilot" / "mcp.json", ("mcpServers",),
+         lambda: _has(copilot / "mcp-config.json", "mcpServers"), copilot / "mcp-config.json", "copilot-cli"),
+    )
+    out: list[str] = []
+    for label, old, keys, current_ok, current, host in rows:
+        if _has(old, *keys) and not current_ok():
+            out.append(
+                f"{label}: llm_router is only in {old}, which {label} does not read; "
+                f"run `llm-router install --host {host}` to write {current}"
+            )
+
+    # Half-wired: the routing rules are in place but the host's own config has no llm_router
+    # server, so the host tells the model to call tools it cannot see (a refused JSONC merge,
+    # a hand-edited config, an uninstall that stopped midway).
+    def _mentions(path: Path) -> bool:
+        try:
+            return "llm_router" in path.read_text(encoding="utf-8")
+        except OSError:
+            return False
+
+    def _opencode_rules() -> bool:
+        try:
+            items = json.loads(opencode.read_text(encoding="utf-8")).get("instructions")
+        except (OSError, ValueError, AttributeError):
+            return False
+        return any(isinstance(i, str) and _mentions(Path(i).expanduser()) for i in items or [])
+
+    from llm_router.commands.install import _openclaw_state_dir
+
+    workspace = os.environ.get("OPENCLAW_WORKSPACE_DIR")
+    agents_md = (Path(workspace).expanduser() if workspace else _openclaw_state_dir(home) / "workspace") / "AGENTS.md"
+    for label, rules_present, wired, current, host in (
+        ("OpenCode", _opencode_rules(), _has(opencode, "mcp") or _has(opencode, "mcp", "servers"),
+         opencode, "opencode"),
+        ("OpenClaw", _mentions(agents_md), _has(openclaw, "mcp", "servers"), openclaw, "openclaw"),
+        ("Copilot CLI", _mentions(copilot / "copilot-instructions.md"),
+         _has(copilot / "mcp-config.json", "mcpServers"), copilot / "mcp-config.json", "copilot-cli"),
+    ):
+        if rules_present and not wired:
+            out.append(
+                f"{label}: half-wired. The routing rules are installed but {current} has no llm_router "
+                f"server, so {label} cannot call the tools the rules name; run "
+                f"`llm-router install --host {host}` (it prints why a file was refused)"
+            )
+    return out
+
+
+def _host_configs_section() -> None:
+    """Doctor lines for _host_config_findings (warnings only, no exit-code effect)."""
+    findings = _host_config_findings()
+    if not findings:
+        print(f"    {_dim('no half-wired or unread host configs (OpenCode, OpenClaw, Copilot CLI)')}")
+    for line in findings:
+        print(_warn(line))
+
+
 def _proxy_default_section(issues: list[str]) -> None:
     """Proxy-default health lines for `llm-router doctor`; appends to ``issues``."""
     try:
@@ -1978,6 +2060,10 @@ def _run_doctor(host: Optional[str] = None, fix: bool = False) -> tuple[int, lis
     print()
     print(_bold("  Proxy-default (ANTHROPIC_BASE_URL)"))
     _proxy_default_section(issues)
+
+    print()
+    print(_bold("  Host configs (OpenCode, OpenClaw, Copilot CLI)"))
+    _host_configs_section()
 
     print()
     print(_bold("  Local routing (llm-router setup-local)"))
