@@ -640,7 +640,10 @@ def test_no_guide_describes_a_browser_dashboard(rel):
 
 
 def test_the_removal_notes_are_accurate():
-    removed = (REPO / "changelog.d" / "UX-TUI-1.removed.md").read_text(encoding="utf-8")
+    # The fragment is folded into CHANGELOG.md (and deleted) at release time, so read
+    # whichever holds the note.
+    frag = REPO / "changelog.d" / "UX-TUI-1.removed.md"
+    removed = (frag if frag.exists() else REPO / "CHANGELOG.md").read_text(encoding="utf-8")
     assert "route_server" in removed and "7338" in removed and "unchanged" in removed
     nopopup = (REPO / "docs" / "bugs" / "UX-NOPOPUP-1.md").read_text(encoding="utf-8")
     assert "UX-TUI-1" in nopopup and "removed the web dashboard" in nopopup
