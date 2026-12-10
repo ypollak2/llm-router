@@ -49,7 +49,7 @@ def _run(args: list[str]) -> tuple[str, int]:
 def test_readme_table_parses_every_row() -> None:
     rows = _readme_host_rows()
     # An empty parse would pass every check below; pin the size.
-    assert len(rows) == 17, [h for h, _ in rows]
+    assert len(rows) == 18, [h for h, _ in rows]
 
 
 def test_every_readme_row_is_installable_or_labelled_planned() -> None:
@@ -74,7 +74,7 @@ def test_every_advertised_host_installs_without_unknown(isolated_install_env, mo
         assert "Unknown host" not in out, host
         assert code == 0, host
         checked += 1
-    assert checked == 15  # 17 rows minus claude-code and kimi (pi is wired since P212-6, D-315)
+    assert checked == 16  # 18 rows minus claude-code and kimi (pi is wired since P212-6, D-315)
 
 
 @pytest.mark.parametrize("host", ["kimi"])

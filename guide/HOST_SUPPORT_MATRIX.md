@@ -15,8 +15,8 @@ command wrote its files. "Measured live" means a real run through the host's own
 | Claude Code | `llm-router install` | hooks, MCP, statusline | yes | yes (baseline) |
 | Claude Desktop (chat app) | plain `llm-router install` writes it; `--host desktop` only prints a snippet | MCP server in `claude_desktop_config.json` | not checked (GUI) | **no** (GUI app). MCP tools only; no hooks on the chat surface |
 | Codex CLI | `llm-router install --host codex` | MCP, `UserPromptSubmit` / `PostToolUse` / `Stop` hooks, `PreToolUse` hold, `AGENTS.md` block | yes (hooks trusted, auto-route rows seen in every probe window) | yes: 12 routed `llm` calls in 11 of 12 probes (window 2026-12-09 11:09–11:18 UTC; 10/12 probes passed); prompt hint + MCP pull. The audit ran older (Oct-17) hook copies, and the hold did not exist yet |
-| Pi | `llm-router install --host pi` | MCP server in `~/.pi/agent/mcp.json` | the installer's own file was not tested with Pi 0.99.1 (the audit used a hand-written `mcp.json`) | run, but 0 llm-router calls in 12 probes (pull-only; the local model did the work) |
-| OpenCode | `llm-router install --host opencode` | `opencode.json` `mcp.llm_router` + `instructions` | yes after the fix (`opencode mcp list`, OpenCode 1.19.6, PR #1039); the audit's pre-fix install was not loaded | run with a hand-written config: 0 llm-router calls in 12 probes |
+| Pi | `llm-router install --host pi` | MCP server in `~/.pi/agent/mcp.json` | the installer's own file was not tested with Pi 0.99.1 (the audit used a hand-written `mcp.json`) | run with a hand-written `mcp.json`: 0 llm-router calls in 12 probes (window 2026-12-09 11:18–11:23 UTC; pull-only, the local model did the work) |
+| OpenCode | `llm-router install --host opencode` | `opencode.json` `mcp.llm_router` (1.x) / `mcp.servers.llm_router` (2.x) + `instructions` | yes after the fix (`opencode mcp list`, OpenCode 1.19.6, PR #1039); the audit's pre-fix install was not loaded | run with a hand-written config: 0 llm-router calls in 12 probes (window 2026-12-09 11:25–11:30 UTC) |
 | Qwen Code | `llm-router install --host qwen-code` | MCP + `UserPromptSubmit` / `PreToolUse` hooks in `~/.qwen/settings.json` | hooks fired and MCP connected on qwen-code 0.29.7 with a stub model | **no** (stub model only) |
 | OpenClaw | `llm-router install --host openclaw` | `mcp.servers.llm_router` in `openclaw.json` + `AGENTS.md` rules | yes after the fix (`openclaw mcp list`, OpenClaw 2026.12.6, PR #1039); the pre-fix install was not loaded | **no** |
 | GitHub Copilot CLI | `llm-router install --host copilot-cli` | `~/.copilot/mcp-config.json`, `copilot-instructions.md`, `hooks/llm-router.json` | `copilot mcp list` shows it after the fix; the pre-fix install was not loaded | **no** (needs a Copilot login) |
@@ -352,7 +352,8 @@ row above (same `~/.claude/settings.json` hooks); this section is the chat surfa
 
 **What works:** the llm-router MCP tools, when the model chooses to call them.
 **What does not:** no hooks on the chat surface, no prompt interception, no hold,
-no statusline, and Desktop sets no session id so its MCP calls carry no host label.
+no statusline. Desktop sets no session id; its MCP rows carry the host from `clientInfo`
+(`claude_ai` / `claude_desktop`). That client name is taken from docs, not from a live handshake.
 **Measured:** not measured live (GUI app); the registration and uninstall round-trip are unit-tested.
 
 ---

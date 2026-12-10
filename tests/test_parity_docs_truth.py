@@ -11,7 +11,7 @@ RULES = ROOT / "src" / "llm_router" / "rules"
 README = (ROOT / "README.md").read_text(encoding="utf-8")
 MATRIX = (ROOT / "guide" / "HOST_SUPPORT_MATRIX.md").read_text(encoding="utf-8")
 
-_STATUS = re.compile(r"^(Measured live|Built, not measured live|Not built)")
+_STATUS = re.compile(r"^(Measured live|Built, not measured live|Built, not checked|Not built)")
 
 
 def _works_with_rows() -> list[list[str]]:
@@ -56,7 +56,9 @@ def test_openclaw_and_opencode_rules_name_registered_tools() -> None:
             "llm_auto",
         ):
             assert legacy not in text, (name, legacy)
-        for tool in set(re.findall(r"`(llm[a-z_]*)(?:\(|`)", text)):
+        tools = set(re.findall(r"`(llm[a-z_]*)(?:\(|`)", text))
+        assert tools, f"{name}: no tool names found, so the check below would pass vacuously"
+        for tool in tools:
             assert tool in CONSOLIDATED_TOOLS, (name, tool)
 
 
@@ -70,6 +72,32 @@ def test_factory_manifests_do_not_claim_enforcement() -> None:
         raw = (ROOT / ".factory-plugin" / name).read_text(encoding="utf-8")
         json.loads(raw)
         assert "enforces routing policy" not in raw
+    # The interface text shown in Droid: no price, no savings figure or prompt, no auto-routing claim.
+    plugin = json.loads((ROOT / ".factory-plugin" / "plugin.json").read_text(encoding="utf-8"))
+    market = json.loads((ROOT / ".factory-plugin" / "marketplace.json").read_text(encoding="utf-8"))
+    iface = plugin["interface"]
+    fields = {
+        "description": [plugin["description"]],
+        "shortDescription": [iface["shortDescription"]],
+        "longDescription": [iface["longDescription"]],
+        "capabilities": iface["capabilities"],
+        "defaultPrompt": iface["defaultPrompt"],
+        "marketplace description": [p["description"] for p in market["plugins"]],
+    }
+    for field, values in fields.items():
+        assert values, field
+        for value in values:
+            low = value.lower()
+            assert "$" not in value, (field, value)
+            assert "saved" not in low and "savings" not in low, (field, value)
+            assert "automatically routes" not in low, (field, value)
+
+
+def test_factory_manifest_declares_no_missing_mcp_file() -> None:
+    plugin = json.loads((ROOT / ".factory-plugin" / "plugin.json").read_text(encoding="utf-8"))
+    ref = plugin.get("mcpServers")
+    if isinstance(ref, str):
+        assert (ROOT / ref).exists() or (ROOT / ".factory-plugin" / ref).exists(), ref
 
 
 def test_matrix_does_not_contradict_itself_on_pi_and_codex() -> None:

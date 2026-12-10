@@ -112,14 +112,15 @@ shown routing in that host. That label is not a claim that it fails.
 
 | Host | Install | Status |
 |------|---------|--------|
-| **OpenCode** | `llm-router install --host opencode` | Built, not measured live. A live run with a hand-written config made 0 llm-router calls in 12 probes |
-| **Pi (pi.dev)** | `llm-router install --host pi` | Built, not measured live. MCP server only; a live run made 0 llm-router calls in 12 probes |
+| **OpenCode** | `llm-router install --host opencode` | Built, not measured live. A live run with a hand-written config made 0 llm-router calls in 12 probes (window 2026-12-09 11:25–11:30 UTC) |
+| **Pi (pi.dev)** | `llm-router install --host pi` | Built, not measured live. MCP server only; a live run with a hand-written `mcp.json` made 0 llm-router calls in 12 probes (window 2026-12-09 11:18–11:23 UTC) |
 | **Gemini CLI** | `llm-router install --host gemini-cli` | Built, not measured live (not in the audit) |
 | **GitHub Copilot CLI** | `llm-router install --host copilot-cli` | Built, not measured live (needs a Copilot login) |
 | **OpenClaw** | `llm-router install --host openclaw` | Built, not measured live |
 | **Qwen Code** | `llm-router install --host qwen-code` | Built, not measured live (hook firing checked with a stub model only) |
 | **Factory Droid** | `llm-router install --host factory` | Built, not measured live (written from Factory's docs; needs a Factory login) |
-| **Hermes Agent / Desktop** | `llm-router install --host hermes` | Built, not measured live (`hermes mcp test` connected; no routing run) |
+| **Hermes Agent** | `llm-router install --host hermes` | Built, not measured live (`hermes mcp test` connected; no routing run) |
+| **Hermes Desktop** | `llm-router install --host hermes` (same config expected) | Built, not checked (same config expected; GUI not launched) |
 | **Claude Desktop** (chat app) | plain `llm-router install` (`--host desktop` only prints a snippet) | Built, not measured live. MCP tools only |
 | **Trae IDE** | `llm-router install --host trae` | Built, not measured live (not in the audit) |
 | **VS Code** (native MCP) | `llm-router install --host vscode` | Built, not measured live (not in the audit) |
