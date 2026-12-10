@@ -57,6 +57,7 @@
  "hooks/usage-refresh.py": 3,
  "hosts/cursor.py": 2,
  "hosts/gemini_cli.py": 2,
+ "hosts/qwen_code.py": 1,
  "install_hooks.py": 15,
  "install_manifest.py": 8,
  "integrations/litellm_budget.py": 2,
