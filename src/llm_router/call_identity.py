@@ -85,6 +85,7 @@ import hashlib
 import json
 import os
 import re
+import time
 import uuid
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
@@ -102,6 +103,8 @@ _IN_MCP_CALL: ContextVar[bool] = ContextVar("llm_router_in_mcp_call", default=Fa
 #: wraps (``door_scope``); None when no entry point did. P3.1-2.
 _DOOR: ContextVar[str | None] = ContextVar("llm_router_door", default=None)
 _CLIENT_IS_CLAUDE_CODE: ContextVar[bool] = ContextVar("llm_router_client_is_cc", default=False)
+#: Canonical host id of the MCP client behind the tool call in progress (``client_host``).
+_CLIENT_HOST: ContextVar[str | None] = ContextVar("llm_router_client_host", default=None)
 
 #: ``clientInfo.name`` Claude Code sends in ``initialize`` (real handshake, 2.1.267).
 CLAUDE_CODE_CLIENT_NAME = "claude-code"
@@ -147,6 +150,172 @@ def client_is_claude_code(context: Any) -> bool:
     except Exception:  # noqa: BLE001 -- no session / no clientInfo / another mcp shape
         return False
     return isinstance(name, str) and name.strip().lower() == CLAUDE_CODE_CLIENT_NAME
+
+
+# ---------------------------------------------------------------------------
+# Host attribution for every MCP client (PARITY-MCP-ATTRIBUTION).
+#
+# ``initialize.clientInfo.name`` is the one thing every MCP client sends. It is mapped to a
+# canonical host id (the ids ``hook_latency.detect_host`` already stamps: ``claude_code``,
+# ``codex``, ``gemini``; the rest follow the same snake_case). A name that is not known is
+# kept as ``mcp:<sanitised name>``: never dropped, never guessed.
+#
+# Names verified from host source (hosts/* of the 2026-12-09 parity audit): Oh My Pi sends
+# ``omp-coding-agent`` (pi-coding-agent/src/mcp/protocol.ts MCP_CLIENT_INFO). Names taken from
+# the host's docs or its MCP library default, NOT captured from a live handshake here:
+# ``codex-mcp-client`` (Codex's rmcp client), ``claude-ai`` / ``Claude Desktop``, ``cursor-vscode``.
+# The bare name ``mcp`` is the Python MCP SDK's default (Hermes, in-memory test clients): it
+# names no host, so it stays unattributed (``unknown:mcp``, no host) rather than a fake host.
+# ---------------------------------------------------------------------------
+HOST_CLAUDE_CODE = "claude_code"
+UNKNOWN_HOST_PREFIX = "mcp:"
+
+#: normalised ``clientInfo.name`` (lowercase, ``_`` and spaces as ``-``) -> canonical host id.
+_CLIENT_NAME_HOSTS: dict[str, str] = {
+    "claude-code": HOST_CLAUDE_CODE,
+    "codex": "codex", "codex-mcp-client": "codex", "codex-cli": "codex", "codex-tui": "codex",
+    "codex-cli-rs": "codex", "codex-exec": "codex", "openai-codex": "codex",
+    "pi": "pi", "pi-coding-agent": "pi", "omp-coding-agent": "pi", "omp": "pi", "oh-my-pi": "pi",
+    "opencode": "opencode",
+    "openclaw": "openclaw",
+    "copilot": "copilot", "github-copilot": "copilot", "copilot-cli": "copilot",
+    "github-copilot-cli": "copilot", "github-copilot-chat": "copilot", "vscode-copilot": "copilot",
+    "qwen-code": "qwen_code", "qwen-code-mcp-client": "qwen_code",
+    "gemini-cli": "gemini", "gemini-cli-mcp-client": "gemini", "gemini": "gemini",
+    "cline": "cline",
+    "droid": "droid", "factory": "droid", "factory-droid": "droid",
+    "hermes": "hermes", "hermes-agent": "hermes",
+    "cursor": "cursor", "cursor-vscode": "cursor",
+    "windsurf": "windsurf", "windsurf-client": "windsurf", "codeium": "windsurf",
+    "claude-ai": "claude_ai",
+    "claude-desktop": "claude_desktop",
+    # "claude" is deliberately absent: Claude Code sends "claude-code" (real handshake,
+    # mcp_roots.py) and a bare "claude" could be Claude Code via the MCP SDK, a script or
+    # an Anthropic client library. It maps to the unverified host "mcp:claude" below.
+}
+#: Name prefixes of a client that appends a suffix (``openclaw-node-host``, ``codex_cli_rs_1``).
+_CLIENT_NAME_PREFIXES: tuple[tuple[str, str], ...] = (
+    ("claude-code", HOST_CLAUDE_CODE), ("codex", "codex"), ("opencode", "opencode"),
+    ("openclaw", "openclaw"), ("qwen-code", "qwen_code"), ("gemini-cli", "gemini"),
+    ("github-copilot", "copilot"), ("omp-", "pi"), ("claude-desktop", "claude_desktop"),
+)
+#: SDK default names that identify a library, not a host.
+_GENERIC_CLIENT_NAMES = frozenset({"mcp"})
+_HOST_NAME_BAD = re.compile(r"[^a-z0-9._-]+")
+
+
+def canonical_host(client_name: Any) -> str | None:
+    """The canonical host id for an MCP ``clientInfo.name``; ``mcp:<name>`` for an unknown name;
+    None only when there is no usable name at all (not a string, empty)."""
+    if not isinstance(client_name, str):
+        return None
+    norm = re.sub(r"[\s_]+", "-", client_name.strip().lower())
+    if not norm:
+        return None
+    host = _CLIENT_NAME_HOSTS.get(norm)
+    if host:
+        return host
+    for prefix, host in _CLIENT_NAME_PREFIXES:
+        if norm.startswith(prefix):
+            return host
+    if norm in _GENERIC_CLIENT_NAMES:
+        # The Python MCP SDK default name "mcp": names a library, not a host (checked
+        # after prefixes so "mcp-something" stays its own unverified host).
+        return None
+    safe = _HOST_NAME_BAD.sub("-", norm).strip("-.")[:48]
+    return f"{UNKNOWN_HOST_PREFIX}{safe}" if safe else None
+
+
+def client_host(context: Any) -> str | None:
+    """Canonical host id of the MCP client behind this request (``clientInfo.name``), else None."""
+    try:
+        name = context.request_context.session.client_params.client_info.name
+    except Exception:  # noqa: BLE001 -- no session / no clientInfo / another mcp shape
+        return None
+    return canonical_host(name)
+
+
+def current_host() -> str | None:
+    """Host id of the MCP call in progress: its client's, else ``claude_code`` when a Claude
+    Code ``tool_use`` id is bound, else None (outside an MCP call, or no ``clientInfo``)."""
+    if not _IN_MCP_CALL.get():
+        return None
+    return _CLIENT_HOST.get() or (HOST_CLAUDE_CODE if tool_use_id() is not None else None)
+
+
+#: Env vars a host may export to the MCP servers it spawns that name its own session. Best
+#: effort and unverified live (a host may filter the server's env); absent, ``host_session_id``
+#: falls back to the per-process id.
+_HOST_SESSION_ENV: dict[str, tuple[str, ...]] = {
+    "codex": ("CODEX_THREAD_ID", "CODEX_SESSION_ID"),
+}
+_PROCESS_STAMP = hashlib.sha256(f"{os.getpid()}:{time.time_ns()}".encode()).hexdigest()[:10]
+
+
+def _raw_host_session_id(sid: str) -> str | None:
+    """The session id of a stamped ``mcp:<host>:<id>``: ``<id>``, or None if not stamped."""
+    parts = sid.split(":", 2)
+    if len(parts) != 3 or not sid.startswith(UNKNOWN_HOST_PREFIX):
+        return None
+    return parts[2] or None
+
+
+def host_session_id(host: str) -> str:
+    """A session id for a non-Claude MCP host: the host's own session env when it exports one,
+    else ``mcp:<host>:<pid-start-hash>``, stable for this server process. Never ``unknown:*``."""
+    label = host[len(UNKNOWN_HOST_PREFIX):] if host.startswith(UNKNOWN_HOST_PREFIX) else host
+    for var in _HOST_SESSION_ENV.get(host, ()):
+        sid = ledger_session_id(os.environ.get(var))
+        if sid:
+            return f"mcp:{label}:{sid}"[:128]
+    return f"mcp:{label}:{_PROCESS_STAMP}"[:128]
+
+
+def ledger_call_session_id() -> str | None:
+    """What the usage / routing_decisions writers stamp: ``call_session_id()`` for Claude Code,
+    else a harness-aware id for any other MCP client that named itself, else None
+    (-> ``unknown:mcp``). ``call_session_id`` itself stays Claude-only: other readers
+    (claude_resume, the semantic cache) must never see a non-Claude id as a Claude session."""
+    sid = call_session_id()
+    if sid:
+        return sid
+    host = current_host()
+    if host and host != HOST_CLAUDE_CODE:
+        return host_session_id(host)
+    return None
+
+
+def current_session_kind(session_id: Any = None) -> str | None:
+    """The session kind (organic / research / harness / headless) when known: the process's
+    ``LLM_ROUTER_SESSION_KIND``, else the persisted tag of ``session_id``; None otherwise.
+    ``LLM_ROUTER_SESSION_KIND`` is a process-wide setting, so when it holds a valid kind it
+    applies to EVERY row this process writes, Claude Code rows included.
+
+    A stamped non-Claude session (``mcp:<host>:<id>``) is looked up under the host's raw
+    session id as well: a host hook tags its own session id, not the stamped form.
+    """
+    try:
+        from llm_router import session_kind as _sk
+
+        forced = (os.environ.get("LLM_ROUTER_SESSION_KIND") or "").strip().lower()
+        if forced in _sk.VALID_KINDS:
+            return forced
+        sid = ledger_session_id(session_id)
+        if not sid or is_unknown_session(sid):
+            return None
+        kind = _sk.kind_of(sid)
+        if kind is None and sid.startswith(UNKNOWN_HOST_PREFIX):
+            raw = _raw_host_session_id(sid)
+            if raw and raw != sid:
+                kind = _sk.kind_of(raw)
+        if kind is None and sid.startswith(UNKNOWN_HOST_PREFIX):
+            # No host hook tags this client's sessions (only Claude Code and Codex hooks
+            # do), so classify the stamped session once by this server's cwd, the same
+            # rule the SessionStart hook applies; the tag is write-once.
+            kind = _sk.tag_session(sid, os.getcwd())
+        return kind
+    except Exception:  # noqa: BLE001 -- a kind lookup must never cost a ledger row
+        return None
 
 
 def is_unknown_session(sid: Any) -> bool:
@@ -468,6 +637,7 @@ def __getattr__(name: str):
             token = bind(tool_use_id_from_context(context))
             flag = _IN_MCP_CALL.set(True)
             cc = _CLIENT_IS_CLAUDE_CODE.set(client_is_claude_code(context))
+            ch = _CLIENT_HOST.set(client_host(context))
             try:
                 # P1.10: every routed call of this tool call shares one task id.
                 with scope(call_session_id()):
@@ -477,6 +647,7 @@ def __getattr__(name: str):
 
                     return await run_door(name, super().call_tool(name, arguments, context))
             finally:
+                _CLIENT_HOST.reset(ch)
                 _CLIENT_IS_CLAUDE_CODE.reset(cc)
                 _IN_MCP_CALL.reset(flag)
                 reset(token)

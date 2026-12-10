@@ -1849,6 +1849,21 @@ def _run_doctor(host: Optional[str] = None, fix: bool = False) -> tuple[int, lis
         # claw-code not installed or issue importing
         pass
 
+    # ── 8b. Copied hooks that drifted from this release (report only: doctor writes nothing) ──
+    print(f"\n{_bold('  Hook copies')}")
+    try:
+        from llm_router import hook_drift
+
+        _drifted = hook_drift.find_drifted()
+        if not _drifted:
+            print(_ok("installed hook copies match this release"))
+        for _dst, _src in _drifted:
+            print(_warn(f"{_dst} differs from the packaged {_src.name} (the host runs the old copy)"))
+        if _drifted:
+            print(_dim("  fix: llm-router install  (backs up each old copy, then refreshes it)"))
+    except Exception as _drift_err:  # noqa: BLE001 -- a report must not fail doctor
+        print(_dim(f"  (hook drift check unavailable: {_drift_err})"))
+
     # ── 9. Version ────────────────────────────────────────────────────────
     print(f"\n{_bold('  Version')}")
     try:
