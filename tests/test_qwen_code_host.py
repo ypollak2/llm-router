@@ -79,8 +79,14 @@ def test_unknown_dialect_is_refused():
 
 # ── hook entry, as Qwen runs it: a real subprocess, stdin JSON in, one JSON object out ──
 
+def _hook_env(home: pathlib.Path, **env_extra) -> dict:
+    # Same blanking as tests/test_auto_route_hook.py:_hook_env: no provider key may reach the hook.
+    blank = {"OPENAI_API_KEY": "", "GEMINI_API_KEY": "", "GOOGLE_API_KEY": ""}
+    return hook_env(home, **{**blank, **env_extra})
+
+
 def _run(event: str, payload: dict, home: pathlib.Path, **env_extra):
-    env = hook_env(home, **env_extra)
+    env = _hook_env(home, **env_extra)
     return subprocess.run([sys.executable, str(HOOK), event], input=json.dumps(payload), capture_output=True,
                           text=True, env=env, cwd=str(home), timeout=120)
 
@@ -116,14 +122,15 @@ def test_pretool_hook_denies_a_held_tool_in_qwens_deny_shape(tmp_path):
 def test_pretool_hook_with_nothing_pending_prints_nothing_parseable(tmp_path):
     proc = _run("PreToolUse", _fx("pre_tool_use"), tmp_path)
     assert proc.returncode == 0
-    assert proc.stdout.strip() == "" or isinstance(json.loads(proc.stdout), dict)
+    out = json.loads(proc.stdout) if proc.stdout.strip() else None
+    assert out is None
 
 
 @pytest.mark.parametrize("event,stdin", [("PostToolUse", "{}"), ("UserPromptSubmit", "not json"),
                                          ("UserPromptSubmit", "[]"), ("", "")])
 def test_hook_fails_open_and_silent(event, stdin, tmp_path):
     proc = subprocess.run([sys.executable, str(HOOK), event], input=stdin, capture_output=True, text=True,
-                          env=hook_env(tmp_path), cwd=str(tmp_path), timeout=60)
+                          env=_hook_env(tmp_path), cwd=str(tmp_path), timeout=60)
     assert proc.returncode == 0 and proc.stdout == ""
 
 
@@ -190,6 +197,18 @@ def test_invalid_settings_json_is_left_alone(home):
     bad.write_text("{ not json")
     actions = install._install_qwen_code_files()
     assert actions[0].startswith("SKIP ") and bad.read_text() == "{ not json"
+
+
+@pytest.mark.parametrize("bad_key", ["hooks", "mcpServers"])
+def test_skip_on_non_object_container_records_and_writes_nothing(home, bad_key):
+    (home / ".qwen").mkdir()
+    bad = home / ".qwen" / "settings.json"
+    bad.write_text(json.dumps({bad_key: ["not", "an", "object"]}))
+    before = bad.read_text()
+    actions = install._install_qwen_code_files()
+    assert actions[0].startswith("SKIP ") and bad.read_text() == before
+    assert not (home / ".llm-router" / "hooks" / "qwen-code-hook.py").exists()
+    assert not any("qwen" in a.lower() for a in install_manifest.apply_uninstall())
 
 
 def test_uninstall_removes_only_ours(home):

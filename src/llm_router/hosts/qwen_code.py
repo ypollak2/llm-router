@@ -64,6 +64,9 @@ def install_files() -> list[str]:
             return [f"SKIP {path} is not valid JSON; fix or move it, then re-run (nothing written)"]
         if not isinstance(doc, dict):
             return [f"SKIP {path} is not a JSON object (nothing written)"]
+    for key in ("mcpServers", "hooks"):
+        if key in doc and not isinstance(doc[key], dict):
+            return [f"SKIP {key} in {path} is not an object (nothing written)"]
     actions: list[str] = []
     changed = False
 
@@ -77,8 +80,6 @@ def install_files() -> list[str]:
         if env:
             server["env"] = env
         servers = doc.setdefault("mcpServers", {})
-        if not isinstance(servers, dict):
-            return [f"SKIP mcpServers in {path} is not an object (nothing written)"]
         if servers.get(SERVER) != server:
             servers[SERVER] = server
             changed = True
@@ -97,8 +98,6 @@ def install_files() -> list[str]:
         dst.chmod(0o755)
         install_manifest.record("file", dst)
         hooks = doc.setdefault("hooks", {})
-        if not isinstance(hooks, dict):
-            return [f"SKIP hooks in {path} is not an object (nothing written)"]
         for event, (name, timeout) in HOOK_EVENTS.items():
             groups = hooks.get(event)
             groups = groups if isinstance(groups, list) else []

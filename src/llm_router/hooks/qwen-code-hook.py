@@ -51,6 +51,7 @@ def run(event, raw):
     stdin = json.dumps(hook_payload.normalize_input(payload, hook_payload.QWEN_CODE))
     script = _script(target)
     if script is None:
+        sys.stderr.write(f"llm-router qwen-code hook: {target} not found; no routing for this event\n")
         return None
     try:
         proc = subprocess.run(
