@@ -36,26 +36,26 @@ def fixture(event: str, version: str) -> dict:
 
 @pytest.mark.parametrize("version", VERSIONS)
 def test_normalize_reads_both_hermes_versions(version):
-    llm = hook_payload.normalize(fixture("pre_llm_call", version), "hermes")
+    llm = hook_payload.hermes_normalize(fixture("pre_llm_call", version), "hermes")
     assert llm["event"] == "pre_llm_call" and llm["prompt"] == LONG_ASK
     assert llm["session_id"] == "20261209_101010_ab12cd" and llm["tool_name"] == "" and llm["tool_input"] == {}
-    tool = hook_payload.normalize(fixture("pre_tool_call", version), "hermes")
+    tool = hook_payload.hermes_normalize(fixture("pre_tool_call", version), "hermes")
     assert (tool["tool_name"], tool["tool_input"]) == ("web_search", {"query": "tcp handshake"})
     assert tool["prompt"] == ""
 
 
 def test_normalize_is_total_and_refuses_an_unknown_dialect():
-    assert hook_payload.normalize({"extra": "x", "tool_input": "y", "tool_name": 3})["tool_input"] == {}
-    assert hook_payload.normalize(None)["prompt"] == ""
+    assert hook_payload.hermes_normalize({"extra": "x", "tool_input": "y", "tool_name": 3})["tool_input"] == {}
+    assert hook_payload.hermes_normalize(None)["prompt"] == ""
     with pytest.raises(ValueError):
-        hook_payload.normalize({}, "claude")
+        hook_payload.hermes_normalize({}, "claude")
     with pytest.raises(ValueError):
-        hook_payload.render("nope", "x")
+        hook_payload.hermes_render("nope", "x")
 
 
 def test_render_uses_the_shapes_hermes_parses():
-    assert hook_payload.render("context", "t") == {"context": "t"}
-    assert hook_payload.render("block", "m") == {"action": "block", "message": "m"}
+    assert hook_payload.hermes_render("context", "t") == {"context": "t"}
+    assert hook_payload.hermes_render("block", "m") == {"action": "block", "message": "m"}
 
 
 # ── the hooks, through a real subprocess ─────────────────────────────────────

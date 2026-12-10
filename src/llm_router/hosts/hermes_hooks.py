@@ -122,7 +122,7 @@ def pre_llm_call(payload: dict) -> dict | None:
     """Routing hint for this turn, and the hold when the mode and the prompt call for one."""
     from llm_router import engine, tool_surface
 
-    view = hook_payload.normalize(payload, hook_payload.DIALECT_HERMES)
+    view = hook_payload.hermes_normalize(payload, hook_payload.DIALECT_HERMES)
     session_id, prompt = view["session_id"], view["prompt"]
     _clear_pending(session_id)  # a new prompt starts a new decision
     mode = enforce_config.resolve_enforce_mode()
@@ -140,12 +140,12 @@ def pre_llm_call(payload: dict) -> dict | None:
         _write_pending(session_id, {"ts": time.time(), "prompt": prompt[:4000], "task_type": task})
         held = sorted(HARD_HELD if mode in ("hard", "strict") else SMART_HELD)
         hint += f" Until it is routed, Hermes tools are held: {', '.join(held)}."
-    return hook_payload.render("context", hint)
+    return hook_payload.hermes_render("context", hint)
 
 
 def pre_tool_call(payload: dict) -> dict | None:
     """Veto a held tool while the session's request is unrouted; release on a door call that carries it."""
-    view = hook_payload.normalize(payload, hook_payload.DIALECT_HERMES)
+    view = hook_payload.hermes_normalize(payload, hook_payload.DIALECT_HERMES)
     session_id, name = view["session_id"], view["tool_name"]
     pending = _read_pending(session_id)
     if pending is None:
@@ -160,7 +160,7 @@ def pre_tool_call(payload: dict) -> dict | None:
     held = HARD_HELD if mode in ("hard", "strict") else SMART_HELD
     if name not in held or not _mcp_server_configured():  # a record from before the door went away must not veto
         return None
-    return hook_payload.render(
+    return hook_payload.hermes_render(
         "block",
         f"llm-router: route this request first. Call mcp__llm_router__llm (task={pending.get('task_type') or 'query'}) "
         f"with the user's request, then retry {name}. "

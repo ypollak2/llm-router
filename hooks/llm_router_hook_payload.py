@@ -166,10 +166,10 @@ def tool_output(payload: dict) -> str:
 # They were not captured from a running Hermes.
 
 DIALECT_HERMES = "hermes"
-_DIALECTS = (DIALECT_HERMES,)
+_HERMES_DIALECTS = (DIALECT_HERMES,)
 
 
-def normalize(payload: dict, dialect: str = DIALECT_HERMES) -> dict:
+def hermes_normalize(payload: dict, dialect: str = DIALECT_HERMES) -> dict:
     """One host-neutral view of a lifecycle payload.
 
     Returns ``event``, ``session_id``, ``prompt``, ``tool_name`` (the host's own
@@ -178,8 +178,8 @@ def normalize(payload: dict, dialect: str = DIALECT_HERMES) -> dict:
     exception. An unknown dialect raises: reading Hermes keys out of another
     host's payload would return empties forever and fail silently.
     """
-    if dialect not in _DIALECTS:
-        raise ValueError(f"unknown hook dialect {dialect!r}; expected one of {', '.join(_DIALECTS)}")
+    if dialect not in _HERMES_DIALECTS:
+        raise ValueError(f"unknown hook dialect {dialect!r}; expected one of {', '.join(_HERMES_DIALECTS)}")
     if not isinstance(payload, dict):
         payload = {}
     extra = payload.get("extra") if isinstance(payload.get("extra"), dict) else {}
@@ -196,10 +196,10 @@ def normalize(payload: dict, dialect: str = DIALECT_HERMES) -> dict:
     }
 
 
-def render(kind: str, text: str, dialect: str = DIALECT_HERMES) -> dict:
+def hermes_render(kind: str, text: str, dialect: str = DIALECT_HERMES) -> dict:
     """The stdout object for ``kind`` ``"context"`` (inject text) or ``"block"`` (veto a tool)."""
-    if dialect not in _DIALECTS:
-        raise ValueError(f"unknown hook dialect {dialect!r}; expected one of {', '.join(_DIALECTS)}")
+    if dialect not in _HERMES_DIALECTS:
+        raise ValueError(f"unknown hook dialect {dialect!r}; expected one of {', '.join(_HERMES_DIALECTS)}")
     if kind == "context":
         return {"context": text}
     if kind == "block":
