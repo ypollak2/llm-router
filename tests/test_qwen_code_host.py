@@ -226,9 +226,10 @@ def test_doctor_lines_before_and_after_install(home):
     assert qwen_code.doctor_lines()[1], "MCP without hooks must be reported as partly wired"
 
 
-def test_host_detect_knows_qwen_code(home):
+def test_host_detect_knows_qwen_code(home, monkeypatch):
     from llm_router import host_detect
 
+    monkeypatch.setattr(host_detect, "_config_dir", lambda rel, h, platform, environ: home / rel)
     assert not host_detect.detect_hosts(home=home, which=lambda b: None, environ={})["qwen-code"].present
     install._install_qwen_code_files()  # only our own settings.json: not "the host is installed"
     assert not host_detect.detect_hosts(home=home, which=lambda b: None, environ={})["qwen-code"].present
