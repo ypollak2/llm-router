@@ -579,10 +579,10 @@ class RouterConfig(BaseSettings):
 
     # ── Tool slim mode (v4.0; consolidated default since 0.10.0) ──
     # Reduce the number of registered MCP tools to save context tokens.
-    # Values: "consolidated" (11 front doors — 1.0 surface, DEFAULT),
-    # "off" (all legacy tools), "routing" (12 tools), "core" (4 tools).
+    # Values: "consolidated" (12 front doors — 1.0 surface, DEFAULT),
+    # "off" (all legacy tools), "routing" (17 tools), "core" (4 tools).
     # Set LLM_ROUTER_SLIM=off to restore the full legacy surface (escape hatch).
-    llm_router_slim: str = "consolidated"   # LLM_ROUTER_SLIM (consolidated=11 doors, off=all)
+    llm_router_slim: str = "consolidated"   # LLM_ROUTER_SLIM (consolidated=12 doors, off=all)
 
     # ── Cost-threshold escalation (v4.0) ──
     # Block any single call estimated above this cost until approved via

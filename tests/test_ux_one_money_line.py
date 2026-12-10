@@ -54,6 +54,12 @@ BANNED = (
     re.compile(r"(?i)\$\s*[\d{][^\"']{0,30}\bunverified\b|\bunverified\b[^\"']{0,30}\$"),  # "+ $0.12 unverified"
     re.compile(r"always-premium"),
     re.compile(r"(?i)(\$|usd)[^\"']{0,30}\(\s*\{?[\d.]+%"),                     # a dollar next to a % figure
+    # UX-POLISH-1: the `test-delta` markdown and the Gemini session-end panel said these (the ban list
+    # only caught "saved $"): a realised-savings dollar figure, a counterfactual "would have cost", and a
+    # "Daily Savings: $X (N% free)" line. Appended last so BANNED[9] (the f-string pattern) keeps its index.
+    re.compile(r"(?i)\breali[sz]ed savings\b"),
+    re.compile(r"(?i)\bwould have cost\b"),
+    re.compile(r"(?i)\bdaily savings\b"),
 )
 
 #: A string that holds a banned shape for a reason that is NOT a money line, keyed ``(file, matched text)``
@@ -123,7 +129,9 @@ def test_gate_finds_something_to_scan():
     for s in ("est. saved $0.01", "x verified saved", "$12/yr", "Saved ~$0.012", "saved $1", "Saved: est. n/a",
               "Net saved est.", "**This call saved:**", "$1 verified net saved", "{x} saved vs", "42% saved",
               "saved (90%)", "NET LOSS est.", "$5.00 dollars avoided", "+ $0.12 unverified",
-              "unverified: $0.50", "Savings vs always-premium: $3.00 (45%)"):
+              "unverified: $0.50", "Savings vs always-premium: $3.00 (45%)",
+              "* Realised savings: **$1**", "realized savings $2", "Routed work would have cost $4",
+              "Daily Savings: $0.50 (30% free)"):
         assert any(p.search(s) for p in BANNED), s
     # the f-string shape is only visible on the JoinedStr, so prove the walk sees it
     tree = ast.parse('def f(x):\n    return f"{x} saved vs host"\n')

@@ -77,25 +77,20 @@ async def get_session_summary() -> dict:
             since_iso = datetime.fromtimestamp(session_start, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
             session_spend = await get_total_spend_since(since_iso)
 
-        # Try to get provider breakdown
-        from llm_router.cost import get_provider_spend_breakdown
+        # UX-POLISH-1: the one money line of every surface, the savings v2 upper bound ("up to $X
+        # (upper bound)"), read through ledger_view. This used to print the spend on free providers as
+        # "Daily Savings: $X (N% free)", an exact figure and a percentage of something that was not a saving.
+        try:
+            from llm_router import ledger_view
 
-        breakdown = await get_provider_spend_breakdown(days=1)
-        free_providers_daily = sum(
-            cost_usd
-            for provider, cost_usd in (breakdown or {}).items()
-            if provider in {"gemini_cli", "codex", "ollama"}
-        )
+            bound = ledger_view.upper_bound(window="today", long=True)
+        except Exception:
+            bound = ""
 
         summary["spend"] = {
             "daily_usd": daily_spend,
             "session_usd": session_spend,
-            "free_providers_daily_usd": free_providers_daily,
-            "estimated_savings_pct": (
-                int((free_providers_daily / (daily_spend + free_providers_daily) * 100))
-                if (daily_spend + free_providers_daily) > 0
-                else 0
-            ),
+            "bound": bound,
         }
     except Exception:
         summary["spend"] = None
@@ -147,7 +142,7 @@ def format_savings_panel(spend: dict) -> str:
     
     lines = []
     lines.append(f"  Session Spend: ${spend['session_usd']:.4f}")
-    lines.append(f"  Daily Savings: \033[32m${spend['free_providers_daily_usd']:.3f}\033[0m ({spend['estimated_savings_pct']}% free)")
+    lines.append(f"  Savings: \033[32m{spend['bound'] or 'no upper bound yet today'}\033[0m")
     
     return "\n".join(lines)
 

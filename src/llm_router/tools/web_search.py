@@ -31,6 +31,32 @@ def enabled() -> bool:
     return os.environ.get("LLM_ROUTER_WEB_SEARCH", "").strip().lower() in {"on", "1", "true", "yes"}
 
 
+def describe_failure(kind: str) -> str:
+    """One line saying what is wrong with the search backend (UX-34).
+
+    A search that cannot run must not read as a search that found nothing: the model answers differently
+    ("the web has nothing on this" vs "I could not look"). The cause names the backend address and the
+    variable that changes it. Content-free: no query text, no response body.
+    """
+    url = backend.base_url()
+    configured = bool(os.environ.get("LLM_ROUTER_SEARXNG_URL", "").strip())
+    where = url if configured else f"{url} (the default; set LLM_ROUTER_SEARXNG_URL to change it)"
+    if kind == "connect":
+        why = "nothing is listening there" if configured else "no search backend is configured or running"
+        return f"search backend unreachable: {why} at {where}"
+    if kind == "timeout":
+        return f"search backend unreachable: no answer within {int(backend.TIMEOUT_S)} s at {where}"
+    if kind == "transport":
+        return f"search backend unreachable: network error at {where}"
+    if kind == "engines_unresponsive":
+        return f"search backend unreachable: it is running at {url} but none of its search engines answered"
+    if kind.startswith("http_"):
+        return f"search backend unreachable: it answered HTTP {kind[5:]} at {url}"
+    if kind in ("bad_json", "too_large"):
+        return f"search backend unusable: its reply at {url} was {'not JSON' if kind == 'bad_json' else 'too large'}"
+    return f"search backend failed ({kind})"
+
+
 def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 3] + "..."
 
@@ -71,7 +97,7 @@ async def web_search(query: str, max_results: int = 5) -> str:
         hits = await backend.search(query.strip(), max_results)
     except backend.SearchError as exc:
         log.info("web_search_failed", kind=exc.kind)
-        return f"web_search failed: try=1 kind={exc.kind}"
+        return f"web_search failed: {describe_failure(exc.kind)} [try=1 kind={exc.kind}]"
     text = format_hits(hits)
     log.info("web_search_done", hits=len(hits), est_tokens=estimate_tokens(text))
     return text

@@ -88,8 +88,39 @@ def test_error_kinds(handler, kind, monkeypatch):
         return await real(q, n, client=_fake(handler))
     monkeypatch.setattr(backend, "search", patched)
     out = _run(go())
-    assert out == f"web_search failed: try=1 kind={kind}"
+    assert out == f"web_search failed: {ws.describe_failure(kind)} [try=1 kind={kind}]"
     assert SECRET_QUERY not in out
+
+
+@pytest.mark.parametrize("results,expect", [
+    ([], "0 results"),
+    ([{"title": "T", "url": "https://a.org/x", "content": "c"}], "1. T\n   https://a.org/x\n   c"),
+])
+def test_an_answered_empty_search_still_says_zero_results(results, expect, monkeypatch):
+    """UX-34: only an unreachable backend may not be reported as "0 results"."""
+    real = backend.search
+
+    async def patched(q, n, **kw):
+        return await real(q, n, client=_fake(_json(results)))
+    monkeypatch.setattr(backend, "search", patched)
+    out = _run(ws.web_search("asyncio", 3))
+    assert out == expect
+    assert "unreachable" not in out
+
+
+def test_all_engines_failed_is_unreachable_not_zero(monkeypatch):
+    real = backend.search
+
+    async def patched(q, n, **kw):
+        try:
+            return await real(q, n, client=_fake(lambda r: httpx.Response(200, json={"results": [], "unresponsive_engines": ["google", "brave"]})))
+        except backend.SearchError as exc:
+            assert exc.kind == "engines_unresponsive"
+            raise
+    monkeypatch.setattr(backend, "search", patched)
+    out = _run(ws.web_search("asyncio", 3))
+    assert out.startswith("web_search failed: search backend unreachable:")
+    assert "0 results" not in out
 
 
 def test_empty_query():

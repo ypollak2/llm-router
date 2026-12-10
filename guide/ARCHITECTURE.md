@@ -239,7 +239,6 @@ off-by-default.
 - **Unit Tests** (`tests/test_router.py`): Budget enforcement, model selection, fallback
 - **Audit Tests** (`tests/test_audit_v5_fixes.py`): v5.0-v5.3 fix coverage
 - **Integration Tests** (`tests/test_budget.py`): SQLite persistence, provider tracking
-- **Dashboard Tests** (`tests/test_dashboard_auth.py`): Web UI authentication
 
 ## Configuration
 

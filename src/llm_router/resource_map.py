@@ -7,8 +7,9 @@ came from, marginal cost, capabilities, per-model limits and an
 :class:`MapInputs`; the default inputs read this machine. Key values are never
 read into the map, only whether a variable is set.
 
-The CLI (``llm-router map``) and the MCP status view (``view="map"``) both go
-through :func:`view_json`, so they return the same bytes apart from timestamps.
+The CLI (``llm-router map --json``) and the MCP status view (``view="map_json"``) both go
+through :func:`view_json`, so they return the same bytes apart from timestamps; ``view="map"`` and
+``llm-router map`` print :func:`render_table`.
 Routing readers are a separate branch (P1.8 task 6); this module is the source
 they will read.
 """
@@ -682,6 +683,11 @@ def render_table(data: dict) -> str:
     from llm_router.terminal_style import fit_table
 
     lines = [fit_table(cols, out)]
+    # UX-44: say what the count counts (one row per resource: seat, local model server entry or API key).
+    by_kind: dict[str, int] = {}
+    for r in data["resources"]:
+        by_kind[r["kind"]] = by_kind.get(r["kind"], 0) + 1
+    lines.append(f"{len(data['resources'])} resource(s): " + ", ".join(f"{n} {k}" for k, n in sorted(by_kind.items())))
     lines.append(f"policy={data['policy']}  generated_at={data['generated_at']}")
     return "\n".join(lines)
 

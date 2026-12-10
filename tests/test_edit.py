@@ -159,8 +159,10 @@ def test_format_edit_result_with_instructions():
     assert "def old():" in result
     assert "def new():" in result
     assert "rename function" in result
-    # Should include machine-readable JSON block
-    assert '"file"' in result
+    # UX-POLISH-1 (UX-36): each edit appears exactly once — no raw JSON copy after the prose.
+    assert result.count("def old():") == 1 and result.count("def new():") == 1
+    assert result.count("src/foo.py") == 1
+    assert '"file"' not in result
 
 
 def test_format_edit_result_warnings_shown():

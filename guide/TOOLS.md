@@ -1,6 +1,6 @@
 # LLM Router Tools Reference
 
-Complete documentation of all 70 MCP tools provided by llm-router for Claude Code, Cursor, VS Code, Codex, and other AI development environments.
+Complete documentation of all 68 MCP tools provided by llm-router for Claude Code, Cursor, VS Code, Codex, and other AI development environments.
 
 > **Default install note**: by default (`LLM_ROUTER_SLIM=consolidated`), only 12 front-door
 > tools are registered — `llm(task=..., tier=...)`, `llm_act`, `llm_route`, `llm_router_status`,
@@ -11,6 +11,13 @@ Complete documentation of all 70 MCP tools provided by llm-router for Claude Cod
 > `=routing`/`=core` for the subsets those tiers cover — see `tool_surface.py` for exactly
 > which tier registers which name. Where a tool isn't registered under the default tier, its
 > entry below says so and gives the front-door call that reaches the same functionality today.
+>
+> **Counts**: 68 is the full surface (`LLM_ROUTER_SLIM=off`); 12 is the default. These are not in either
+> number and register only when switched on: `web_search` (`LLM_ROUTER_WEB_SEARCH`), `llm_text_job`
+> (`LLM_ROUTER_LOCAL_TEXT_JOBS`, or a switched-on Ollama lane), the `llm_fs_*` tools (`LLM_ROUTER_FS_TOOLS`), the
+> `agoragentic_*` tools (`LLM_ROUTER_AGORAGENTIC`), and the push tools `llm_team_push` (`LLM_ROUTER_TEAM_ENDPOINT`)
+> and `llm_digest` (`LLM_ROUTER_WEBHOOK_URL` or the team endpoint). A running server can so list more than 12 by default.
+> `tests/test_ux_mcp_doc_polish.py` checks these numbers against the registry.
 
 ---
 

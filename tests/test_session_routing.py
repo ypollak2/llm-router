@@ -645,29 +645,58 @@ def _full_layout(tmp_path: Path, kv: dict[str, str], stdin_sid: str = SID) -> li
     return out.splitlines()
 
 
-def test_the_full_layout_prints_the_routing_row_under_the_snapshot_row(tmp_path):
+def test_the_full_layout_prints_one_row_and_ignores_the_old_snapshot_and_routing_keys(tmp_path):
+    """UX-POLISH-1 (UX-19): the second (snapshot) and third (routing) rows moved to the `llm-router
+    status` panel. A cache an older refresher wrote still carries the keys; the shell must not print
+    them."""
     now = int(time.time())
     row = "routed 0.74% (104/13976 calls, session) · local accepted 40% (2/5 attempts, session)"
     lines = _full_layout(tmp_path, {"v": "1", "written": str(now), "snap_line": "router: m (r) | offload n/a",
                                     "snap_at": str(now), "route_line": row})
-    assert len(lines) == 3, lines
-    assert lines[1].startswith("router: ") and lines[2] == row
+    assert len(lines) == 1, lines
+    assert "router:" not in lines[0] and "routed 0.74%" not in lines[0]
 
 
-def test_a_stale_snapshot_turns_both_rows_to_na_and_a_control_character_never_reaches_the_terminal(tmp_path):
-    now = int(time.time())
-    lines = _full_layout(tmp_path, {"v": "1", "written": str(now), "snap_line": "router: m (r)",
-                                    "snap_at": str(now - 3600), "route_line": "routed 1.0% (1/100 calls, session)"})
-    assert lines[1:] == ["n/a", "routed n/a (session) · local accepted n/a (session)"], lines
-    hostile = _full_layout(tmp_path, {"v": "1", "written": str(now), "snap_line": "router: m",
-                                      "snap_at": str(now), "route_line": "routed \x1b[31m1.0%\x1b[0m \u009b(1/100)"})
-    assert "\x1b" not in hostile[2] and "\u009b" not in hostile[2], hostile
+def _session_panel(tmp_path, monkeypatch, *, age_s, line, routing_line=None):
+    home = tmp_path / "router"
+    home.mkdir(exist_ok=True)
+    monkeypatch.setenv("LLM_ROUTER_HOME", str(home))
+    (home / "session_id.txt").write_text(SID + "\n")
+    path = snap.snapshot_path("claude_code", SID)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = {"v": snap.SCHEMA, "written_at": time.time() - age_s, "host": "claude_code", "session_id": SID,
+            "line": line}
+    if routing_line is not None:
+        data["routing_line"] = routing_line
+    path.write_text(json.dumps(data))
+    from llm_router.ui.status_premium import PremiumStatusCommand
+
+    return str(PremiumStatusCommand().render_session())
 
 
-def test_a_segment_cache_without_a_routing_row_prints_none(tmp_path):
+def test_the_panel_prints_the_routing_row_and_a_control_character_never_reaches_the_terminal(tmp_path, monkeypatch):
+    """The two rows now print in `llm-router status`; the snapshot file is written by another process,
+    so the printer strips ESC and C1 characters (the shell used to)."""
+    hostile = "routed \x1b[31m1.0%\x1b[0m \u009b(1/100)"
+    text = _session_panel(tmp_path, monkeypatch, age_s=5, line="router: m", routing_line=hostile)
+    assert "routed [31m1.0%[0m (1/100)" in text, text
+    assert "\x1b" not in text and "\u009b" not in text, text
+    ok = _session_panel(tmp_path, monkeypatch, age_s=5, line="router: m (r) | offload n/a",
+                        routing_line="routed 0.74% (104/13976 calls, session)")
+    assert [ln.strip() for ln in ok.splitlines()] == [
+        "This session", "router: m (r)", "offload n/a", "routed 0.74% (104/13976 calls, session)"]
+
+
+def test_a_stale_snapshot_prints_no_panel_at_all(tmp_path, monkeypatch):
+    """Before: both rows turned to `n/a`. Now there is nothing to print rather than a stale figure."""
+    assert _session_panel(tmp_path, monkeypatch, age_s=snap.STALE_S + 3600, line="router: m (r)",
+                          routing_line="routed 1.0% (1/100 calls, session)") == ""
+
+
+def test_a_segment_cache_without_a_routing_row_prints_one_row(tmp_path):
     now = int(time.time())
     lines = _full_layout(tmp_path, {"v": "1", "written": str(now), "snap_line": "router: m", "snap_at": str(now)})
-    assert len(lines) == 2 and lines[1] == "router: m"
+    assert len(lines) == 1 and "router: m" not in lines[0]
 
 
 def test_two_runs_with_the_same_timestamp_are_two_runs_not_one_cache_entry(env):

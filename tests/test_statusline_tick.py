@@ -443,13 +443,11 @@ def test_both_prints_full_line_then_fast_line(tmp_path):
     assert wait_for_cache(tmp_path), "the detached build never wrote the segment cache"
     out, _ = _both(tmp_path)
     lines = out.splitlines()
-    # P35-2: the full layout is two rows (the line, then the snapshot row); W9 adds the session routing row; then the
+    # UX-19: the full layout is ONE row (the snapshot and routing rows moved to `llm-router status`), then the
     # fast line (it has no stdin here, so it prints no session row of its own and the row never doubles).
-    assert len(lines) == 4, out
+    assert len(lines) == 2, out
     assert not lines[0].startswith("llm-router · "), lines[0]
-    assert lines[1].startswith("router: "), lines[1]
-    assert lines[2].startswith("routed "), lines[2]
-    assert lines[3].startswith("llm-router · "), lines[3]
+    assert lines[1].startswith("llm-router · "), lines[1]
     assert "segments pending" not in lines[0], lines[0]
     full, _ = _run(_env(tmp_path, "true", fast=False))
     assert lines[0] == full.splitlines()[0]

@@ -288,11 +288,14 @@ def _snapshot_shell(p35) -> list[str]:
 async def test_statusline_prints_the_five_fields(p35):
     """Carry-forward from rv-628: seed via ``statusline_snapshot.refresh``, run the shell, and check all five
     fields, each with its n and window (hand values: the module constants above)."""
+    from llm_router import statusline_snapshot as snap
+
     seed_snapshot_extras(p35.home)
     rows = _snapshot_shell(p35)
-    snap_rows = [r for r in rows if r.startswith("router:")]
-    assert len(snap_rows) == 1, rows
-    line = snap_rows[0]
+    # UX-19: the shell prints row 1 only; the five fields are the "This session" panel of `llm-router status`
+    # and the Codex Stop hook's line, both read from the same snapshot file.
+    assert not [r for r in rows if r.startswith("router:")] and len(rows) == 1, rows
+    line = snap.read("claude_code", SID)["line"]
     fields = line.split(" | ")
     assert len(fields) == 5, line
     router, offload, quota, quality, saved = fields

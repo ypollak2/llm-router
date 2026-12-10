@@ -403,8 +403,11 @@ class TestLlmBenchmarkTool:
 
 class TestNewToolsRegistered:
     def test_policy_digest_benchmark_registered(self, monkeypatch):
-        # These tools are only registered when slim=off (not in routing tier)
+        # These tools are only registered when slim=off (not in routing tier). llm_digest also needs a
+        # configured channel (UX-42): a webhook URL here, in a fresh config.
         monkeypatch.setenv("LLM_ROUTER_SLIM", "off")
+        monkeypatch.setenv("LLM_ROUTER_WEBHOOK_URL", "https://example.invalid/hook")
+        monkeypatch.setattr("llm_router.config._config", None)
         # Re-import to pick up slim=off
         import importlib
         from llm_router import server as _srv

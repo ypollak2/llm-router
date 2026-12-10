@@ -139,7 +139,7 @@ async def test_a_crash_in_a_fresh_server_keeps_the_plain_readable_error():
         raise ValueError("No providers available for query/balanced.")
 
     text = _text(await _call(_probe(boom), "boom", {}))
-    assert text == "llm-router error: ValueError: No providers available for query/balanced."
+    assert text == "llm-router error: ValueError: No providers available for query/balanced.\n" + mcp_door.REMEDY
 
 
 @pytest.mark.asyncio

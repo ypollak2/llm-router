@@ -18,8 +18,9 @@ The diff surfaces four numbers that matter:
 * ``simple_share`` — fraction of routed calls classified as simple
   (was 0/31 today; should rise after the boundary fix).
 * ``opus_baseline_counterfactual`` — what the same routed work would
-  have cost if every routed call had gone to Opus 4.6 instead. The
-  delta between actual and counterfactual is the savings number.
+  have cost if every routed call had gone to Opus 4.6 instead. It is in
+  the ``--json`` output only: the markdown report prints no savings
+  figure, because two snapshots do not measure one.
 
 Snapshot files live at ``~/.llm-router/test_delta/<id>.json``. IDs are
 ``YYYYMMDD-HHMMSS-<6hex>`` so they sort by time but can't collide
@@ -354,10 +355,11 @@ def render_markdown(report: DeltaReport) -> str:
     lines.append(f"* **Simple share:** {report.simple_share * 100:.1f}%  "
                  f"(target ≥ 50% on coding sessions after the boundary fix)")
     lines.append("")
-    lines.append("## Counterfactual — Opus 4.6 baseline")
-    lines.append(f"* Routed work would have cost **${report.opus_baseline_for_routed:.4f}** at Opus 4.6")
-    lines.append(f"* Realised savings: **${report.savings_usd_vs_opus:.4f}** "
-                 f"({report.savings_usd_vs_opus / max(report.opus_baseline_for_routed, 1e-9) * 100:.1f}%)")
+    # UX-POLISH-1: no savings dollars or percentage here. Two snapshots of the usage tables do not
+    # make a savings measurement; the one savings figure the product prints is the upper bound.
+    lines.append("## Savings")
+    lines.append("* Not computed from two snapshots. `llm-router savings` prints the one figure "
+                 "the router stands behind, as an upper bound.")
     lines.append("")
     lines.append("## Claude Code native turns (claude_usage)")
     c = report.claude

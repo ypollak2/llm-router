@@ -61,11 +61,12 @@ needs_node = pytest.mark.skipif(NODE is None, reason="node is not on PATH")
 
 
 @needs_node
-async def test_codex_stop_equals_snapshot_line_equals_statusline_row_equals_pi(p35):  # noqa: F811 -- pytest fixture name
+async def test_codex_stop_equals_snapshot_line_equals_statusline_row_equals_pi(p35, monkeypatch):  # noqa: F811 -- pytest fixture name
     seed_snapshot_extras(p35.home)
     rows = _snapshot_shell(p35)                      # writes the claude_code snapshot, runs the real shell
-    shell_rows = [r for r in rows if r.startswith("router:")]
-    assert len(shell_rows) == 1, rows
+    # UX-POLISH-1 (UX-19): the shell prints ONE row and no longer carries the snapshot line; the
+    # line lives in `llm-router status` ("This session" panel), which reads the same snapshot file.
+    assert len(rows) == 1 and not any(r.startswith("router:") for r in rows), rows
     wall = REAL_TIME()
     codex = _publish("codex", wall)
     pi = _publish("pi", wall)
@@ -76,7 +77,11 @@ async def test_codex_stop_equals_snapshot_line_equals_statusline_row_equals_pi(p
     stop_msg = _codex_stop(p35.env)
     pi_out = _pi(p35.env)
     assert stop_msg == codex["line"], (stop_msg, codex["line"])
-    assert shell_rows[0] == codex["line"], (shell_rows[0], codex["line"])
+    (p35.home / "session_id.txt").write_text(SID + "\n")
+    monkeypatch.setattr(time, "time", REAL_TIME)     # the fixture freezes the clock; the snapshot is stamped on the wall clock
+    from llm_router.ui.status_premium import PremiumStatusCommand
+    panel = [ln.strip() for ln in str(PremiumStatusCommand().render_session()).splitlines()[1:]]
+    assert panel[:len(codex["line"].split(" | "))] == codex["line"].split(" | "), (panel, codex["line"])
     assert pi_out["notices"] == [[codex["line"], "info"]], pi_out
 
 

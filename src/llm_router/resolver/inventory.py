@@ -909,6 +909,9 @@ def render_table(inv: Inventory) -> str:
 
     lines = [fit_table(rows[0], rows[1:])]
     lines.append("")
+    # UX-44: say what the count counts (`discover` lists cached local models only; `map` lists resources).
+    present = sum(1 for m in inv.models if m.present)
+    lines.append(f"{present} model(s) present across every source below (local, subscription and API-key models)")
     for name, st in inv.sources.items():
         lines.append(f"{'ok ' if st.ok else '-- '}{name}: {st.detail}")
     if inv.api_key_names:

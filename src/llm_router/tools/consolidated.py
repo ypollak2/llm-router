@@ -272,21 +272,32 @@ async def llm(
                                system_prompt=system_prompt, context=context, **model_kwargs)
 
 
+def _map_text() -> str:
+    """The resource map as the aligned table ``llm-router map`` prints, plus its profile lines."""
+    from llm_router import resource_map as rm
+    from llm_router.auto_profile import profile_status_lines
+
+    return "\n".join([rm.render_table(rm.refresh_if_stale()), *profile_status_lines()])
+
+
 async def llm_router_status(view: str = "summary", period: str = "today") -> str:
     """Read-only status/observability door — collapses the many llm_* reporting
     tools into one *view* selector: summary/savings · session_savings · spend ·
-    usage · health · providers · gain · cache · map · why (period = how many decisions, default 5). The old tools remain as aliases underneath."""
+    usage · health · providers · gain · cache · map · why (period = how many decisions, default 5). ``map`` and
+    ``why`` return readable text; ``map_json`` and ``why_json`` return the same data as JSON. The old tools remain as aliases underneath."""
     v = (view or "summary").lower()
     if v == "cache":
         return _cache_view(period)
-    if v == "map":
+    if v in ("map", "map_json"):
         import asyncio
 
         from llm_router import resource_map
 
         # The build runs CLIs and Ollama HTTP: keep it off the event loop.
-        return await asyncio.to_thread(resource_map.view_json)
-    if v == "why":
+        if v == "map_json":
+            return await asyncio.to_thread(resource_map.view_json)
+        return await asyncio.to_thread(_map_text)
+    if v in ("why", "why_json"):
         import asyncio
         import json
 
@@ -294,7 +305,11 @@ async def llm_router_status(view: str = "summary", period: str = "today") -> str
 
         n = why.clamp_n(period) if (period or "").isdigit() and period.strip("0") else 5
         recs, notes = await asyncio.to_thread(why.last_decisions, n)
-        return json.dumps({"decisions": recs, "notes": notes}, indent=2)
+        if v == "why_json":
+            return json.dumps({"decisions": recs, "notes": notes}, indent=2)
+        # UX-36: readable text by default (the same text as `llm-router why`); the raw JSON is `why_json`.
+        text = why.render_many(recs) if recs else "No routing decisions recorded yet."
+        return "\n".join([text, *(f"note: {note}" for note in notes)])
     if v in ("savings", "summary"):
         return await llm_savings()
     if v in ("session_savings", "session-savings"):

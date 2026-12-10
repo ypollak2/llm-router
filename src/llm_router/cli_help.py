@@ -145,7 +145,7 @@ HELP_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
         ("cp", "control-plane client commands"),
         ("mod", "receipt band mod for Claude Code (opt-in)"),
         ("run", "one task through the tool layer (propose-only)"),
-        ("run-hook", "execute one installed hook by name (debugging)"),
+        ("run-hook", "run one hook script by path (debugging)"),
     )),
 )
 

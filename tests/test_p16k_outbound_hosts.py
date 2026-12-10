@@ -72,7 +72,6 @@ USER_COMMAND = {
 NON_NETWORK = {
     "ai.google.dev": "Gemini documentation resource in generated capability notes",
     "aistudio.google.com": "Gemini key signup link printed by setup",
-    "api.telegram.org": "Telegram endpoint example shown in team setup hints",
     "api.together.xyz": "Together key signup link printed by setup",
     "claude.ai": "Browser navigation instructions shown for subscription setup",
     "claude.com": "Claude CLI install hint",
@@ -82,13 +81,11 @@ NON_NETWORK = {
     "console.x.ai": "xAI key signup link printed by setup",
     "dashboard.cohere.com": "Cohere key signup link printed by setup",
     "dev.runwayml.com": "Runway signup link printed by setup",
-    "discord.com": "Discord webhook example or recognition of a user-configured webhook",
     "elevenlabs.io": "ElevenLabs key signup link printed by setup",
     "fal.ai": "Fal key signup link printed by setup",
     "github.com": "Project and benchmark links shown to the user",
     "github": "Escaped Markdown link fragment in team.py",
     "google.com": "Gemini CLI install hint",
-    "hooks.slack.com": "Slack webhook example or recognition of a user-configured webhook",
     "llm_router.dev": "Pro upgrade link shown to the user",
     "nodejs.org": "Node.js install hint printed by the hook",
     "huggingface.co": "model-card citation URLs in local_check/data/recommendations.json, shown to the user, never fetched",
@@ -101,7 +98,6 @@ NON_NETWORK = {
     "www.apple.com": "plist DTD URI",
     "www.perplexity.ai": "Perplexity key signup link printed by setup",
     "schemas.microsoft.com": "Task Scheduler XML namespace (identifier, never fetched)",
-    "your-server.com": "Placeholder server in team endpoint setup hints",
 }
 # code.claude.com occurs only in a skipped shell comment, not a swept literal.
 TELEMETRY_MARKERS = (

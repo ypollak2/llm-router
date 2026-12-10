@@ -312,7 +312,9 @@ def test_quality_report_renders_null_task_type_as_unknown(temp_db):
 
     text = asyncio.run(llm_quality_report(days=7))
     assert "BY TASK TYPE" in text  # the check found the rows it was meant to render
-    assert "  unknown " in text and "  code " in text
+    # UX-POLISH-1: the rows are an aligned table in a fenced block now (no box, no bullet prefix)
+    import re
+    assert re.search(r"^unknown +1 ", text, re.M) and re.search(r"^code +1 ", text, re.M), text
     assert "None" not in text
 
 

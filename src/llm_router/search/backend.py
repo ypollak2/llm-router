@@ -63,11 +63,16 @@ async def search(query: str, n: int = 5, *, client: httpx.AsyncClient | None = N
     if len(resp.content) > MAX_BODY_BYTES:
         raise SearchError("too_large")
     try:
-        results = resp.json()["results"]
+        body = resp.json()
+        results = body["results"]
         if not isinstance(results, list):
             raise TypeError
     except (ValueError, KeyError, TypeError):
         raise SearchError("bad_json") from None
+    # UX-34: a SearXNG whose engines all failed answers 200 with an empty list and names the engines in
+    # ``unresponsive_engines``. That is a broken backend, not "0 results": say so.
+    if not results and isinstance(body, dict) and body.get("unresponsive_engines"):
+        raise SearchError("engines_unresponsive")
     hits: list[Hit] = []
     for r in results:
         if not isinstance(r, dict) or not r.get("url"):

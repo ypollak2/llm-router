@@ -335,6 +335,13 @@ def apply_edits(
     return new_contents, []
 
 
+def _fenced(text: str) -> str:
+    """``text`` in a code fence that its own content cannot close (longer than any backtick run in it)."""
+    longest = max((len(m) for m in re.findall(r"`+", text)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return f"{fence}\n{text}\n{fence}"
+
+
 def format_edit_result(
     instructions: list[EditInstruction],
     warnings: list[str],
@@ -390,28 +397,12 @@ def format_edit_result(
             lines.append(f"_{instr.description}_")
         lines.append("")
         lines.append("**Replace:**")
-        lines.append(f"```\n{instr.old_string}\n```")
+        lines.append(_fenced(instr.old_string))
         lines.append("**With:**")
-        lines.append(f"```\n{instr.new_string}\n```")
+        lines.append(_fenced(instr.new_string))
         lines.append("")
 
-    # Also emit machine-readable JSON for Claude to act on
-    lines.append("---")
-    lines.append("**Raw JSON (for automated application):**")
-    lines.append("```json")
-    lines.append(json.dumps(
-        [
-            {
-                "file": instr.file,
-                "old_string": instr.old_string,
-                "new_string": instr.new_string,
-                "description": instr.description,
-            }
-            for instr in instructions
-        ],
-        indent=2,
-        ensure_ascii=False,
-    ))
-    lines.append("```")
-
+    # UX-36: each edit is returned ONCE. A "Raw JSON" copy of the same pairs used to follow the prose, which
+    # doubled the size of every llm_edit result for no reader: the prose blocks carry old_string and
+    # new_string verbatim (the fence is longer than any backtick run inside them).
     return "\n".join(lines)

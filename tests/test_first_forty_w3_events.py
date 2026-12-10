@@ -127,7 +127,8 @@ def test_matrix_no_longer_claims_hooks_are_impossible_elsewhere():
     cells = [c.strip() for c in row.strip("|").split("|")]
     by_host = dict(zip(columns, cells))
 
-    # Browser keeps its ❌ legitimately: a web page cannot run a local hook.
+    # The terminal-dashboard column keeps its ❌ legitimately: a dashboard cannot run a local hook
+    # (UX-POLISH-1: the column was "Browser" while a web dashboard existed; UX-TUI-1 removed it).
     for host in ("Codex CLI", "VS Code/Cursor"):
         assert "❌" not in by_host[host], (
             f"{host} is still marked incapable of auto-routing hooks. Codex "
@@ -140,8 +141,8 @@ def test_matrix_no_longer_claims_hooks_are_impossible_elsewhere():
     assert "🔜" in by_host["VS Code/Cursor"], by_host["VS Code/Cursor"]
     assert "Prompt hook" in by_host["Codex CLI"], by_host["Codex CLI"]
 
-    assert "❌" in by_host["Browser"], (
-        "Browser genuinely cannot run local hooks; that ❌ is correct and "
+    assert "❌" in by_host["Terminal dashboard"], (
+        "The dashboard genuinely cannot run local hooks; that ❌ is correct and "
         "should not have been swept up in the rewrite"
     )
 

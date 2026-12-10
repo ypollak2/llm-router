@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from llm_router.provider_classes import real_decision_sql
 
+import re
 import json
 import os
 from typing import Optional
@@ -290,6 +291,40 @@ class PremiumStatusCommand:
 
         return Group(*lines)
 
+    def render_session(self) -> Text:
+        """The per-session snapshot the status line used to print as its second and third rows.
+
+        UX-POLISH-1 (UX-19): those rows were 343-384 columns and repeated row 1, so they moved here.
+        One line per field (router, offload, quota, quality, saved, judge, routing) with its own n
+        and window, from the snapshot ``statusline_snapshot.refresh`` wrote for the current session.
+        Empty ``Text`` when there is no session or no fresh snapshot (same only-when-present rule as
+        the other optional panels): this command never recomputes it, so it stays fast.
+        """
+        out = Text()
+        try:
+            import time
+
+            from llm_router import ledger_view, statusline_snapshot as snap
+
+            sid = ledger_view.read_session_id(self.state_dir)
+            data = snap.read("claude_code", sid) if sid else None
+            if not data or not 0 <= time.time() - data["written_at"] <= snap.STALE_S:
+                return out
+            # The snapshot is a file another process wrote: no control character (an ESC, a C1 CSI) may
+            # reach the terminal from it. The shell used to strip these; this panel is the printer now.
+            def clean(text: str) -> str:
+                return re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", text)
+
+            out.append("This session\n", style=f"bold {PALETTE.accent}")
+            for field in clean(str(data["line"])).split(" | "):
+                out.append(f"  {field}\n", style=PALETTE.text_dim)
+            if isinstance(data.get("routing_line"), str) and data["routing_line"].strip():
+                out.append(f"  {clean(data['routing_line'])}\n", style=PALETTE.text_dim)
+            out.rstrip()
+        except Exception:  # noqa: BLE001 — status must still render
+            return Text()
+        return out
+
     def render_quick_actions(self) -> str:
         """Render quick action shortcuts footer."""
         actions = [
@@ -326,6 +361,11 @@ class PremiumStatusCommand:
             ),
             Text(""),
         ]
+        # UX-19: the status line's former second and third rows (router, offload, quota, quality,
+        # saved, routing), one field per line, only when a fresh snapshot exists.
+        _session = self.render_session()
+        if str(_session):
+            panels += [Panel(_session, border_style=PALETTE.muted_border, expand=False), Text("")]
         _codex = self.render_codex_window()
         if str(_codex):
             panels += [Panel(_codex, border_style=PALETTE.muted_border, expand=False), Text("")]

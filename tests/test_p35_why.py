@@ -167,7 +167,7 @@ def test_n_is_clamped(home, capsys):
     assert why.clamp_n("-4") == 1 and why.clamp_n(0) == 1 and why.clamp_n("007") == 7
     assert why_cmd.main(["--last", "9" * 5000, "--json"]) == 0
     assert len(json.loads(capsys.readouterr().out)["decisions"]) == 3
-    assert len(json.loads(asyncio.run(_mcp("why", "9" * 5000)))["decisions"]) == 3
+    assert len(json.loads(asyncio.run(_mcp("why_json", "9" * 5000)))["decisions"]) == 3
 
 
 def test_empty_home_prints_message_and_json_shape(home, capsys):
@@ -201,7 +201,7 @@ async def _mcp(view, period="today"):
 def test_mcp_view_returns_same_records(home):
     _seed(home)
     recs, notes = why.last_decisions(5)
-    got = json.loads(asyncio.run(_mcp("why", "5")))
+    got = json.loads(asyncio.run(_mcp("why_json", "5")))  # UX-POLISH-1: "why" is text, "why_json" is JSON
     assert got == json.loads(json.dumps({"decisions": recs, "notes": notes}))
 
 
@@ -214,3 +214,14 @@ def test_command_writes_nothing(home):
     why_cmd.main(["--last", "5", "--json"])
     asyncio.run(_mcp("why", "5"))
     assert snap() == before and before
+
+
+def test_text_view_keeps_the_five_elements_and_hides_none_of_them(home, capsys):
+    """UX-POLISH-1: ``view="why"`` is text now; it must still carry every element, and the text it
+    shows must contain no prompt text (the JSON view is where the fields live)."""
+    _seed(home)
+    engine.decide(CANARY, door="mcp")
+    text = asyncio.run(_mcp("why", "10"))
+    assert text.strip() and "CANARY" not in text and "secret plan" not in text
+    for element in why.ELEMENTS:
+        assert element.lower().replace("_", " ") in text.lower().replace("_", " "), element

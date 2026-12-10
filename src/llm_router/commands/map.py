@@ -10,7 +10,7 @@ _HELP = """usage: llm-router map [--json]
   keys) with status, quota (labelled measured / estimated / default), marginal
   cost, capabilities and effective priority. Reads ~/.llm-router/resource_map.json
   when it is under 300 s old, else rebuilds it. Key values are never shown.
-  --json    the same JSON the MCP tool llm_router_status(view="map") returns
+  --json    the same JSON the MCP tool llm_router_status(view="map_json") returns
 """
 
 
