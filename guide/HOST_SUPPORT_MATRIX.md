@@ -490,7 +490,7 @@ Automatic session tracking logs every routing decision for analytics. Manual tra
 | Codex CLI | — | — | — | Prompt hook adds the hint; tool hold installed, not measured live |
 | Gemini CLI | — | — | — | Prompt hook installed; tool-call enforcement not implemented |
 | Factory Droid | — | — | — | `llm-router install --host factory` writes `~/.factory/mcp.json` + `hooks.json` (prompt hook + `PreToolUse` enforcement); built from Factory's docs, unmeasured (needs Factory login) |
-| Pi (pi.dev) | — | — | — | MCP only; 0 llm-router calls in 12 audit probes |
+| Pi (pi.dev) | — | — | — | MCP only; 0 llm-router calls in 12 audit probes (window 2026-12-09 11:18–11:23 UTC, hand-written `mcp.json`; PARITY.md §2) |
 | VS Code/Cursor | — | — | — | Only when you invoke tools |
 | Terminal dashboard | — | — | — | Read-only—no active routing |
 | Local CLI | — | — | — | Scripting only—not continuous |

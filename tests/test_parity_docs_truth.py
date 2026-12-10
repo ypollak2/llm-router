@@ -90,7 +90,7 @@ def test_factory_manifests_do_not_claim_enforcement() -> None:
             low = value.lower()
             assert "$" not in value, (field, value)
             assert "saved" not in low and "savings" not in low, (field, value)
-            assert "automatically routes" not in low, (field, value)
+            assert "automatically routes" not in low and not re.search(r"auto-?rout", low), (field, value)
 
 
 def test_factory_manifest_declares_no_missing_mcp_file() -> None:
