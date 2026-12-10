@@ -1,9 +1,10 @@
 """PARITY-COPILOT-CLI-HOOKS: push adapter for GitHub Copilot CLI.
 
-Payload and output shapes below are copied from ``copilot help hooks`` (GitHub Copilot CLI 1.0.123,
-read 2026-12-09) and https://docs.github.com/en/copilot/reference/hooks-configuration.  Copilot needs
-a GitHub login to run a turn, so these tests prove the adapter against the documented contract, not
-a live Copilot session.
+Payload and output shapes below follow https://docs.github.com/en/copilot/reference/hooks-configuration
+(read 2026-12-10); the Copilot binary was never run.  Copilot needs a GitHub login to run a turn, so
+these tests prove the adapter against the documented contract, not a live Copilot session.  The
+MCP tool-name form ``<server>-<tool>`` is an assumption (not on that page): door-call release is
+unmeasured.
 """
 
 from __future__ import annotations
@@ -56,6 +57,9 @@ def test_dialect_maps_the_routing_door(raw):
 
 def test_dialect_leaves_other_mcp_servers_alone():
     assert hp.copilot_cli_tool_name("github-mcp-server-get_issue") == "github-mcp-server-get_issue"
+    # a server whose name merely ends in the router's, or a tool named like a door, is not the door
+    for raw in ("notllm-router-llm", "other-llm", "other-server-llm_query", "mcp__other__llm"):
+        assert hp.copilot_cli_tool_name(raw) == raw
 
 
 def test_deny_shape_matches_documented_contract():
@@ -150,9 +154,56 @@ def test_prompt_event_writes_the_pending_route_and_never_runs_a_pushed_answer(tm
     r = _run("prompt", {"hook_event_name": "UserPromptSubmit", "session_id": "s9", "cwd": str(tmp_path),
                         "prompt": prompt}, tmp_path, mode="smart")
     assert r.returncode == 0
-    if r.stdout.strip():
-        assert isinstance(json.loads(r.stdout), dict)
-    assert "decision" not in (json.loads(r.stdout) if r.stdout.strip() else {})
+    out = json.loads(r.stdout) if r.stdout.strip() else {}
+    assert "decision" not in out  # a Claude-only block of the prompt has no Copilot meaning
+    pending = tmp_path / ".llm-router" / "pending_route_s9.json"
+    assert pending.is_file(), (r.stdout, r.stderr)
+    assert json.loads(pending.read_text())["session_id"] == "s9"
+
+
+def test_pre_tool_holds_in_smart_mode_when_a_route_is_pending(tmp_path):
+    _pending(tmp_path)
+    r = _run("pre-tool", {**PRE_PASCAL, "tool_name": "Edit", "tool_input": {"file_path": "a.py"}}, tmp_path, "smart")
+    assert r.returncode == 0
+    out = json.loads(r.stdout)
+    assert out["permissionDecision"] == "deny" and out["permissionDecisionReason"].strip()
+
+
+def test_session_start_pascalcase_payload(tmp_path):
+    payload = {"hook_event_name": "SessionStart", "session_id": "s1", "timestamp": "2026-12-09T00:00:00Z",
+               "cwd": "/repo", "source": "startup"}
+    r = _run("session-start", payload, tmp_path)
+    assert r.returncode == 0
+    out = json.loads(r.stdout)
+    assert set(out) == {"additionalContext"} and "llm-router" in out["additionalContext"]
+
+
+def test_other_servers_tool_is_not_the_door_and_the_hold_stays(tmp_path):
+    """An MCP tool from another server must not release the hold (the router's own name is unproven)."""
+    _pending(tmp_path)
+    other = {**PRE_CAMEL, "toolName": "other-server-llm", "toolArgs": {"task": "code", "prompt": "x"}}
+    r = _run("pre-tool", other, tmp_path)
+    assert r.returncode == 0
+    assert (tmp_path / ".llm-router" / "pending_route_s1.json").exists()
+
+
+def test_pre_tool_deny_with_child_stdout_noise_is_exactly_one_json_object(tmp_path):
+    """A log line ahead of the child's decision must not void the hold, and stdout stays one object."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("copilot_cli_hook_mod", HOOK)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    decision = {"decision": "block", "reason": "r", "hookSpecificOutput": {
+        "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "why"}}
+    assert mod._last_object("INFO routing started\n" + json.dumps(decision) + "\n") == decision
+    assert mod._last_object("garbage") == {} and mod._last_object("") == {} and mod._last_object("[1]") == {}
+    noisy = tmp_path / "noisy.py"
+    noisy.write_text("import json,sys\nsys.stdin.read()\nprint('stray log line')\n"
+                     f"print(json.dumps({decision!r}))\n")
+    mod._sibling = lambda *names: noisy
+    out = mod.handle("pre-tool", PRE_PASCAL)
+    assert out == {"permissionDecision": "deny", "permissionDecisionReason": "why"}
+    assert json.loads(json.dumps(out)) == out
 
 
 # ── install / uninstall ──────────────────────────────────────────────────────
@@ -202,6 +253,20 @@ def test_install_never_touches_a_foreign_file_or_users_other_hooks(home):
     assert mine.read_text() == '{"version": 1, "hooks": {"sessionStart": []}}'
     assert any("left alone" in a for a in copilot_cli_hooks.uninstall())
     assert foreign.exists() and mine.exists()
+
+
+def test_a_user_file_that_only_mentions_our_script_name_is_left_alone(home):
+    hooks = home / ".copilot" / "hooks"
+    hooks.mkdir(parents=True)
+    foreign = hooks / "llm-router.json"
+    text = json.dumps({"version": 1, "note": "copilot-cli-hook.py is not used here",
+                       "hooks": {"stop": [{"type": "command", "bash": "echo mine"}]}})
+    foreign.write_text(text)
+    assert not copilot_cli_hooks._is_ours(foreign)
+    assert any("left alone" in a for a in copilot_cli_hooks.install())
+    assert foreign.read_text() == text
+    assert any("left alone" in a for a in copilot_cli_hooks.uninstall())
+    assert foreign.read_text() == text
 
 
 def test_uninstall_removes_the_file_and_the_manifest_removes_scripts(home):

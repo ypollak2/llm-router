@@ -1,13 +1,14 @@
 """Hooks for GitHub Copilot CLI: write, merge and remove ``~/.copilot/hooks/llm-router.json``.
 
-Copilot CLI loads every ``*.json`` file in ``$COPILOT_HOME/hooks`` (default ``~/.copilot/hooks``) and
-combines the hooks of all sources (``copilot help hooks``, CLI 1.0.123, read 2026-12-09), so llm-router
-owns one file there and never edits a user's own hook files or ``settings.json``.
+Copilot CLI loads hook files from ``$COPILOT_HOME/hooks`` (default ``~/.copilot/hooks``) — its
+hooks-configuration docs (https://docs.github.com/en/copilot/reference/hooks-configuration,
+read 2026-12-10) list ``~/.copilot/hooks/*.json`` as a location — so llm-router owns one file
+there and never edits a user's own hook files or ``settings.json``.
 
 Events are registered under Claude Code names (``SessionStart``, ``UserPromptSubmit``, ``PreToolUse``):
-Copilot then sends Claude's field names and tool names, which is what auto-route.py and enforce-route.py
-read.  ``UserPromptSubmit`` exists to write the pending route that ``PreToolUse`` enforces; Copilot drops
-that hook's output (docs), so guidance goes in at ``SessionStart``.
+the docs page says a PascalCase event name gets the VS Code-compatible payload shape, which is what
+auto-route.py and enforce-route.py read.  ``UserPromptSubmit`` exists to write the pending route that
+``PreToolUse`` enforces; Copilot drops that hook's output (docs), so guidance goes in at ``SessionStart``.
 """
 from __future__ import annotations
 
@@ -54,13 +55,29 @@ def _document(hooks_dir: Path) -> dict:
 
 
 def _is_ours(path: Path) -> bool:
-    """A hooks file is ours when it parses and names our entry script; anything else is a user's."""
+    """A hooks file is ours when it parses and its hook entries reference our entry script.
+
+    Checks ``hooks[*][*].bash`` fields rather than a substring match on the whole file text,
+    so a user file that merely mentions the script name in a comment or unrelated field is
+    not falsely identified as ours.
+    """
     try:
         text = path.read_text(encoding="utf-8")
         doc = json.loads(text)
     except (OSError, ValueError):
         return False
-    return isinstance(doc, dict) and ENTRY in text
+    if not isinstance(doc, dict):
+        return False
+    hooks = doc.get("hooks")
+    if not isinstance(hooks, dict):
+        return False
+    for _event, entries in hooks.items():
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if isinstance(entry, dict) and ENTRY in entry.get("bash", ""):
+                return True
+    return False
 
 
 def install() -> list[str]:
@@ -95,7 +112,7 @@ def install() -> list[str]:
         target.parent.mkdir(parents=True, exist_ok=True)
         with state_files.open_private(target, "w", encoding="utf-8") as fh:
             fh.write(new_text)
-        actions.append(f"✓ Registered Copilot CLI hooks (sessionStart, userPromptSubmitted, preToolUse) in {target}")
+        actions.append(f"✓ Registered Copilot CLI hooks (SessionStart, UserPromptSubmit, PreToolUse) in {target}")
     install_manifest.record("file", target)
     return actions
 

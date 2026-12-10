@@ -2,17 +2,18 @@
 # llm_router-hook-version: 1
 """GitHub Copilot CLI hook entry: one thin adapter, three events.
 
-    copilot-cli-hook.py session-start   sessionStart       -> routing guidance as additionalContext
-    copilot-cli-hook.py prompt          userPromptSubmitted -> runs auto-route (writes the pending
-                                                              route that preToolUse enforces)
-    copilot-cli-hook.py pre-tool        preToolUse         -> runs enforce-route, prints a Copilot deny
+    copilot-cli-hook.py session-start   SessionStart      -> routing guidance as additionalContext
+    copilot-cli-hook.py prompt          UserPromptSubmit  -> runs auto-route (writes the pending
+                                                             route that PreToolUse enforces)
+    copilot-cli-hook.py pre-tool        PreToolUse        -> runs enforce-route, prints a Copilot deny
 
 The routing logic stays in auto-route.py and enforce-route.py (the same files Claude Code and Codex
 run); this file only translates Copilot's payload in and Copilot's output back
-(``llm_router.hooks.hook_payload`` dialect ``copilot_cli``).  Contract, from ``copilot help hooks``
-(CLI 1.0.123): stdout is one JSON object; a preToolUse hook that exits non-zero DENIES the tool call,
-so every path here exits 0.  Copilot drops the output of a config-file userPromptSubmitted hook (docs),
-so routing guidance goes in at sessionStart and enforcement through preToolUse.
+(``llm_router.hooks.hook_payload`` dialect ``copilot_cli``).  Contract, from the GitHub docs page
+https://docs.github.com/en/copilot/reference/hooks-configuration (read 2026-12-10): stdout is one JSON
+object; a command preToolUse hook that exits non-zero DENIES the tool call, so every path here exits 0.
+Copilot drops the output of a config-file userPromptSubmitted hook (same page), so routing guidance goes
+in at SessionStart and enforcement through PreToolUse.  Not run against a live Copilot session.
 """
 from __future__ import annotations
 
@@ -53,10 +54,27 @@ def _run_child(script: Path, payload: dict, extra_env: dict | None = None) -> di
             text=True, timeout=_CHILD_TIMEOUT_S, env=env, check=False,
         )
         text = (proc.stdout or "").strip()
-        out = json.loads(text) if text else {}
-    except Exception:  # noqa: BLE001 -- timeout, crash, non-JSON: no decision, never a deny
+    except Exception:  # noqa: BLE001 -- timeout, crash: no decision, never a deny
         return {}
-    return out if isinstance(out, dict) else {}
+    return _last_object(text)
+
+
+def _last_object(text: str) -> dict:
+    """The decision a child printed: the whole text, else its last line that is a JSON object.
+
+    A stray log line ahead of the decision must not void a hold; Copilot itself would then see
+    only the one object this hook prints."""
+    for cand in [text, *reversed(text.splitlines())]:
+        cand = cand.strip()
+        if not cand:
+            continue
+        try:
+            out = json.loads(cand)
+        except ValueError:
+            continue
+        if isinstance(out, dict):
+            return out
+    return {}
 
 
 def _guidance() -> str:

@@ -341,24 +341,24 @@ def render_output(output: Any, dialect: str, event: str) -> dict | None:
 
 # ── GitHub Copilot CLI dialect (``copilot_cli``) ─────────────────────────────
 #
-# Source: ``copilot help hooks`` (GitHub Copilot CLI 1.0.123) and
-# https://docs.github.com/en/copilot/reference/hooks-configuration, both read
-# 2026-12-09.  A hook file registered under a Claude Code event name
+# Source: https://docs.github.com/en/copilot/reference/hooks-configuration,
+# read 2026-12-10.  A hook file registered under a Claude Code event name
 # (``PreToolUse``, ``SessionStart``, ``UserPromptSubmit``) is sent Claude Code's
 # snake_case field names and Claude's tool names (``Bash``, ``Edit``); a hook
 # under a camelCase name (``preToolUse``) gets ``sessionId`` / ``toolName`` /
 # ``toolArgs`` and the runtime's own tool names (``bash``, ``edit``).  The
 # reader below takes both so a hook never depends on which spelling the user's
-# hook file used.
+# hook file used.  (The npm package 1.0.123 was read 2026-12-09 only to note
+# its event names; the binary was never run, so the text below is from the
+# docs page alone.)
 #
 # What Copilot reads back differs from Claude Code:
 #   preToolUse     {"permissionDecision": "deny"|"allow"|"ask",
-#                   "permissionDecisionReason": str}, exit 0.  A non-zero exit
-#                   (other than a timeout) DENIES the call, so a hook must
-#                   never exit non-zero on its own failure.
+#                   "permissionDecisionReason": str}, exit 0.  A command hook
+#                   that exits non-zero (other than a timeout) DENIES the call,
+#                   so a hook must never exit non-zero on its own failure.
 #   sessionStart   {"additionalContext": str}  (the only field consumed).
-#   userPromptSubmitted  docs: output dropped for command hooks; the CLI's own
-#                   help says additionalContext is accepted.  Not relied on.
+#   userPromptSubmitted  docs: output dropped for command hooks.  Not relied on.
 COPILOT_CLI = "copilot_cli"
 
 # Copilot runtime tool name -> Claude Code tool name (docs table "Tool names for
@@ -370,9 +370,12 @@ _COPILOT_TO_CLAUDE_TOOL = {
     "web_search": "WebSearch", "ask_user": "AskUserQuestion",
     "update_todo": "TodoWrite", "task": "Agent",
 }
-# An MCP tool reaches a preToolUse hook as "<server>-<tool>" (Copilot's own
-# naming; the exact spelling is unproven without a login), the Claude form is
-# "mcp__<server>__<tool>".  Map both so a routing-door call is recognised.
+# An MCP tool reaches a preToolUse hook as "<server>-<tool>" — an ASSUMPTION:
+# the docs page names no MCP tool-name form and the binary was never run, so
+# the exact spelling is unverified.  The Claude form is "mcp__<server>__<tool>".
+# Map both so a routing-door call is recognised; if Copilot names it
+# differently the hold is never released by the door call and lasts only until
+# the pending-route TTL (1 h, enforce-route._PENDING_TTL).
 _COPILOT_MCP_NAME = re.compile(r"^(?:mcp__)?(llm[_-]router)(?:__|-|_|\.|:|/)(.+)$")
 
 

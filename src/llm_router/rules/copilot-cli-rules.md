@@ -3,8 +3,8 @@
 
 > These rules apply when using llm_router MCP tools inside GitHub Copilot CLI.
 > Copilot CLI supports MCP servers via /mcp add or config file.
-> A `.claude-plugin/plugin.json` plugin is not loaded automatically; it is installed with `copilot plugin install`.
-> `llm-router install --host copilot-cli` also writes `~/.copilot/hooks/llm-router.json` (sessionStart context, preToolUse hold).
+> The .claude-plugin/ manifest is loaded automatically by Copilot CLI.
+> `llm-router install --host copilot-cli` also writes `~/.copilot/hooks/llm-router.json` (SessionStart context, PreToolUse hold).
 
 ---
 
