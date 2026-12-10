@@ -1391,6 +1391,8 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
         # Moved above the P7 block unchanged: the size the cap is tested on, also what the under-cap release reads.
         cap_payload = payload if cap_body is None else await asyncio.to_thread(
             to_ollama, cap_body, cfg.model.split("/", 1)[1], num_ctx=cfg.num_ctx, max_predict=1)
+        # SAVEFIX-A3: read once per step; a `local:` step is the user's and is decided as before.
+        claude_answered = not force and local_mode.claude_sticky_on() and lm.claude_answered(key)
         unpin_try = False
         unpin_reason = "reduced_fits"
         if (stored == local_mode.PIN_CLAUDE and not force and not exempt and not lm.killed()
@@ -1421,7 +1423,8 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
                 key=key, pinned=None if unpin_try or rules_only else pinned, kill_switch=lm.killed(),
                 backend_healthy=not health.is_open(cfg.model), breaker_closed=breaker_ok, breaker_detail=breaker_detail,
                 payload=cap_pl, verdict=None if force or rules_only else cls_decide.veto_of(row),
-                exempt=None if rules_only else exempt, cls_local=cls_local, pin_reason=lm.pin_reason_of(key), exp_off=exp_off))
+                exempt=None if rules_only else exempt, cls_local=cls_local, pin_reason=lm.pin_reason_of(key), exp_off=exp_off,
+                claude_answered=claude_answered))
 
         decision = decide(cap_payload)
         layout_event = None
@@ -1469,8 +1472,10 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
             # A verdict is asked for only where it can be used: recorded (shadow: allowed or pin-refused call) or
             # applied (authority: a soft pin). Exempt sessions never use one; an already-local call needs none
             # in authority-only mode.
-            wanted = (shadow_on and (decision.local or decision.reason == local_mode.REASON_PINNED_CLAUDE)) or (
-                auth_on and soft_pin)
+            # SAVEFIX-A3: a conversation Claude has answered can never go local, so no verdict is asked for it.
+            wanted = not claude_answered and (
+                (shadow_on and (decision.local or decision.reason == local_mode.REASON_PINNED_CLAUDE))
+                or (auth_on and soft_pin))
             if wanted and (decision.local or decide(cap_payload, rules_only=True).local):
                 cv = await cls_decide.eligible_verdict(key_body or body, row, cls_elig_decisions,
                                                        parent_main_of(key_body or body), embed=embed_auth)
@@ -2336,6 +2341,11 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
             # Only treatment serves populate this guard. A Claude step anywhere
             # in the session (including a control sibling or explicit prefix) breaks its streak.
             session_guard.reset(row.get("session_id"))
+            if (lm is not None and row.get("is_main_thread") is not True and local_mode.claude_sticky_on()
+                    and local_mode.is_agent_turn(body)):
+                # SAVEFIX-A3: Claude answers this step, so the conversation stays on Claude (decide_local, reason
+                # claude_answered). Same key as the pins. A main thread is not marked: its rules are unchanged.
+                lm.mark_claude_answered(conversation_key(body, row.get("session_id")))
             on_reply = start_shadow(body, row, len(raw)) if shadow is not None else None
             if tier_policy is None:
                 return await forward(request, sent_raw, sent_body or body, row,
