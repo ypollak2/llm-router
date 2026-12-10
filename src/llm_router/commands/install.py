@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from llm_router.tool_surface import route_tool  # CHZ-SURF-01: never print a raw tool name
 
-from llm_router import paths
+from llm_router import copilot_cli_hooks as _copilot_cli_hooks, paths
 
 
 # ── ANSI helpers (respect NO_COLOR / non-tty) ─────────────────────────────────
@@ -1313,7 +1313,8 @@ Note: cost-routing is not available in Desktop (no hook system).
 
 3. Enable MCP in VS Code settings (Copilot > MCP: Enable).
    Restart VS Code. Run @llm_router {savings_tool} to verify.
-Note: cost-routing is not available in Copilot (no hook system).
+Note: cost-routing is not available in VS Code Copilot Chat. The standalone Copilot CLI is a different
+product with hooks: use `llm-router install --host copilot-cli`.
 """,
 
     "opencode": """\
@@ -1325,7 +1326,7 @@ Note: cost-routing is not available in Copilot (no hook system).
 """,
 
     "copilot-cli": """\
-{bold}GitHub Copilot CLI{reset}  — writing config files…
+{bold}GitHub Copilot CLI{reset}  — writing config and hook files…
 """,
 
     "openclaw": """\
@@ -2158,6 +2159,11 @@ def uninstall_host_integrations() -> list[str]:
             actions += _remove_json_mcp_block(path, "llm_router", root_key)
         except Exception as e:  # noqa: BLE001 — one host must never abort the rest
             actions.append(f"  host cleanup skipped for {path}: {e}")
+
+    try:
+        actions += _copilot_cli_hooks.uninstall()
+    except Exception as e:  # noqa: BLE001 — one host must never abort the rest
+        actions.append(f"  copilot-cli hooks cleanup skipped: {e}")
 
     # Gemini CLI extension directory (whole llm_router extension).
     try:
@@ -3114,7 +3120,7 @@ def _install_host(host: str, mode: str = "auto") -> None:
                        "Restart Codex and run `llm-router doctor --host codex` to verify."),
         "opencode":   (_install_opencode_files,     f"Restart OpenCode and run {route_tool('llm_savings')} to verify."),
         "gemini-cli": (_install_gemini_cli_files,   f"Restart Gemini CLI and run {route_tool('llm_savings')} to verify."),
-        "copilot-cli":(_install_copilot_cli_files,  f"Restart Copilot CLI and run {route_tool('llm_savings')} to verify."),
+        "copilot-cli":(lambda: _install_copilot_cli_files() + _copilot_cli_hooks.install(),  "Restart Copilot CLI; hooks load from ~/.copilot/hooks (or $COPILOT_HOME/hooks). Not yet measured in a live Copilot session."),
         "openclaw":   (_install_openclaw_files,     f"Restart OpenClaw and run {route_tool('llm_savings')} to verify."),
         "trae":       (_install_trae_files,         f"Restart Trae IDE and run {route_tool('llm_savings')} to verify."),
         "factory":    (_install_factory_files,      "Run: factory plugin install ypollak2/llm_router"),

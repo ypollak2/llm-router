@@ -721,7 +721,7 @@ ENV_REGISTRY: dict[str, tuple[str, str, int]] = {
     "OLLAMA_URL": ("external_tool", "commands/doctor.py", 2),
     # Host config locations `install --host copilot-cli|openclaw` and doctor follow
     # (PARITY-HOST-INSTALL-PATHS): the hosts' own documented overrides, never ours to default.
-    "COPILOT_HOME": ("external_tool", "commands/install.py", 2),
+    "COPILOT_HOME": ("external_tool", "commands/install.py", 3),  # + copilot_cli_hooks.py (hooks/llm-router.json)
     "OPENCLAW_CONFIG_PATH": ("external_tool", "commands/install.py", 1),
     "OPENCLAW_WORKSPACE_DIR": ("external_tool", "commands/install.py", 1),
     "OPENCLAW_STATE_DIR": ("external_tool", "commands/install.py", 1),
