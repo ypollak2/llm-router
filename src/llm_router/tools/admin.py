@@ -1338,16 +1338,12 @@ async def llm_retrospect(session_id: str = "", weekly: bool = False, no_directiv
 
 
 async def llm_gain(period: str = "week") -> str:
-    """Show token savings dashboard (RTK-style).
+    """Show routing history: decisions, actual billed cost and token compression.
 
-    Displays comprehensive token savings metrics across all routing decisions,
-    showing actual costs vs. Opus baseline and efficiency multiplier.
-
-    Features:
-    - Total savings and efficiency multiplier
-    - Breakdown by model, complexity, and tool
-    - Daily trend analysis
-    - Cost comparisons
+    The one savings figure is the canonical ``up to $X (upper bound)`` line (the same figure
+    as ``llm-router status`` and the status line). Below it: actual billed cost, uses and
+    cost by model, complexity and tool, a 7-day daily trend, and the token counts of the
+    command/response compression. No baseline comparison, multiplier or percentage saved.
 
     Args:
         period: Time period to analyze: "today", "week" (default), "month", or "all"
