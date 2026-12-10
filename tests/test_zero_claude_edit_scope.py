@@ -9,7 +9,7 @@ Contract under test:
                                       ZERO_CLAUDE_EDIT decision emitted.
   * scope=edit + non-edit prompt  -> falls through to Claude, unchanged.
   * scope=edit + edit prompt      -> replaced: applied, blocked with a diff.
-  * scope=edit + generation fails -> blocked with the reason, nothing changed.
+  * scope=edit + generation fails -> falls through to Claude with a one-line note, nothing changed.
   * scope=edit + dirty target     -> falls through to Claude, unchanged.
   * scope=edit + open breaker     -> falls through to Claude, unchanged.
   * scope=edit + out-of-repo path -> refused (blocked), unchanged.
@@ -466,7 +466,8 @@ def test_applied_edit_ledger_row_carries_source_session_and_turn_id(tmp_path, re
     assert prompt not in json.dumps(rows[0])
 
 
-def test_failed_edit_blocks_with_reason_and_changes_nothing(tmp_path, repo, stub_ollama):
+def test_failed_edit_falls_through_with_note_and_changes_nothing(tmp_path, repo, stub_ollama):
+    """PARITY-ZC-FALLTHROUGH: a failed local edit used to block the turn; Claude now gets it."""
     _StubOllama.response_content = "I cannot help with that."
     before = (repo / "foo.py").read_text()
     out = _run(
@@ -474,16 +475,16 @@ def test_failed_edit_blocks_with_reason_and_changes_nothing(tmp_path, repo, stub
         extra_env={"LLM_ROUTER_ZERO_CLAUDE_SCOPE": "edit"},
     )
     assert out is not None
-    assert out.get("decision") == "block"
-    assert "ZERO_CLAUDE_EDIT BLOCKED" in out.get("reason", "")
-    assert "claude:" in out.get("reason", "")
+    assert "decision" not in out
+    assert out["hookSpecificOutput"]["additionalContext"] == zce.FAILED_ATTEMPT_NOTE
     assert (repo / "foo.py").read_text() == before
 
 
-def test_verify_blocks_lint_dirty_edit_and_preserves_original_bytes(tmp_path, repo, stub_ollama):
+def test_verify_rejects_lint_dirty_edit_and_preserves_original_bytes(tmp_path, repo, stub_ollama):
     """Plan 3.3, end to end: an edit that is syntax-valid (so every PRE-3.3
     check already run by ``apply_edits``/``check_syntax`` would have let it
-    through) but lint-dirty must now be blocked before the write, and the
+    through) but lint-dirty must now be rejected before the write (the turn
+    goes to Claude with the failed-attempt note), and the
     file on disk must be byte-for-byte the original — never the dirty
     content, even transiently."""
     if shutil.which("ruff") is None and shutil.which("uvx") is None:
@@ -498,10 +499,9 @@ def test_verify_blocks_lint_dirty_edit_and_preserves_original_bytes(tmp_path, re
         extra_env={"LLM_ROUTER_ZERO_CLAUDE_SCOPE": "edit"},
     )
     assert out is not None
-    assert out.get("decision") == "block"
-    reason = out.get("reason", "")
-    assert "claude:" in reason  # same escalation path a failed edit already had
-    assert "F401" in reason     # names the new violation
+    assert "decision" not in out  # same fallthrough a failed edit has
+    assert out["hookSpecificOutput"]["additionalContext"] == zce.FAILED_ATTEMPT_NOTE
+    assert "F401" in "".join(p.read_text() for p in (tmp_path / ".llm-router").glob("auto-route-debug*.log"))
     assert (repo / "foo.py").read_text() == before
 
 

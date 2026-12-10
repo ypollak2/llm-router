@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# llm_router-hook-version: 83
+# llm_router-hook-version: 84
 """UserPromptSubmit hook — scoring classifier with Ollama + API fallback chain.
 
 Classification chain (stops at first success):
@@ -247,7 +247,7 @@ def route_call(logical: str, *args: str) -> str:
 # Cursor/Windsurf/Codex never start the MCP server so check_and_update_hooks()
 # never fires. This check emits a stderr warning when the installed hook is
 # older than the bundled one. The user sees it in their IDE's output panel.
-_THIS_VERSION_LINE = "# llm_router-hook-version: 83"
+_THIS_VERSION_LINE = "# llm_router-hook-version: 84"
 try:
     _PKG_HOOK = Path(__file__).resolve()
     _INSTALLED_HOOK = Path.home() / ".claude" / "hooks" / "llm_router-auto-route.py"
@@ -5466,6 +5466,14 @@ def main() -> None:
                 "zero_claude_edit_applied" if _zce_outcome.applied else "zero_claude_edit_failed"
             )
             json.dump({"decision": "block", "reason": _zce_outcome.message}, sys.stdout)
+            sys.exit(0)
+        if _zce_outcome.note:
+            # A local edit was tried and failed: let Claude do it, with one line of context. Exits here
+            # because the attempts have used the hook budget and one JSON object is all that may be written.
+            _coverage_observed("zero_claude_edit_failed")
+            json.dump(_normalize_output_for_platform({"hookSpecificOutput": {
+                "hookEventName": "UserPromptSubmit", "additionalContext": _zce_outcome.note,
+            }}, hook_input), sys.stdout)
             sys.exit(0)
         # action == "fallthrough": continue to the rest of this function normally.
 

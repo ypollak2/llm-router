@@ -277,6 +277,12 @@ def test_a_zero_claude_edit_decision_is_its_own_outcome(line):
     assert d["success"] == d["failed"] == 0
 
 
+def test_a_failed_local_edit_that_fell_through_is_a_failed_outcome():
+    """PARITY-ZC-FALLTHROUGH: tried, failed, turn went to Claude with a note: not zero_claude, not other."""
+    d = _one("ZERO_CLAUDE_EDIT FAILED_FALLTHROUGH: attempt 1: no edit instructions in response")
+    assert (d["prompts"], d["failed"], d["zero_claude"], d["other"]) == (1, 1, 0, 0)
+
+
 @pytest.mark.parametrize("line", [
     # These continue routing; when one is the LAST line, the hook really ended silently.
     "SELF_REFERENCE_BYPASS_REFUSED — llm_router-debug prompt under enterprise profile",

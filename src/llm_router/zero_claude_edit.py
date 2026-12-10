@@ -3,7 +3,7 @@
 The owner chose this scope explicitly (2026-09-28) to move the North Star metric
 now, without turning on full zero-Claude (``LLM_ROUTER_ZERO_CLAUDE=1``, which
 blocks EVERY unrouted turn). ``LLM_ROUTER_ZERO_CLAUDE_SCOPE=edit`` narrows the
-same fail-closed contract to prompts this module can classify as a concrete
+local takeover to prompts this module can classify as a concrete
 change to named files that already exist in the current repo — a "rename X to Y
 in foo.py" shape, not "refactor the whole codebase" or a question. Everything
 else is untouched: it falls through to the normal routing flow exactly as if
@@ -39,17 +39,21 @@ Two outcome actions:
     of these are failures of the edit attempt; they are reasons no attempt
     was made.
 
+    A FAILED attempt (the edit could not be produced, validated or verified,
+    or the model was unreachable) is also a ``fallthrough``, with ``note`` set:
+    the hook hands the turn to Claude with that one line as context. It used
+    to block, which left the user with no answer at all (2026-12-09 probes:
+    6 prompts blocked, nobody answered). Nothing is ever half-applied
+    (``edit.apply_edits`` is all-or-nothing and the lint gate runs before any
+    write).
+
 ``block``
     The turn is intercepted. ``applied=True`` means the edit was generated,
     validated (exact-once ``old_string`` match, syntax-checked — see
     ``edit.apply_edits``), lint-verified on a temp copy (plan 3.3, see
     ``local_agent.verify``) and WRITTEN to disk; the block message carries
-    the model, the changed files and a short diff. ``applied=False`` means
-    an edit was attempted and failed (could not be produced, validated, or
-    verified) or a named file resolved outside the repo root — per the
-    owner's explicit choice, failure blocks rather than silently falling
-    through, and never half-applies (``edit.apply_edits`` is already
-    all-or-nothing, and the lint gate runs before any write at all).
+    the model, the changed files and a short diff. ``applied=False`` is kept
+    only for a named file that resolves outside the repo root, which is refused.
 
 Every ``block`` message ends with the same escape hatch as full zero-Claude:
 prefix the prompt with ``claude:`` to redo the turn natively.
@@ -114,6 +118,28 @@ _NEGATED_EDIT_RE = re.compile(
     r"\s+anything\s+(?:yet|for\s+now|until)\b"
     r"|\bbefore\s+(?:you\s+)?(?:modif(?:y|ying)|chang(?:e|ing)|edit(?:ing)?|touch(?:ing)?|"
     r"writ(?:e|ing))\s+anything\b(?!\s+else)",
+    re.IGNORECASE,
+)
+
+# PARITY-ZC-FALLTHROUGH: an edit verb the prompt itself forbids is not a request
+# ("Do not modify any files", "do not edit the existing tests"). Measured
+# 2026-12-09: the only edit verb in 6 of 12 probe prompts (4 Q&A, write-a-test,
+# log summary) was "modify" inside "Do not modify ...", so they all read as
+# edits and were intercepted. Negated verbs are removed before the verb search.
+_NEGATED_VERB_RE = re.compile(
+    r"\b(?:do\s+not|don'?t|dont|never|must\s+not|mustn'?t)\s+(?:(?:also|ever|just)\s+)?(?:"
+    + "|".join(_EDIT_VERBS) + r"|edit|touch|write)\b",
+    re.IGNORECASE,
+)
+
+# A blanket "no file may change" declaration makes the whole prompt read-only,
+# even when it also contains a (non-negated) edit verb ("explain how to fix
+# foo.py ... do not modify any files"). A scoped limiter ("any file outside
+# src", "any file except a.py") still qualifies a real edit and is not matched.
+_READ_ONLY_RE = re.compile(
+    r"\b(?:do\s+not|don'?t|dont|never)\s+(?:modify|change|edit|touch|write\s+to|alter)\s+any\s+files?\b"
+    r"(?!\s+(?:outside|other|except|besides|apart|beyond|under|in|inside|that|which|not"
+    r"|without|unless|named|called|excluding|save|aside)\b)",
     re.IGNORECASE,
 )
 
@@ -195,7 +221,9 @@ def classify_edit_prompt(prompt: str) -> EditClassification:
         return EditClassification(False, (), "interrogative — reads as a question, not a change request")
     if _NEGATED_EDIT_RE.search(text):
         return EditClassification(False, (), "negated — asks to read/investigate before any change")
-    if not _EDIT_VERB_RE.search(text):
+    if _READ_ONLY_RE.search(text):
+        return EditClassification(False, (), "read-only — the prompt forbids modifying any file")
+    if not _EDIT_VERB_RE.search(_NEGATED_VERB_RE.sub(" ", text)):
         return EditClassification(False, (), "no imperative edit verb found")
     files = tuple(dict.fromkeys(
         m.group(1).lstrip("./") for m in _FILE_REF_RE.finditer(text)
@@ -552,6 +580,21 @@ def applied_message(model: str, changed_files: list[str], diffs: dict[str, str],
     return "\n".join(lines)
 
 
+# One line, no internal ids, no model output: Claude reads it as context and
+# does the work itself (PARITY-ZC-FALLTHROUGH).
+FAILED_ATTEMPT_NOTE = (
+    "Note: a local model was asked to make this edit first and could not produce a valid one, "
+    "so nothing was changed. Handle the request normally."
+)
+
+
+def _failed_attempt(reason: str) -> "ScopedEditOutcome":
+    """A local edit that was tried and failed: hand the turn to Claude, with a note."""
+    return ScopedEditOutcome(
+        "fallthrough", f"ZERO_CLAUDE_EDIT FAILED_FALLTHROUGH: {reason}", note=FAILED_ATTEMPT_NOTE,
+    )
+
+
 def failure_message(reason: str) -> str:
     return (
         f"ZERO_CLAUDE_EDIT BLOCKED: {reason}\n\n"
@@ -570,6 +613,7 @@ class ScopedEditOutcome:
     log_reason: str        # always set — what to write to the debug log
     message: str = ""      # set when action == "block": the full BLOCK reason
     applied: bool = False  # meaningful only when action == "block"
+    note: str = ""         # set on a FAILED attempt that falls through: one line for Claude's context
 
 
 class _Prefetch:
@@ -696,19 +740,15 @@ def maybe_replace(
     # Ollama availability gate — same signals direct_executor.execute_chain
     # uses (§2.4): an unpulled or unreachable model 404s, which must not
     # read as "nothing to route" and quietly fall through. Once we are past
-    # the fallthrough gates above, an unreachable model is a FAILED attempt,
-    # not a reason to hand the turn to Claude — per the owner's choice,
-    # failure blocks.
+    # the fallthrough gates above, an unreachable model is a FAILED attempt:
+    # the turn goes to Claude with a note (PARITY-ZC-FALLTHROUGH; it used to block).
     installed = tags_pf.result()
     if installed is not None:
         model_ok = model in installed or (":" not in model and f"{model}:latest" in installed)
     else:
         model_ok = ollama_is_alive(timeout=0.5)
     if not model_ok:
-        reason = f"local model {model!r} is not reachable/installed"
-        return ScopedEditOutcome(
-            "block", f"ZERO_CLAUDE_EDIT BLOCKED: {reason}", message=failure_message(reason), applied=False,
-        )
+        return _failed_attempt(f"local model {model!r} is not reachable/installed")
 
     # Plan 3.7: a cold model plus the hook's ~37 s deadline is a predictable
     # failure (0/5 cold-or-contended edits served live). One cheap /api/ps
@@ -743,9 +783,7 @@ def maybe_replace(
         reason = fail_reason or "no edit instructions could be validated"
         for instr in instructions:
             _record_edit_ledger(instr.file, model, applied=False, session_id=session_id, prompt=prompt)
-        return ScopedEditOutcome(
-            "block", f"ZERO_CLAUDE_EDIT BLOCKED: {reason}", message=failure_message(reason), applied=False,
-        )
+        return _failed_attempt(reason)
 
     changed_files = [f for f in new_contents if new_contents[f] != file_contents.get(f)]
     diffs = {f: short_diff(file_contents[f], new_contents[f], f) for f in changed_files}
@@ -764,9 +802,7 @@ def maybe_replace(
         reason = f"verification failed — {verify_result.reason}"
         for instr in instructions:
             _record_edit_ledger(instr.file, model, applied=False, session_id=session_id, prompt=prompt)
-        return ScopedEditOutcome(
-            "block", f"ZERO_CLAUDE_EDIT BLOCKED: {reason}", message=failure_message(reason), applied=False,
-        )
+        return _failed_attempt(reason)
 
     for f in changed_files:
         (root / f).write_text(new_contents[f], encoding="utf-8")

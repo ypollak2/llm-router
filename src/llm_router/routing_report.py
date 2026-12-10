@@ -138,6 +138,7 @@ _EXITS = (
     ("CRITICAL PRESSURE: routing to Opus", Outcome.BYPASSED),
     ("ZERO_CLAUDE_EDIT APPLIED", Outcome.ZERO_CLAUDE),
     ("ZERO_CLAUDE_EDIT BLOCKED", Outcome.ZERO_CLAUDE),
+    ("ZERO_CLAUDE_EDIT FAILED_FALLTHROUGH", Outcome.FAILED),   # tried, failed, turn went to Claude with a note
     ("ZERO_CLAUDE BLOCKED_EMPTY_PROMPT", Outcome.ZERO_CLAUDE),
     ("ZERO_CLAUDE BLOCKED_EXTERNAL_FAILURE", Outcome.ZERO_CLAUDE),
 )
