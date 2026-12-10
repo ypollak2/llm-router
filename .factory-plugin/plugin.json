@@ -1,6 +1,6 @@
 {
   "name": "llm-router",
-  "version": "16.4.0",
+  "version": "16.5.0",
   "description": "llm-router MCP tools and skills for Factory Droid. `llm-router install --host factory` writes the MCP server and the prompt/tool hooks; this manifest carries skills and metadata only. Not measured in a live Droid session.",
   "author": {
     "name": "ypollak2",
