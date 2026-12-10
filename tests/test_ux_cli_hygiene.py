@@ -206,10 +206,21 @@ def test_a_counter_fault_with_a_stated_issue_still_fails_doctor(monkeypatch):
 
 # ── UX-22: status Health is computed ────────────────────────────────────────────────────────
 
-def test_status_header_is_computed_not_optimal(monkeypatch):
+def test_status_header_is_computed_not_optimal(monkeypatch, tmp_path):
+    """`Health: Optimal` was a fixed string over a screen full of fail-open events and an open breaker."""
     from llm_router import failopen
     from llm_router.ui.status_premium import PremiumStatusCommand
 
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("LLM_ROUTER_HOME", str(tmp_path / ".llm-router"))
+    monkeypatch.setenv("LLM_ROUTER_HEALTH_SNAPSHOT", str(tmp_path / "health.json"))
+    monkeypatch.setenv("LLM_ROUTER_PROVIDER_RESET_PATH", str(tmp_path / "resets.json"))
+    monkeypatch.setenv("LLM_ROUTER_QUALITY_BREAKER_PATH", str(tmp_path / "quality_breaker.json"))
+    failopen.store_path().parent.mkdir(parents=True, exist_ok=True)
+    failopen.store_path().write_text("")
+    (tmp_path / "quality_breaker.json").write_text(json.dumps({"version": 1, "classes": {}}))
+    (tmp_path / "resets.json").write_text(json.dumps({"providers": {}}))
+    (tmp_path / "health.json").write_text(json.dumps({"providers": {}}))
     cmd = PremiumStatusCommand()
     failopen.reset_cache()
     clean = cmd.render_header()
@@ -223,6 +234,69 @@ def test_status_header_is_computed_not_optimal(monkeypatch):
     assert "Optimal" not in degraded
 
 
+def test_status_health_is_unknown_on_a_fresh_home(tmp_path, monkeypatch):
+    """Review item 1: a fresh HOME has no readable sources; the label must not say OK."""
+    from llm_router import failopen
+    from llm_router.ui.status_premium import PremiumStatusCommand
+
+    fresh = tmp_path / "fresh-home"
+    fresh.mkdir()
+    monkeypatch.setenv("HOME", str(fresh))
+    monkeypatch.setenv("LLM_ROUTER_HOME", str(fresh / ".llm-router"))
+    monkeypatch.setenv("LLM_ROUTER_HEALTH_SNAPSHOT", str(fresh / "health.json"))
+    monkeypatch.setenv("LLM_ROUTER_PROVIDER_RESET_PATH", str(fresh / "resets.json"))
+    monkeypatch.setenv("LLM_ROUTER_QUALITY_BREAKER_PATH", str(fresh / "quality_breaker.json"))
+    failopen.reset_cache()
+    header = PremiumStatusCommand().render_header()
+    assert "Health: OK" not in header, header
+    assert "unknown" in header, header
+
+
+def test_health_reads_every_source_before_it_says_ok(tmp_path, monkeypatch):
+    """Review item 1: `OK` needs every source READ and clean; a source that says nothing is `unknown`."""
+    from llm_router import failopen
+    from llm_router.ui import status_premium as sp
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("LLM_ROUTER_HOME", str(tmp_path / ".llm-router"))
+    monkeypatch.setenv("LLM_ROUTER_HEALTH_SNAPSHOT", str(tmp_path / "health.json"))
+    monkeypatch.setenv("LLM_ROUTER_PROVIDER_RESET_PATH", str(tmp_path / "resets.json"))
+    monkeypatch.setenv("LLM_ROUTER_QUALITY_BREAKER_PATH", str(tmp_path / "quality_breaker.json"))
+    failopen.reset_cache()
+    command = sp.PremiumStatusCommand()
+    fresh = command.health_state()
+    assert fresh[0] == "unknown" and "unknown" in command.render_header()
+    # every source is asked about, and a source with nothing to say is unknown, not clean
+    assert set(fresh[2]) == {"fail-open counters", "quality breaker", "provider resets",
+                             "provider breaker"}, fresh
+
+    # every source now READ: an existing (clean) store for each one
+    failopen.store_path().parent.mkdir(parents=True, exist_ok=True)
+    failopen.store_path().write_text("")
+    (tmp_path / "quality_breaker.json").write_text(json.dumps({"version": 1, "classes": {}}))
+    (tmp_path / "resets.json").write_text(json.dumps({"providers": {}}))
+    (tmp_path / "health.json").write_text(
+        json.dumps({"providers": {"ollama": {"circuit_state": "closed"}}}))
+    failopen.reset_cache()
+    all_read = sp.PremiumStatusCommand().health_state()
+    assert all_read == ("ok", [], []), all_read
+    assert "Health: OK" in sp.PremiumStatusCommand().render_header()
+
+
+def test_health_says_unknown_when_a_source_raises(monkeypatch):
+    """Review item 1: an unreadable source contributes no reason, so the verdict is unknown."""
+    from llm_router import quality_breaker
+    from llm_router.ui.status_premium import PremiumStatusCommand
+
+    def boom(**_k):
+        raise OSError("unreadable")
+
+    monkeypatch.setattr(quality_breaker, "open_classes", boom)
+    verdict, _reasons, unknown = PremiumStatusCommand().health_state()
+    assert verdict == "unknown" and "quality breaker" in unknown
+    assert "Health: unknown (no" in PremiumStatusCommand().render_header()
+
+
 def test_status_health_names_an_open_quality_breaker(monkeypatch):
     from llm_router import quality_breaker
     from llm_router.ui.status_premium import PremiumStatusCommand
@@ -231,17 +305,6 @@ def test_status_health_names_an_open_quality_breaker(monkeypatch):
                         lambda **k: [{"key": "mcp_llm:code", "state": "half_open", "failure_rate": 0.4, "n": 9}])
     reasons = PremiumStatusCommand().health_reasons()
     assert any("quality-breaker" in r for r in reasons), reasons
-
-
-def test_status_health_treats_an_unreadable_source_as_not_ok(monkeypatch):
-    from llm_router import quality_breaker
-    from llm_router.ui.status_premium import PremiumStatusCommand
-
-    def boom(**_k):
-        raise OSError("unreadable")
-
-    monkeypatch.setattr(quality_breaker, "open_classes", boom)
-    assert "quality breaker unreadable" in PremiumStatusCommand().health_reasons()
 
 
 # ── UX-27: unknown is never 0% ──────────────────────────────────────────────────────────────
@@ -365,6 +428,51 @@ def test_fit_table_stacks_when_too_wide_and_aligns_when_it_fits():
     narrow = ts.fit_table(headers, rows, 80)
     assert _widths(narrow) <= 80 and "ollama/qwen3.8-uncensored:latest" in narrow
     assert "kind: local" in narrow and "reason: listed" in narrow
+
+
+def test_a_stacked_row_keeps_a_cell_that_is_only_a_dash():
+    """Review item 3: the stacked branch dropped `-` cells, so the row showed fewer fields than
+    the header promised (a `map` row whose plan is `-` had no `plan:` line at all)."""
+    headers = ("resource", "kind", "status", "plan", "pressure", "prio", "reason")
+    row = ("codex", "seat", "unknown", "-", "-", "30", "no plan reading")
+    # width 20: narrower than the record, so the table stacks instead of aligning
+    out = ts.fit_table(headers, [row], 20)
+    for field in ("codex", "kind: seat", "status: unknown", "plan: -", "pressure: -",
+                  "prio: 30", "reason: no plan", "reading"):
+        assert field in out, f"{field!r} missing from:\n{out}"
+    assert _widths(out) <= 20
+
+
+def test_a_stacked_cell_with_a_newline_keeps_one_field_per_line():
+    """Review item 3: a newline inside a stacked cell must not swallow the pairs after it, and a
+    re-wrap of the fitted table must not join fields back together."""
+    out = ts.fit_table(("name", "note"), [("a", "first\nsecond")], 17)
+    assert out.splitlines() == ["a", "    note: first", "    note: second"], out
+    # `llm-router map` used to run fit_text over the table render_table had already fitted; that
+    # re-wrap is what desynced the columns. A stacked line is at most `width` columns, so the
+    # second pass must be a no-op.
+    assert ts.fit_text(out, 17) == out, "re-fitting a fitted table moved a field"
+
+
+def test_map_does_not_re_wrap_its_fitted_table(tmp_path, monkeypatch, capsys):
+    """Review item 3: `cmd_map` used to run `fit_text` over the table `render_table` had already fitted."""
+    from llm_router import resource_map as rm
+    from llm_router.commands.map import cmd_map
+    from tests.test_resource_map import make_inputs
+
+    monkeypatch.setenv("COLUMNS", "80")
+    data = rm.build(make_inputs(tmp_path))
+    monkeypatch.setattr(rm, "refresh_if_stale", lambda *a, **k: data)
+    assert cmd_map([]) == 0
+    out = capsys.readouterr().out
+    assert _widths(out) <= 80, max(out.splitlines(), key=len)
+    assert data["resources"], "an empty map would pass trivially"
+    lines = out.splitlines()
+    for row in data["resources"]:
+        assert row["resource"] in lines, f"{row['resource']} lost its own line:\n{out}"
+        block = lines[lines.index(row["resource"]) + 1:][:6]
+        assert f"    kind: {row['kind']}" in block, (row["resource"], block)
+        assert f"    prio: {row['effective_priority'] or '-'}" in block, (row["resource"], block)
 
 
 def test_inventory_and_map_fit_80_columns(tmp_path, monkeypatch):

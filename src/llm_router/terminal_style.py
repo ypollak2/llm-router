@@ -402,6 +402,12 @@ def _ellipsize(text: str, width: int) -> str:
     return text if len(text) <= width else text[: max(0, width - 1)] + "\u2026"
 
 
+def _split_lines(value: str) -> list[str]:
+    """A stacked cell that carries its own newlines stays one field per line; the empty string is
+    still a field the header promised, so it comes back as one empty chunk, not as nothing."""
+    return value.split("\n") if value else [""]
+
+
 def fit_text(text: str, width: Optional[int] = None) -> str:
     """``text`` with every line wider than the terminal wrapped to it (UX-31).
 
@@ -432,7 +438,10 @@ def fit_table(headers: tuple[str, ...], rows: list[tuple[str, ...]], width: Opti
 
     Wide enough (or no width): one aligned row per record, ``headers`` first. Too wide: each record
     becomes its first cell on a line of its own (ellipsised to the width) followed by indented
-    ``header: value`` pairs wrapped to the width. A cell that is empty or ``-`` is left off."""
+    ``header: value`` pairs wrapped to the width. EVERY header gets a value line, even one whose
+    cell is empty or ``-``: a row that silently shows fewer fields than the header promises reads
+    as a missing field. A cell that holds a newline is printed as-is (the wrap then keeps it on its
+    own line) so a stacked cell cannot swallow the pairs after it."""
     import textwrap
 
     width = terminal_width() if width is None else width
@@ -445,9 +454,14 @@ def fit_table(headers: tuple[str, ...], rows: list[tuple[str, ...]], width: Opti
     out: list[str] = []
     for r in rows:
         out.append(_ellipsize(r[0], width))
-        pairs = "   ".join(f"{h}: {v}" for h, v in zip(headers[1:], r[1:]) if v not in ("", "-"))
-        out.extend(textwrap.wrap(pairs, width=width, initial_indent="    ", subsequent_indent="    ",
-                                 break_long_words=False, break_on_hyphens=False) or [])
+        for h, v in zip(headers[1:], r[1:]):
+            for chunk in _split_lines(v):
+                # textwrap.wrap() breaks on whitespace that INCLUDES a newline, so wrapping all
+                # the fields as one string would reflow a cell's own line break away and run the
+                # next field onto the same line. One wrap per field: a hard break between fields.
+                out.extend(textwrap.wrap(f"{h}: {chunk}", width=width, initial_indent="    ",
+                                         subsequent_indent="    ", break_long_words=False,
+                                         break_on_hyphens=False) or [])
     return "\n".join(out)
 
 

@@ -42,7 +42,7 @@ def cmd_inventory(args: list[str]) -> int:
     if "--json" in args:
         print(json.dumps(inventory_to_dict(inv), indent=2))
     else:
-        from llm_router.terminal_style import fit_text
-
-        print(fit_text(inv_mod.render_table(inv)))
+        # inv_mod.render_table() fits its table to the width itself (UX-31); fitting again would
+        # re-wrap the stacked record lines.
+        print(inv_mod.render_table(inv))
     return 0

@@ -30,7 +30,8 @@ def cmd_map(args: list[str]) -> int:
         print(rm.view_json(data))
         return 0
     from llm_router.auto_profile import profile_status_lines
-    from llm_router.terminal_style import fit_text
 
-    print(fit_text("\n".join([rm.render_table(data), *profile_status_lines()])))
+    # rm.render_table() fits its table to the width itself (UX-31); fitting again would re-wrap
+    # the stacked record lines and split a record's fields across unrelated lines.
+    print("\n".join([rm.render_table(data), *profile_status_lines()]))
     return 0
