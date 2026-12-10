@@ -7,7 +7,7 @@
   "plugins": [
     {
       "name": "llm-router",
-      "description": "Route every Droid task to the cheapest capable model across 20+ AI providers. Tracks cross-session savings, enforces your routing policy, and sends weekly Slack digests.",
+      "description": "llm-router MCP tools and skills for Factory Droid. `llm-router install --host factory` writes the MCP server and the prompt/tool hooks; this manifest carries skills and metadata only. Not measured in a live Droid session.",
       "version": "16.4.0",
       "source": {
         "source": "github",

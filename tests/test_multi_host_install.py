@@ -369,7 +369,9 @@ class TestRulesFileContent:
         import pathlib
         p = pathlib.Path(__file__).parent.parent / "src" / "llm_router" / "rules" / rules_file
         content = p.read_text()
-        assert "llm_auto" in content, f"{rules_file} must mention llm_auto"
+        assert "llm_auto" in content or 'llm(task="auto")' in content or "`llm_route`" in content, (
+            f"{rules_file} must name an auto-routing door (llm_auto, llm(task=\"auto\") or llm_route)"
+        )
 
     @pytest.mark.parametrize("rules_file", [
         "opencode-rules.md",

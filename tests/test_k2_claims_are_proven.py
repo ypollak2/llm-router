@@ -170,9 +170,9 @@ _README_NOISE = re.compile(
 #: labels, prices quoted as illustration. Each is listed individually — a
 #: pattern would drift into excusing real claims.
 _NOT_A_CLAIM = {
-    268: "ASCII architecture diagram label, not an assertion about savings",
-    290: "carries its own '~' qualifier inline",
-    395: "carries its own '~' qualifier inline",
+    284: "ASCII architecture diagram label, not an assertion about savings",
+    306: "carries its own '~' qualifier inline",
+    411: "carries its own '~' qualifier inline",
 }
 
 

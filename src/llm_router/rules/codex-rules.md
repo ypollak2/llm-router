@@ -1,11 +1,12 @@
-<!-- llm_router-rules-version: 2 -->
+<!-- llm_router-rules-version: 3 -->
 # LLM Router — Codex CLI Routing Rules
 
 > LLM Router routes each task to the cheapest capable model before Codex CLI generates
 > its own response. Call the appropriate tool BEFORE answering.
 >
 > **Pull routing:** Codex CLI uses pull routing — YOU must call the tool. The tool
-> returns the response; relay it verbatim. This fires in agent mode (~90% of turns).
+> returns the response; relay it verbatim. The model decides whether to call it; if it
+> does not, the turn is not routed.
 
 ## Task Type → Tool Mapping
 

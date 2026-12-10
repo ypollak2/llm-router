@@ -2,25 +2,50 @@
 
 This page documents **exactly which features work where**, without sugar-coating limitations. Pick your editor, know what you get.
 
+## Status by host (read this first)
+
+Each row is one line, so a later live measurement changes one row. Evidence: the 2026-12-09 host-parity audit
+(isolated installs with temp HOMEs, no model calls for the wiring column; N=12 frozen probes per host, one run,
+for the live column). The audit record (`PARITY.md` §2 measured runs, §3 wiring) is kept outside this repo;
+the per-fix summaries are `docs/bugs/PARITY-*.md`. "Loads" means the host's own `mcp list` (or equivalent) showed `llm_router` after the install
+command wrote its files. "Measured live" means a real run through the host's own agent turn.
+
+| Host | Install command | Writes | Host loads it | Measured live (12 probes) |
+|---|---|---|---|---|
+| Claude Code | `llm-router install` | hooks, MCP, statusline | yes | yes (baseline) |
+| Claude Desktop (chat app) | plain `llm-router install` writes it; `--host desktop` only prints a snippet | MCP server in `claude_desktop_config.json` | not checked (GUI) | **no** (GUI app). MCP tools only; no hooks on the chat surface |
+| Codex CLI | `llm-router install --host codex` | MCP, `UserPromptSubmit` / `PostToolUse` / `Stop` hooks, `PreToolUse` hold, `AGENTS.md` block | yes (hooks trusted, auto-route rows seen in every probe window) | yes: 12 routed `llm` calls in 11 of 12 probes (window 2026-12-09 11:09–11:18 UTC; 10/12 probes passed); prompt hint + MCP pull. The audit ran older (Oct-17) hook copies, and the hold did not exist yet |
+| Pi | `llm-router install --host pi` | MCP server in `~/.pi/agent/mcp.json` | the installer's own file was not tested with Pi 0.99.1 (the audit used a hand-written `mcp.json`) | run, but 0 llm-router calls in 12 probes (pull-only; the local model did the work) |
+| OpenCode | `llm-router install --host opencode` | `opencode.json` `mcp.llm_router` + `instructions` | yes after the fix (`opencode mcp list`, OpenCode 1.19.6, PR #1039); the audit's pre-fix install was not loaded | run with a hand-written config: 0 llm-router calls in 12 probes |
+| Qwen Code | `llm-router install --host qwen-code` | MCP + `UserPromptSubmit` / `PreToolUse` hooks in `~/.qwen/settings.json` | hooks fired and MCP connected on qwen-code 0.29.7 with a stub model | **no** (stub model only) |
+| OpenClaw | `llm-router install --host openclaw` | `mcp.servers.llm_router` in `openclaw.json` + `AGENTS.md` rules | yes after the fix (`openclaw mcp list`, OpenClaw 2026.12.6, PR #1039); the pre-fix install was not loaded | **no** |
+| GitHub Copilot CLI | `llm-router install --host copilot-cli` | `~/.copilot/mcp-config.json`, `copilot-instructions.md`, `hooks/llm-router.json` | `copilot mcp list` shows it after the fix; the pre-fix install was not loaded | **no** (needs a Copilot login) |
+| Factory Droid | `llm-router install --host factory` (alias `droid`) | `~/.factory/mcp.json` + `hooks.json` | **not checked** (Droid not installed) | **no** (needs a Factory login) |
+| Hermes Agent | `llm-router install --host hermes` | `mcp_servers` + `pre_llm_call` / `pre_tool_call` hooks in `~/.hermes/config.yaml` | `hermes mcp test` connected (PyPI 0.19.0) | **no** |
+| Hermes Desktop | same config as Hermes Agent (expected, not verified) | same | **not checked** (GUI not launched; two candidate apps) | **no** |
+
+"Not measured live" is not "does not work". It means no number exists for it yet.
+Hosts the audit also looked at that have **no** `llm-router install` target: Cline, Oh My Pi, DeepSeek Harness, Poolside.
+
 ## Feature Availability by Host
 
 | Feature | Claude Code | Codex CLI | Gemini CLI | Qwen Code | Pi (pi.dev) | VS Code/Cursor | Terminal dashboard | Local CLI |
 |---------|:-----------:|:---------:|:----------:|:---------:|:-----------:|:--------------:|:-------:|:---------:|
-| **Auto-Routing Hooks** | ✅ Full | ⚠️ Prompt hook only | ⚠️ Prompt + tool hooks, unmeasured† | ⚠️ Prompt hook only | ❌ None (MCP only) | 🔜 Not yet | ❌ No | ✅ Limited |
-| **Session-End Tracking** | ✅ Yes | ❌ No | ❌ No | ✅ Yes | 🔜 Not yet (16.1) | ❌ No | ❌ No | ✅ Manual |
-| **Quota Pressure Display** | ✅ Yes | ❌ No | ❌ No | ✅ Yes | ❌ No | ❌ No | ❌ No | ❌ No |
+| **Auto-Routing Hooks** | ✅ Full | ⚠️ Prompt hook + tool hold, hold unmeasured* | ⚠️ Prompt hook only | ⚠️ Prompt + tool hooks, unmeasured† | ❌ None (MCP only) | 🔜 Not yet | ❌ No | ✅ Limited |
+| **Session-End Tracking** | ✅ Yes | ❌ No | ✅ Yes | ❌ No | 🔜 Not yet (16.1) | ❌ No | ❌ No | ✅ Manual |
+| **Quota Pressure Display** | ✅ Yes | ❌ No | ✅ Yes | ❌ No | ❌ No | ❌ No | ❌ No | ❌ No |
 | **MCP tools (direct)** | ✅ Yes | ✅ Yes | ✅ Yes | ✅ Yes | ✅ Yes | ✅ Yes | ✅ Yes | ✅ Yes |
-| **Cost Optimization** | ✅ — | ⚠️ Opt-in* | ⚠️ Unmeasured | ✅ — | ⚠️ Routed calls only | ⚠️ Partial* | ❌ No | ✅ Manual |
-| **Free-First Routing** | ✅ Yes | ⚠️ Opt-in | ⚠️ Unmeasured | ✅ Yes | ⚠️ Routed calls only | ⚠️ Opt-in | ❌ No | ⚠️ Opt-in |
-| **Saved Usage Analytics** | ✅ Yes | ⚠️ Routed calls only | ⚠️ Routed calls only | ✅ Yes | ⚠️ Routed calls only | ⚠️ Manual** | ❌ No | ✅ Yes |
-| **Decision Replay** | ✅ Yes | ⚠️ Routed calls only | ⚠️ Routed calls only | ✅ Yes | ⚠️ Routed calls only | ❌ No | ❌ No | ✅ Yes |
+| **Cost Optimization** | ✅ — | ⚠️ Opt-in* | ✅ — | ⚠️ Unmeasured | ⚠️ Routed calls only | ⚠️ Partial* | ❌ No | ✅ Manual |
+| **Free-First Routing** | ✅ Yes | ⚠️ Opt-in | ✅ Yes | ⚠️ Unmeasured | ⚠️ Routed calls only | ⚠️ Opt-in | ❌ No | ⚠️ Opt-in |
+| **Saved Usage Analytics** | ✅ Yes | ⚠️ Routed calls only | ✅ Yes | ⚠️ Routed calls only | ⚠️ Routed calls only | ⚠️ Manual** | ❌ No | ✅ Yes |
+| **Decision Replay** | ✅ Yes | ⚠️ Routed calls only | ✅ Yes | ⚠️ Routed calls only | ⚠️ Routed calls only | ❌ No | ❌ No | ✅ Yes |
 
 **Legend:**
 - ✅ **Yes** — Fully supported, automatic
 - ⚠️ **Partial** — Limited or requires configuration
 - 🔜 **Not yet** — *the host supports this; llm-router has not shipped it*
 - ❌ **No** — Not possible on this host
-- *Codex: the prompt-routing hook (`UserPromptSubmit`) is installed and on by default; tool-call enforcement (`PreToolUse`) is not — `hosts/events.py:routing_ready("codex")` is False until its payload keys are verified*
+- *Codex: the prompt-routing hook (`UserPromptSubmit`) is installed and on by default. `llm-router install --host codex` also installs a `PreToolUse` hold (`codex-pre-tool.py`, same `LLM_ROUTER_ENFORCE` policy as Claude Code), tested with Codex-shaped payloads in a subprocess but not yet exercised in a live Codex run; `hosts/events.py:routing_ready("codex")` stays False until the tool-event payload keys are captured from a real run*
 - *Gemini CLI: the prompt-routing hook (`UserPromptSubmit`) is installed and on by default; tool-call enforcement (`PreToolUse`) is not implemented — `hosts/events.py:routing_ready("gemini-cli")` is False*
 - †*Qwen Code: push + pull (`llm-router install --host qwen-code`). Hook firing verified with a stub model on qwen-code 0.29.7 (prompt hint delivered as `additionalContext`, `PreToolUse` ran); routing quality on real Qwen model turns is unmeasured, and there is no PostToolUse/Stop telemetry for it yet*
 - *Factory Droid (`llm-router install --host factory`, alias `droid`): install + hooks shipped from docs; unmeasured (needs Factory login). Writes `~/.factory/mcp.json` and `~/.factory/hooks.json` (`UserPromptSubmit` routing context, `PreToolUse` enforcement via a tool-name adapter); Droid was not run, so no routing or enforcement result inside Droid is claimed*
@@ -37,7 +62,7 @@ it, **🔜** means we haven't built it.
 | Host | Prompt-interception hook | Can it block? | Status here |
 |---|---|:---:|---|
 | Claude Code | `UserPromptSubmit` | yes | shipped |
-| Codex CLI | `UserPromptSubmit` | yes — `{"decision":"block"}` | shipped (`llm-router install`; hook trust record written to config.toml) |
+| Codex CLI | `UserPromptSubmit`, `PreToolUse` | yes — `{"decision":"block"}`; `PreToolUse` deny | shipped (`llm-router install`; hook trust records written to config.toml); the `PreToolUse` hold is untested in a live Codex run |
 | Cursor | `beforeSubmitPrompt` | yes | not yet |
 | Gemini CLI | `UserPromptSubmit` | yes | shipped |
 | Qwen Code | `UserPromptSubmit` (+ `PreToolUse` deny) | yes | shipped (`llm-router install --host qwen-code`); firing verified with a stub model, routing quality unmeasured |
@@ -91,7 +116,7 @@ llm-router install
 
 ---
 
-### 🟡 Codex CLI (prompt-routing hook; no tool-call enforcement)
+### 🟡 Codex CLI (prompt-routing hook + tool hold; hold not measured live)
 
 **Tier: Automatic Routing (push) + MCP**
 
@@ -111,7 +136,7 @@ llm-router doctor             # Codex CLI section + Seats table
   fallback) and a `[hooks.state."…"] trusted_hash` record per hook. Codex
   silently skips a hook without that record; earlier installers never wrote it.
 - `~/.codex/hooks.json` — `UserPromptSubmit` → auto-route (the ⚡ ROUTE hint),
-  `PostToolUse` → telemetry.
+  `PreToolUse` → the tool hold, `PostToolUse` → telemetry.
 - `~/.codex/AGENTS.md` — a marked block of routing rules, replaced on re-run.
 
 Earlier versions wrote `config.yaml`, `config.json`, `rules/llm_router.md`
@@ -119,13 +144,14 @@ and `instructions.md`. Codex reads none of them; install removes ours.
 
 **Features:**
 - ✅ Push routing: the same ⚡ ROUTE hint Claude Code gets, on every prompt
-- ✅ MCP routing via `llm_auto` and routed tools
+- ✅ MCP routing via `llm(task=...)`, `llm_route` and the other routed tools
 - ✅ Codex injected as free tier 1 in all chains
 - ✅ Cost tracking via SQLite; decision analytics
 
 **Limitations:**
 - Requires Codex CLI installed locally
-- PreToolUse payload keys are not yet captured, so `enforce-route` is Claude Code only
+- The `PreToolUse` hold is written from Codex's source and docs and tested with Codex-shaped payloads; no live Codex run has exercised it yet
+- MCP ledger rows from Codex were `unknown:mcp` in the audit; host labels need the PARITY-MCP-ATTRIBUTION change installed
 - No native Codex turn/token metering in `llm_session_spend`
 - Gateway mode (`--mode gateway`) is opt-in: the gateway does not yet speak
   Codex's "responses" wire format
@@ -313,6 +339,49 @@ If you're already in VS Code/Cursor and want to try llm-router: use it. But for 
 
 ---
 
+### 🟠 Claude Desktop (chat app; MCP only)
+
+**Tier: Manual Routing**
+
+The consumer chat app. Its **Code tab is Claude Code** and uses the Claude Code
+row above (same `~/.claude/settings.json` hooks); this section is the chat surface only.
+
+**Activation:** a plain `llm-router install` merges `mcpServers.llm_router` into
+`claude_desktop_config.json`. `llm-router install --host desktop` (alias
+`claude-desktop`) **only prints a snippet** and writes nothing. `llm-router uninstall` removes the entry.
+
+**What works:** the llm-router MCP tools, when the model chooses to call them.
+**What does not:** no hooks on the chat surface, no prompt interception, no hold,
+no statusline, and Desktop sets no session id so its MCP calls carry no host label.
+**Measured:** not measured live (GUI app); the registration and uninstall round-trip are unit-tested.
+
+---
+
+### 🟠 GitHub Copilot CLI (MCP + hooks; not measured live)
+
+`llm-router install --host copilot-cli` writes `~/.copilot/mcp-config.json`,
+`~/.copilot/copilot-instructions.md` and the hook file `~/.copilot/hooks/llm-router.json`
+(`COPILOT_HOME` is honoured). Earlier versions wrote `~/.config/gh/copilot/...`, which the CLI never reads.
+Copilot CLI does **not** auto-load this repo's `.claude-plugin/` manifest; it reads MCP servers from
+`~/.copilot/mcp-config.json`, the workspace `.mcp.json` / `.github/mcp.json`, or a plugin. Its hooks
+add session context and can deny a tool call; the `userPromptSubmitted` output is dropped by the CLI, so
+there is no per-prompt route hint. The VS Code Copilot target (`--host copilot`) is a different product
+with no hook system.
+**Measured:** `copilot mcp list` shows `llm_router` (Copilot CLI 1.0.123, isolated prefix, temp HOME); no model turn was run (needs a Copilot login).
+
+---
+
+### 🟠 Factory Droid (MCP + hooks; not measured live)
+
+`llm-router install --host factory` (alias `droid`) merges `mcpServers.llm_router` into `~/.factory/mcp.json`
+and `UserPromptSubmit` + `PreToolUse` entries into `~/.factory/hooks.json`. It does **not** run
+`factory plugin install`; the `.factory-plugin/` manifest carries skills and metadata only.
+Droid is closed source and was not installed for the audit: the file shapes come from Factory's
+documentation (`droid plugin marketplace add` / `droid plugin install` are the plugin commands there),
+and no routing or enforcement result inside Droid is claimed.
+
+---
+
 ### ⚪ Terminal dashboard (Limited)
 
 **Tier: Read-Only**
@@ -362,13 +431,13 @@ Already installed with `pip install llm-routing`
 → **Claude Code** (auto-hooks; savings not measured)
 
 ### "I'm already in Codex"
-→ **Codex CLI** (the prompt hook routes automatically; tool calls are not enforced; native turns are not tracked)
+→ **Codex CLI** (the prompt hook adds the route hint on every prompt; the model still has to call the tool; a tool hold is installed but not yet measured; native turns are not tracked)
 
 ### "I want to use Gemini for free tier"
 → **Gemini CLI** (free tier included; prompt hook only, no tool-call enforcement)
 
 ### "I want to use Pi's coding agent"
-→ **Pi** — not installable via `llm-router install` today (see the Pi section)
+→ **Pi** — `llm-router install --host pi` adds the MCP server only; the model has to call it (see the Pi section)
 
 ### "I prefer VS Code"
 → **VS Code MCP** (manual routing, low friction; savings not measured)
@@ -387,9 +456,9 @@ Already installed with `pip install llm-routing`
 
 **Supported on:**
 - Claude Code ✅
-- Codex CLI ⚠️ (prompt hook only; no tool-call enforcement)
+- Codex CLI ⚠️ (prompt hook + tool hold; hold not measured live)
 - Gemini CLI ⚠️ (prompt hook only; no tool-call enforcement)
-- Pi (pi.dev) ❌ (not installable today)
+- Pi (pi.dev) ❌ (MCP only: nothing routes a prompt automatically)
 - Hermes Agent / Hermes Desktop ⚠️ (install + hooks; routing unmeasured)
 - VS Code/Cursor ❌
 - Terminal dashboard ❌
@@ -403,7 +472,7 @@ Hooks run **before** Claude's tool calls, analyzing the prompt to decide if rout
 - Claude Code ✅ (automatic)
 - Codex CLI ⚠️ (routed MCP calls only)
 - Gemini CLI ✅ (automatic)
-- Pi (pi.dev) ❌ (not installable today)
+- Pi (pi.dev) ❌ (no hooks; only routed MCP calls are logged)
 - VS Code/Cursor ❌ (would need manual invocation)
 - Terminal dashboard ❌
 - Local CLI ✅ (manual `llm-router snapshot`)
@@ -417,10 +486,10 @@ Automatic session tracking logs every routing decision for analytics. Manual tra
 | Host | Best Case | Typical | Worst Case | Notes |
 |------|-----------|---------|-----------|-------|
 | Claude Code | — | — | — | Hooks catch every decision |
-| Codex CLI | — | — | — | Prompt hook routes; tool calls not enforced |
+| Codex CLI | — | — | — | Prompt hook adds the hint; tool hold installed, not measured live |
 | Gemini CLI | — | — | — | Prompt hook installed; tool-call enforcement not implemented |
 | Factory Droid | — | — | — | `llm-router install --host factory` writes `~/.factory/mcp.json` + `hooks.json` (prompt hook + `PreToolUse` enforcement); built from Factory's docs, unmeasured (needs Factory login) |
-| Pi (pi.dev) | — | — | — | Not installable today |
+| Pi (pi.dev) | — | — | — | MCP only; 0 llm-router calls in 12 audit probes |
 | VS Code/Cursor | — | — | — | Only when you invoke tools |
 | Terminal dashboard | — | — | — | Read-only—no active routing |
 | Local CLI | — | — | — | Scripting only—not continuous |
@@ -453,7 +522,7 @@ llm-router snapshot  # Shows combined stats
 Ranking by cost optimization (savings not measured — see the Claude Code section above):
 1. **Claude Code** — Automatic hooks
 2. **Gemini CLI** — Prompt hook only, no tool-call enforcement
-3. **Codex CLI** — Explicit MCP routing only
+3. **Codex CLI** — Prompt hook hint + MCP pull, measured live (see "Status by host"; no savings figure)
 4. **VS Code/Cursor** — Manual routing
 
 ### "Do hooks ever break things?"
@@ -492,7 +561,7 @@ llm-router install --host <new-host>
 |-----------|:-----------:|:---------:|:----------:|:-----------:|:-------:|:-------:|:---:|
 | Cost savings | 🟢 — | ⚠️ Opt-in | 🟡 — | 🟡 — | 🟠 — | ⚪ — | 🟡 — |
 | Setup friction | 🟢 Low | 🟡 Med | 🟡 Med | 🟢 Low | 🟢 Low | 🟢 Low | 🟡 Med |
-| Auto-routing | ✅ Yes | ❌ No | ⚠️ Prompt only | ✅ Yes | ❌ No | ❌ No | ⚠️ Partial |
-| Recommend | **🥇 Gold** | ⚠️ Manual | **🥈 Silver** | ⛔ Not installable | ⚠️ Manual | 📊 Analytics | 🔧 Advanced |
+| Auto-routing | ✅ Yes | ⚠️ Prompt hint only | ⚠️ Prompt only | ❌ No (MCP only) | ❌ No | ❌ No | ⚠️ Partial |
+| Recommend | **🥇 Gold** | ⚠️ Hint + manual | **🥈 Silver** | ⚠️ Manual (MCP only) | ⚠️ Manual | 📊 Analytics | 🔧 Advanced |
 
 **TL;DR:** Want max savings? Use Claude Code. Want flexibility? Pick your editor, use MCP tools manually. Want analytics? Check the dashboard.
