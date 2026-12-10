@@ -7,6 +7,7 @@ to a temporary home directory without touching the real filesystem.
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 
 import pytest
@@ -21,6 +22,9 @@ def _patch_home(monkeypatch, tmp_path):
     monkeypatch.setattr(pathlib.Path, "home", classmethod(lambda cls: tmp_path))
     for var in ("COPILOT_HOME", "OPENCLAW_CONFIG_PATH", "OPENCLAW_WORKSPACE_DIR"):
         monkeypatch.delenv(var, raising=False)
+    # A real opencode on this machine's PATH must not decide the config shape under test.
+    monkeypatch.setenv("PATH", os.pathsep.join(
+        d for d in os.environ.get("PATH", "").split(os.pathsep) if not os.path.exists(os.path.join(d, "opencode"))))
     return tmp_path
 
 
@@ -461,11 +465,127 @@ class TestHostConfigMergeAndUninstall:
         _install_openclaw_files()
         _install_copilot_cli_files()
         install_manifest.apply_uninstall()
-        assert json.loads(oc.read_text()) == {"gateway": {"port": 1}, "mcp": {"servers": {}}}
-        od = json.loads(op.read_text())
-        assert od["theme"] == "ayu" and od["instructions"] == ["AGENTS.md"] and od["mcp"] == {}
-        cp = tmp_path / ".copilot" / "mcp-config.json"
-        assert json.loads(cp.read_text())["mcpServers"] == {}
+        # Files that existed keep their own keys; the empty containers install made are pruned.
+        assert json.loads(oc.read_text()) == {"gateway": {"port": 1}}
+        assert json.loads(op.read_text()) == {"theme": "ayu", "instructions": ["AGENTS.md"]}
+        # install created this file: nothing of the user's is left, so it is gone.
+        assert not (tmp_path / ".copilot" / "mcp-config.json").exists()
+
+    def test_uninstall_deletes_files_install_created(self, monkeypatch, tmp_path):
+        from llm_router import install_manifest
+        from llm_router.commands.install import (
+            _install_copilot_cli_files, _install_openclaw_files, _install_opencode_files,
+        )
+        _patch_home(monkeypatch, tmp_path)
+        monkeypatch.setenv("LLM_ROUTER_HOME", str(tmp_path / ".llm-router"))
+        files = [tmp_path / ".config/opencode/opencode.json", tmp_path / ".openclaw/openclaw.json",
+                 tmp_path / ".copilot/mcp-config.json"]
+        _install_opencode_files()
+        _install_openclaw_files()
+        _install_copilot_cli_files()
+        assert all(f.exists() for f in files)
+        install_manifest.apply_uninstall()
+        assert not any(f.exists() for f in files)
+
+    def test_uninstall_keeps_container_the_user_filled(self, monkeypatch, tmp_path):
+        """A user who added a sibling server after install keeps `mcp` and the file."""
+        from llm_router import install_manifest
+        from llm_router.commands.install import _install_openclaw_files
+        _patch_home(monkeypatch, tmp_path)
+        monkeypatch.setenv("LLM_ROUTER_HOME", str(tmp_path / ".llm-router"))
+        oc = tmp_path / ".openclaw" / "openclaw.json"
+        _install_openclaw_files()
+        data = json.loads(oc.read_text())
+        data["mcp"]["servers"]["mine"] = {"command": "x"}
+        oc.write_text(json.dumps(data))
+        install_manifest.apply_uninstall()
+        assert json.loads(oc.read_text()) == {"mcp": {"servers": {"mine": {"command": "x"}}}}
+
+    @pytest.mark.parametrize("fn,rel", [
+        ("_install_opencode_files", (".config", "opencode", "opencode.json")),
+        ("_install_openclaw_files", (".openclaw", "openclaw.json")),
+        ("_install_copilot_cli_files", (".copilot", "mcp-config.json")),
+    ])
+    def test_refused_config_writes_nothing_else(self, monkeypatch, tmp_path, fn, rel):
+        """A refused merge must not leave a hook script or instructions file behind."""
+        import llm_router.commands.install as install_mod
+        _patch_home(monkeypatch, tmp_path)
+        monkeypatch.setenv("LLM_ROUTER_HOME", str(tmp_path / ".llm-router"))
+        cfg = tmp_path.joinpath(*rel)
+        cfg.parent.mkdir(parents=True)
+        cfg.write_text("{ // jsonc\n}\n")
+        actions = getattr(install_mod, fn)()
+        assert actions[0].startswith("SKIP ")
+        written = sorted(str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*") if p.is_file())
+        assert written == [str(pathlib.Path(*rel))]
+
+    def test_opencode_refused_instructions_list_writes_no_rules(self, monkeypatch, tmp_path):
+        from llm_router.commands.install import _install_opencode_files
+        _patch_home(monkeypatch, tmp_path)
+        monkeypatch.setenv("LLM_ROUTER_HOME", str(tmp_path / ".llm-router"))
+        cfg = tmp_path / ".config" / "opencode" / "opencode.json"
+        cfg.parent.mkdir(parents=True)
+        cfg.write_text(json.dumps({"instructions": "AGENTS.md"}))
+        actions = _install_opencode_files()
+        assert any(a.startswith("SKIP ") for a in actions)
+        assert not (cfg.parent / "instructions.md").exists()
+
+    @pytest.mark.parametrize("host,rel", [
+        ("opencode", (".config", "opencode", "opencode.json")),
+        ("openclaw", (".openclaw", "openclaw.json")),
+        ("copilot-cli", (".copilot", "mcp-config.json")),
+    ])
+    def test_install_host_says_not_wired_and_exits_1(self, monkeypatch, tmp_path, capsys, host, rel):
+        from llm_router.commands.install import _install_host
+        _patch_home(monkeypatch, tmp_path)
+        monkeypatch.setenv("LLM_ROUTER_HOME", str(tmp_path / ".llm-router"))
+        cfg = tmp_path.joinpath(*rel)
+        cfg.parent.mkdir(parents=True)
+        cfg.write_text("{ // jsonc\n}\n")
+        with pytest.raises(SystemExit) as exc:
+            _install_host(host)
+        assert exc.value.code == 1
+        out = capsys.readouterr().out
+        assert "not wired:" in out and "not plain JSON" in out
+        assert "Restart" not in out
+
+    def test_install_host_exits_zero_when_wired(self, monkeypatch, tmp_path, capsys):
+        from llm_router.commands.install import _install_host
+        _patch_home(monkeypatch, tmp_path)
+        monkeypatch.setenv("LLM_ROUTER_HOME", str(tmp_path / ".llm-router"))
+        _install_host("openclaw")  # returns, no SystemExit
+        assert "not wired" not in capsys.readouterr().out
+
+    @pytest.mark.parametrize("version,existing,want", [
+        ("2.0.1", {}, ("mcp", "servers")),
+        ("1.19.6", {}, ("mcp",)),
+        ("1.19.6", {"mcp": {"servers": {"x": {}}}}, ("mcp",)),   # the installed version wins over the file
+        (None, {}, ("mcp",)),                                     # unknown: flat, unless the file says v2
+        (None, {"mcp": {"servers": {"x": {}}}}, ("mcp", "servers")),
+    ])
+    def test_opencode_shape_follows_installed_version(self, monkeypatch, tmp_path, version, existing, want):
+        from llm_router.commands.install import _opencode_mcp_key
+        _patch_home(monkeypatch, tmp_path)
+        node = tmp_path / "prefix" / "node_modules"
+        monkeypatch.setenv("PATH", str(node / ".bin"))
+        if version:
+            (node / "opencode-ai" / "bin").mkdir(parents=True)
+            (node / "opencode-ai" / "package.json").write_text(json.dumps({"name": "opencode-ai", "version": version}))
+            (node / "opencode-ai" / "bin" / "opencode.exe").write_text("")
+            (node / "opencode-ai" / "bin" / "opencode.exe").chmod(0o755)
+            (node / ".bin").mkdir()
+            (node / ".bin" / "opencode").symlink_to("../opencode-ai/bin/opencode.exe")
+        cfg = tmp_path / "opencode.json"
+        cfg.write_text(json.dumps(existing))
+        assert _opencode_mcp_key(cfg) == want
+
+    def test_opencode_unrelated_package_json_is_not_a_version(self, monkeypatch, tmp_path):
+        from llm_router.commands.install import _opencode_version_from_package
+        (tmp_path / "package.json").write_text(json.dumps({"name": "my-app", "version": "9.0.0"}))
+        exe = tmp_path / "bin" / "opencode"
+        exe.parent.mkdir()
+        exe.write_text("")
+        assert _opencode_version_from_package(str(exe)) is None
 
     def test_legacy_uninstall_cleans_new_and_old_locations(self, monkeypatch, tmp_path):
         from llm_router.commands.install import uninstall_host_integrations

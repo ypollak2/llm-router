@@ -1005,8 +1005,9 @@ def _host_config_findings(home: Path | None = None) -> list[str]:
     home = home or Path.home()
     copilot_home = os.environ.get("COPILOT_HOME")
     copilot = Path(copilot_home).expanduser() if copilot_home else home / ".copilot"
-    oc_cfg = os.environ.get("OPENCLAW_CONFIG_PATH")
-    openclaw = Path(oc_cfg).expanduser() if oc_cfg else home / ".openclaw" / "openclaw.json"
+    from llm_router.commands.install import _openclaw_config_path
+
+    openclaw = _openclaw_config_path(home)
     opencode = home / ".config" / "opencode" / "opencode.json"
 
     def _has(path: Path, *keys: str) -> bool:
@@ -1033,6 +1034,40 @@ def _host_config_findings(home: Path | None = None) -> list[str]:
                 f"{label}: llm_router is only in {old}, which {label} does not read; "
                 f"run `llm-router install --host {host}` to write {current}"
             )
+
+    # Half-wired: the routing rules are in place but the host's own config has no llm_router
+    # server, so the host tells the model to call tools it cannot see (a refused JSONC merge,
+    # a hand-edited config, an uninstall that stopped midway).
+    def _mentions(path: Path) -> bool:
+        try:
+            return "llm_router" in path.read_text(encoding="utf-8")
+        except OSError:
+            return False
+
+    def _opencode_rules() -> bool:
+        try:
+            items = json.loads(opencode.read_text(encoding="utf-8")).get("instructions")
+        except (OSError, ValueError, AttributeError):
+            return False
+        return any(isinstance(i, str) and _mentions(Path(i).expanduser()) for i in items or [])
+
+    from llm_router.commands.install import _openclaw_state_dir
+
+    workspace = os.environ.get("OPENCLAW_WORKSPACE_DIR")
+    agents_md = (Path(workspace).expanduser() if workspace else _openclaw_state_dir(home) / "workspace") / "AGENTS.md"
+    for label, rules_present, wired, current, host in (
+        ("OpenCode", _opencode_rules(), _has(opencode, "mcp") or _has(opencode, "mcp", "servers"),
+         opencode, "opencode"),
+        ("OpenClaw", _mentions(agents_md), _has(openclaw, "mcp", "servers"), openclaw, "openclaw"),
+        ("Copilot CLI", _mentions(copilot / "copilot-instructions.md"),
+         _has(copilot / "mcp-config.json", "mcpServers"), copilot / "mcp-config.json", "copilot-cli"),
+    ):
+        if rules_present and not wired:
+            out.append(
+                f"{label}: half-wired. The routing rules are installed but {current} has no llm_router "
+                f"server, so {label} cannot call the tools the rules name; run "
+                f"`llm-router install --host {host}` (it prints why a file was refused)"
+            )
     return out
 
 
@@ -1040,7 +1075,7 @@ def _host_configs_section() -> None:
     """Doctor lines for _host_config_findings (warnings only, no exit-code effect)."""
     findings = _host_config_findings()
     if not findings:
-        print(f"    {_dim('no llm_router entries in unread host config locations')}")
+        print(f"    {_dim('no half-wired or unread host configs (OpenCode, OpenClaw, Copilot CLI)')}")
     for line in findings:
         print(_warn(line))
 
