@@ -728,6 +728,8 @@ ENV_REGISTRY: dict[str, tuple[str, str, int]] = {
     "APPDATA": ("platform", "commands/doctor.py", 4),
     "CDPATH": ("platform", "write_policy.py", 1),
     "NO_COLOR": ("platform", "commands/budget.py", 16),
+    "FORCE_COLOR": ("platform", "terminal_style.py", 1),
+    "COLUMNS": ("platform", "terminal_style.py", 1),
     "HOME": ("platform", "check_sandbox.py", 1),
     "PATH": ("platform", "statusline_tick.py", 1),
     "XDG_CONFIG_HOME": ("platform", "install_hooks.py", 1),

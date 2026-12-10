@@ -17,7 +17,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import NamedTuple, Optional
 
-from llm_router.terminal_style import Color
+from llm_router.terminal_style import Color, style
 from llm_router.tool_surface import route_call, route_tool  # CHZ-SURF-01
 
 from llm_router import paths
@@ -28,7 +28,7 @@ from llm_router import state_files as _sf
 
 def _bold(text: str) -> str:
     """Bold text."""
-    return f"\033[1m{text}\033[0m"
+    return style(text, "bold")
 
 
 def _green(text: str) -> str:
@@ -43,12 +43,12 @@ def _red(text: str) -> str:
 
 def _yellow(text: str) -> str:
     """Yellow text."""
-    return f"\033[33m{text}\033[0m"
+    return style(text, "yellow")
 
 
 def _dim(text: str) -> str:
     """Dim text."""
-    return f"\033[2m{text}\033[0m"
+    return style(text, "dim")
 
 
 def _ok(text: str) -> str:
@@ -1258,17 +1258,21 @@ def _local_agent_section(issues: list[str], *, get=None, post=None, ledger_rows=
         print(f"    {_dim(f'local-agent check unavailable: {exc}')}")
 
 
-def _run_doctor(host: Optional[str] = None) -> tuple[int, list[str]]:
+def _run_doctor(host: Optional[str] = None, fix: bool = False) -> tuple[int, list[str]]:
     """Comprehensive health check — verify every component is wired up.
+
+    Read-only on the user's files by default (UX-21): loose state-file modes are REPORTED and
+    ``fix=True`` (``llm-router doctor --fix``) tightens them to 0600/0700.
 
     Returns:
         (exit_code, issues) where exit_code is 0 for success, 1 for failure
     """
     from llm_router import state_files
 
-    _modes = state_files.harden_state()  # W0-4b / S7: 0600/0700 repair on every doctor run
-    if _modes and (_modes["files_fixed"] or _modes["dirs_fixed"]):
-        print(f"state modes: tightened {_modes['files_fixed']} file(s), {_modes['dirs_fixed']} dir(s) to 0600/0700")
+    if fix:
+        _modes = state_files.harden_state()  # W0-4b / S7: 0600/0700 repair, only on `doctor --fix`
+        if _modes and (_modes["files_fixed"] or _modes["dirs_fixed"]):
+            print(f"state modes: tightened {_modes['files_fixed']} file(s), {_modes['dirs_fixed']} dir(s) to 0600/0700")
 
     if host:
         _run_doctor_host(host)
@@ -1933,11 +1937,12 @@ def _run_doctor(host: Optional[str] = None) -> tuple[int, list[str]]:
             else:
                 _n = int(_reading.value)
                 if _reading.alarming:
-                    print(f"    {_red(f'{_counter.id}: {_n} {_counter.unit}')}")
+                    # UX-21: a count with no remedy is information, not a fault. It is shown as a
+                    # warning and never fails doctor (the old red mark + exit 1 sent people hunting
+                    # for a fix that does not exist). A fault that HAS a stated fix reaches the
+                    # exit code through ``_reading.issues`` above (e.g. an unwritable state dir).
+                    print(f"    {_warn(f'{_counter.id}: {_n} {_counter.unit} (informational, no fix to run)')}")
                     print(f"      {_dim(_counter.makes_visible)}")
-                    issues.append(
-                        f"{_counter.id}={_n} — {_counter.makes_visible}"
-                    )
                     _any_alarm = True
                 else:
                     print(f"    {_dim(f'{_counter.id}: {_n} {_counter.unit}')}")
@@ -2036,10 +2041,16 @@ def _run_doctor(host: Optional[str] = None) -> tuple[int, list[str]]:
     print()
 
     # W0-4c: doctor creates files of its own (seats.json, the state dir) during the checks above,
-    # AFTER the harden at the top. On a fresh HOME that left them 0644/0755 until the next run.
-    _late = state_files.harden_state()
+    # AFTER the first pass. With --fix they are tightened now; without it the loose modes are reported.
+    _late = state_files.harden_state(dry_run=not fix)
     if _late and (_late["files_fixed"] or _late["dirs_fixed"]):
-        print(f"state modes: tightened {_late['files_fixed']} file(s), {_late['dirs_fixed']} dir(s) to 0600/0700")
+        if fix:
+            print(f"state modes: tightened {_late['files_fixed']} file(s), {_late['dirs_fixed']} dir(s) to 0600/0700")
+        else:
+            print(_warn(
+                f"state modes: {_late['files_fixed']} file(s), {_late['dirs_fixed']} dir(s) under the state "
+                f"directory are readable by other users (fix: {_dim('run: llm-router doctor --fix')})"
+            ))
         print()
 
     return exit_code, issues
@@ -2156,9 +2167,11 @@ def _render_audit_report() -> list[str]:
 
 
 def cmd_doctor(args: list[str]) -> int:
-    """Execute: llm-router doctor [--host H] [--posture] [--explain-host] [--fix-routing [--yes|--decline]]
+    """Execute: llm-router doctor [--host H] [--fix] [--posture] [--explain-host] [--fix-routing [--yes|--decline]]
 
     Flags:
+        --fix           Tighten loose state-file modes to 0600/0700. Without it doctor
+                        changes nothing on disk and only reports them.
         --host H        Run host-specific checks (claude|vscode|cursor|codex|all)
                         IN ADDITION to the general health checks.
         --posture       Print ONLY the quota-savings posture section.
@@ -2182,7 +2195,7 @@ def cmd_doctor(args: list[str]) -> int:
                         else (no hook, no plain doctor/install) runs it.
 
     Returns:
-        0 if all checks passed, 1 if issues found.
+        0 if no fault with a stated fix was found, 1 otherwise.
     """
     if "--fix-routing" in args:
         from llm_router.commands.proxy_default import cmd_fix_routing
@@ -2211,5 +2224,5 @@ def cmd_doctor(args: list[str]) -> int:
         idx = args.index("--host")
         host_flag = args[idx + 1] if idx + 1 < len(args) else None
 
-    exit_code, _ = _run_doctor(host=host_flag)
+    exit_code, _ = _run_doctor(host=host_flag, fix="--fix" in args)
     return exit_code

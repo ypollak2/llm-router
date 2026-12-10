@@ -15,13 +15,15 @@ from __future__ import annotations
 
 import sys
 
+from llm_router.terminal_style import style
+
 
 def _b(s: str) -> str:
-    return f"\033[1m{s}\033[0m"
+    return style(s, "bold")
 
 
 def _dim(s: str) -> str:
-    return f"\033[2m{s}\033[0m"
+    return style(s, "dim")
 
 
 _USAGE = """\

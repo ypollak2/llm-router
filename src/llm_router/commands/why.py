@@ -22,7 +22,7 @@ def main(args: list[str] | None = None) -> int:
     elif not recs:
         print("No routing decisions recorded yet.")
     else:
-        print("\n\n".join(why.render(r) for r in recs))
+        print(why.render_many(recs))
     for n in notes:
         print(f"note: {n}", file=sys.stderr)
     return 0

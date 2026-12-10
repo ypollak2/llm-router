@@ -749,7 +749,7 @@ def settings_notices(*, digests: dict[str, str] | None = None, ctx_for: Any = No
             from llm_router.local_check import display
             digests = display.inventory()[1]
         clock = _time.time() if now is None else now
-        use_think = _route_time_think() if think is None else think
+        use_think = think   # resolved on the first enabled passed lane: it imports litellm (~6 s)
         for model, jobs in sorted(lr._read(routing).items()):
             for job, e in sorted(jobs.items() if isinstance(jobs, dict) else []):
                 if not (isinstance(e, dict) and e.get("enabled") is True):
@@ -757,6 +757,8 @@ def settings_notices(*, digests: dict[str, str] | None = None, ctx_for: Any = No
                 lane, source, _ = _passed_lane(model, job, digests, clock, eligibility, e.get("source"))
                 if lane is None:
                     continue
+                if use_think is None:
+                    use_think = _route_time_think()
                 ctx = (ctx_for or _route_time_ctx)(f"ollama/{model}")
                 cause, _limit = lane_settings_blocker(lane, source, ctx, use_think)
                 if cause:

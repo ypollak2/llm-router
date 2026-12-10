@@ -43,9 +43,90 @@ class PremiumStatusCommand:
         self.usage_json = self.state_dir / "usage.json"
         self.db_path = self.state_dir / "usage.db"
 
+    def health_state(self) -> tuple[str, list[str], list[str]]:
+        """(verdict, reasons, unknown_sources) from the same state the panels below print.
+
+        UX-22: the header said "Health: Optimal" unconditionally (a hard-coded string) over a screen
+        listing thousands of fail-open events and a half-open breaker. There is no scoring and no
+        threshold: any one of these facts, each shown in its own panel, makes the verdict
+        "degraded".
+
+        ``unknown`` lists the sources that say nothing: one that raised, or one whose file does not
+        exist (a fresh install has no fail-open store, no quality breaker and no provider-health
+        snapshot yet). ``ok`` means every source was READ and none carried a reason. Unknown is
+        never reported as healthy: an empty list of reasons on its own does not mean OK.
+        """
+        reasons: list[str] = []
+        unknown: list[str] = []
+        try:
+            from llm_router import failopen
+
+            if not failopen.store_path().exists():
+                unknown.append("fail-open counters")      # no store yet: nothing was ever written
+            counts = failopen.snapshot()
+            if not counts.readable:
+                reasons.append("fail-open counters unreadable")
+            else:
+                if counts.total:
+                    reasons.append(f"{counts.total} fail-open events")
+                if counts.unpersisted_total:
+                    reasons.append(f"{counts.unpersisted_total} fail-open events not recorded")
+        except Exception:  # noqa: BLE001 — status must still render
+            unknown.append("fail-open counters")
+        try:
+            from llm_router import quality_breaker
+
+            if not quality_breaker._state_path().exists():
+                unknown.append("quality breaker")
+            n_open = len(quality_breaker.open_classes())
+            if n_open:
+                reasons.append(f"{n_open} quality-breaker class(es) open or half-open")
+        except Exception:  # noqa: BLE001
+            unknown.append("quality breaker")
+        try:
+            from llm_router import provider_reset
+
+            if not provider_reset._state_file().exists():
+                unknown.append("provider resets")
+            n_wait = len(provider_reset.all_provider_resets())
+            if n_wait:
+                reasons.append(f"{n_wait} provider(s) waiting for a reset")
+        except Exception:  # noqa: BLE001
+            unknown.append("provider resets")
+        try:
+            from llm_router.health import _snapshot_path, effective_circuit_state, read_health_snapshot
+
+            if not _snapshot_path().exists():
+                unknown.append("provider breaker")        # no snapshot yet: nothing was ever recorded
+            else:
+                providers = (read_health_snapshot() or {}).get("providers", {})
+                tripped = sorted(
+                    name for name, st in providers.items()
+                    if effective_circuit_state(st) in ("open", "rate_limited", "half_open")
+                )
+                if tripped:
+                    reasons.append("provider breaker open: " + ", ".join(tripped))
+        except Exception:  # noqa: BLE001
+            unknown.append("provider breaker")
+        if reasons:
+            return "degraded", reasons, unknown
+        if unknown:
+            return "unknown", [], unknown
+        return "ok", [], []
+
+    def health_reasons(self) -> list[str]:
+        """The reasons ``health_state`` collected (the ``degraded`` verdict's list)."""
+        return self.health_state()[1]
+
     def render_header(self) -> str:
         """Render premium header with health status."""
-        health = "Optimal"  # Could be computed from actual state
+        verdict, reasons, unknown = self.health_state()
+        if verdict == "degraded":
+            health = "degraded: " + "; ".join(reasons)
+        elif verdict == "unknown":
+            health = "unknown (no " + ", ".join(unknown) + " data)"
+        else:
+            health = "OK"
         header = f"⚡ LLM_ROUTER Status  ·  Health: {health}"
         return f"[bold {PALETTE.accent}]{header}[/]"
 
@@ -407,7 +488,11 @@ class PremiumStatusCommand:
 
     def print_status(self) -> None:
         """Print complete status to console."""
-        status = self.render_full_status()
+        from llm_router import ledger_view
+
+        # The four savings windows read the same proxy ledger; parse it once, not four times.
+        with ledger_view.scan_cache():
+            status = self.render_full_status()
         self.console.print(status)
 
 

@@ -225,6 +225,54 @@ def _lane_note(a: dict) -> str:
     return f" ({a['lane']}{counts}{src})"
 
 
+_ELEMENT_LABELS = (("class", "class"), ("confidence", "confidence"), ("layer", "layer"),
+                   ("quota_state", "quota state"), ("alternatives", "alternatives"))
+
+
+def _unrecorded(rec: dict, key: str) -> bool:
+    v = rec.get(key)
+    return isinstance(v, str) and v == na(rec["door"])
+
+
+def render_many(recs: list[dict]) -> str:
+    """The human ``why --last N`` text: each record shows only what IS recorded, and a field a door
+    never records is named ONCE per door at the end (UX-26: five identical ``n/a (not recorded for
+    proxy)`` lines under every proxy call explained nothing). A field unrecorded on a row is left off
+    that row; a field with its own explanation (``engine abstained``, ``engine layer not recorded``)
+    keeps its line."""
+    blocks: list[str] = []
+    missing: dict[str, list[str]] = {}
+
+    def note(door: str, label: str) -> None:
+        names = missing.setdefault(door, [])
+        if label not in names:
+            names.append(label)
+
+    for rec in recs:
+        head = f"{rec['door']} | {rec['model']}"
+        if _unrecorded(rec, "tier_reason"):
+            note(rec["door"], "tier_reason")
+        else:
+            head += f" | tier_reason: {rec['tier_reason']}"
+        if _unrecorded(rec, "model"):
+            note(rec["door"], "model")
+        lines = [head]
+        full = render(rec).splitlines()
+        by_label = {ln.split(":")[0].strip()[2:]: ln for ln in full[1:] if ln.startswith("  ") and ln[2:3].isdigit()}
+        for key, label in _ELEMENT_LABELS:
+            if _unrecorded(rec, key):
+                note(rec["door"], label)
+            elif label in by_label:
+                lines.append(by_label[label])
+        if rec["trace_id"]:
+            lines.append(f"  trace: {rec['trace_id']}")
+        blocks.append("\n".join(lines))
+    out = "\n\n".join(blocks)
+    for door, names in missing.items():
+        out += f"\n\nnot recorded for {door} calls: {', '.join(names)}"
+    return out
+
+
 def render(rec: dict) -> str:
     """Header (door, model served, tier_reason) and the five elements. Ids only, no prompt text."""
     alts = rec["alternatives"]

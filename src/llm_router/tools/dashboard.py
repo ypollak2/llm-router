@@ -19,6 +19,7 @@ from mcp.server.mcpserver import Context
 
 from llm_router.cost import _get_db
 from llm_router.savings import net_saved
+from llm_router.terminal_style import plain_unless_color
 
 # ── ANSI color codes ────────────────────────────────────────────────────────
 
@@ -404,13 +405,17 @@ async def llm_savings_dashboard(
     is_subscription = os.getenv("LLM_ROUTER_CLAUDE_SUBSCRIPTION", "").lower() in ("true", "1", "yes")
 
     if not daily and not breakdown:
-        return (
+        return plain_unless_color(
             f"{_YELLOW}No routing data found for {label}.{_RESET}\n"
             f"Route some prompts first: ask a question and let the router handle it.\n"
             f"Data is stored in ~/.llm-router/usage.db"
         )
 
-    return _render_dashboard(daily, breakdown, overhead, label, baseline, is_subscription)
+    # UX-24: MCP stdout is never a TTY, so the escape codes would reach the chat pane as literal
+    # ``[1m`` text; they are stripped unless the user forced colour on.
+    return plain_unless_color(
+        _render_dashboard(daily, breakdown, overhead, label, baseline, is_subscription)
+    )
 
 
 def register(mcp, should_register=None) -> None:

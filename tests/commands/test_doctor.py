@@ -24,7 +24,7 @@ class TestDoctorCommand:
             mock_run.return_value = (0, [])
             result = cmd_doctor([])
             assert result == 0
-            mock_run.assert_called_once_with(host=None)
+            mock_run.assert_called_once_with(host=None, fix=False)
 
     def test_cmd_doctor_with_host_flag(self, capsys):
         """Test doctor with --host flag."""
@@ -32,7 +32,7 @@ class TestDoctorCommand:
             mock_run.return_value = (0, [])
             result = cmd_doctor(["--host", "claude"])
             assert result == 0
-            mock_run.assert_called_once_with(host="claude")
+            mock_run.assert_called_once_with(host="claude", fix=False)
 
     def test_cmd_doctor_with_host_all(self, capsys):
         """Test doctor with --host all."""
@@ -40,7 +40,7 @@ class TestDoctorCommand:
             mock_run.return_value = (0, [])
             result = cmd_doctor(["--host", "all"])
             assert result == 0
-            mock_run.assert_called_once_with(host="all")
+            mock_run.assert_called_once_with(host="all", fix=False)
 
     def test_cmd_doctor_missing_host_value(self, capsys):
         """Test doctor with --host but no value."""
@@ -48,7 +48,7 @@ class TestDoctorCommand:
             mock_run.return_value = (0, [])
             result = cmd_doctor(["--host"])
             assert result == 0
-            mock_run.assert_called_once_with(host=None)
+            mock_run.assert_called_once_with(host=None, fix=False)
 
 
 class TestHookVersionNum:

@@ -243,7 +243,8 @@ def test_proxy_start_reaches_uvicorn_while_the_state_walk_is_still_running(home,
     assert done.wait(10), "the held walk never finished after release"
 
 
-def test_doctor_runs_hardening_every_time(home):
+def test_doctor_fix_runs_hardening_every_time(home):
+    """UX-CLI-1: only `doctor --fix` chmods; a plain run reports (tests/test_ux_cli_hygiene.py)."""
     home.mkdir(mode=0o755)
     from llm_router.commands import doctor
     for _ in range(2):
@@ -251,13 +252,13 @@ def test_doctor_runs_hardening_every_time(home):
         f.write_text("a")
         f.chmod(0o644)
         try:
-            doctor._run_doctor()
+            doctor._run_doctor(fix=True)
         except BaseException:  # noqa: BLE001 -- only the hardening side effect is under test
             pass
         assert stat.S_IMODE(f.stat().st_mode) == 0o600
 
 
-def test_first_doctor_run_on_fresh_home_leaves_state_private(tmp_path):
+def test_first_doctor_fix_run_on_fresh_home_leaves_state_private(tmp_path):
     """W0-4c (S2 of the #725 review): doctor creates seats.json and the state dir DURING its
     checks, after the harden at its start. The first run on a fresh HOME left them 0644/0755."""
     import subprocess
@@ -265,7 +266,7 @@ def test_first_doctor_run_on_fresh_home_leaves_state_private(tmp_path):
     h.mkdir()
     env = {k: v for k, v in os.environ.items() if k != "LLM_ROUTER_HOME"}
     env.update(HOME=str(h), PYTHONDONTWRITEBYTECODE="1")
-    code = ("import os, sys; os.umask(0o022); sys.argv = ['llm-router', 'doctor']; "
+    code = ("import os, sys; os.umask(0o022); sys.argv = ['llm-router', 'doctor', '--fix']; "
             "from llm_router.cli import main; main()")
     subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True,
                    stdin=subprocess.DEVNULL, timeout=180)  # exit code is host-dependent (no MCP in a bare HOME)

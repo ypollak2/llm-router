@@ -675,12 +675,13 @@ def render_table(data: dict) -> str:
         pv = p.get("value")
         out.append((
             r["resource"], r["kind"], r["status"], r["plan"] or "-",
-            "-" if pv is None else f"{pv:.0%} ({p['provenance']})",
+            # UX-27: a "default" reading is a placeholder, not a measurement; never print it as a percentage.
+            "-" if pv is None else ("unknown" if p.get("provenance") == "default" else f"{pv:.0%} ({p['provenance']})"),
             str(r["effective_priority"] or "-"), r["reason"],
         ))
-    widths = [max(len(c), *(len(row[i]) for row in out)) if out else len(c) for i, c in enumerate(cols)]
-    lines = ["  ".join(c.ljust(w) for c, w in zip(cols, widths)).rstrip()]
-    lines += ["  ".join(v.ljust(w) for v, w in zip(row, widths)).rstrip() for row in out]
+    from llm_router.terminal_style import fit_table
+
+    lines = [fit_table(cols, out)]
     lines.append(f"policy={data['policy']}  generated_at={data['generated_at']}")
     return "\n".join(lines)
 

@@ -43,6 +43,7 @@ EXECUTED BY PROVIDER counts, per window, exactly these rows once each:
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sqlite3
@@ -277,6 +278,67 @@ def _proxy_rows(bounds: Bounds, proxy_path) -> list[dict]:
     return out
 
 
+_SCAN_CACHE: dict | None = None
+
+
+@contextlib.contextmanager
+def scan_cache():
+    """Within this block the proxy ledger is parsed once per file state, however many windows ask.
+
+    ``llm-router status`` asks for four windows and each used to re-parse the whole ledger (100+ MB:
+    about 3 s of its 4 s on a 40k-row ledger). Outside the block nothing is retained, so a
+    long-running server never holds the ledger's rows."""
+    global _SCAN_CACHE
+    previous, _SCAN_CACHE = _SCAN_CACHE, {}
+    try:
+        yield
+    finally:
+        _SCAN_CACHE = previous
+
+
+def _proxy_executed(proxy_path) -> list[tuple]:
+    """``(ts, session_id, label, trace_id, auth)`` of every executed proxy row with a usable
+    timestamp, in file order. The window and session filters are the caller's."""
+    path = _proxy_ledger_path(proxy_path)
+    key = None
+    if _SCAN_CACHE is not None:
+        try:
+            st = path.stat()
+            key = (str(path), st.st_mtime_ns, st.st_size)
+        except OSError:
+            key = None
+        if key is not None and key in _SCAN_CACHE:
+            return _SCAN_CACHE[key]
+    out: list[tuple] = []
+    try:
+        fh = path.open("r", encoding="utf-8", errors="replace")
+    except OSError:
+        return out
+    with fh:   # one line at a time; only five fields of an executed row are kept
+        for line in fh:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(row, dict):
+                continue
+            ts = row.get("ts")
+            # A row without a usable timestamp cannot be placed in a window: it is out.
+            if not isinstance(ts, (int, float)) or isinstance(ts, bool):
+                continue
+            label = _proxy_label(row)
+            if label is None:
+                continue
+            # the client's auth kind says who pays for a forwarded call; a locally served call
+            # is local whatever header the client sent
+            auth = row.get("auth") if label == PROXY_CLAUDE_LABEL else None
+            out.append((ts, row.get("session_id"), label, row.get("trace_id"),
+                        auth if isinstance(auth, str) else None))
+    if key is not None:
+        _SCAN_CACHE[key] = out
+    return out
+
+
 def executed_rows(bounds: Bounds, *, db_path=None, proxy_path=None,
                   timeout_s: float = 0.25) -> list[tuple] | None:
     """The executed calls in the window, once each: ``(provider, auth, reason)``. ``auth`` is a
@@ -310,17 +372,14 @@ def executed_rows(bounds: Bounds, *, db_path=None, proxy_path=None,
             con.close()
     if _proxy_ledger_path(proxy_path).is_file():
         have_data = True
-        for row in _proxy_rows(bounds, proxy_path):
-            label = _proxy_label(row)
-            if label is None:
+        for ts, sid, label, tid, auth in _proxy_executed(proxy_path):
+            if not bounds.covers(ts):
                 continue
-            tid = row.get("trace_id")
+            if bounds.session_id is not None and sid != bounds.session_id:
+                continue
             if tid and tid in seen_trace:
                 continue                      # already counted as a routing_decisions row
-            # the client's auth kind says who pays for a forwarded call; a locally served call
-            # is local whatever header the client sent
-            auth = row.get("auth") if label == PROXY_CLAUDE_LABEL else None
-            rows.append((label, auth if isinstance(auth, str) else None, None))
+            rows.append((label, auth, None))
     return rows if have_data else None
 
 
