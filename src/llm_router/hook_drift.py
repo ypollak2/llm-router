@@ -52,10 +52,18 @@ def managed_copies() -> list[tuple[Path, Path]]:
 
 
 def find_drifted() -> list[tuple[Path, Path]]:
-    """Installed hook copies whose bytes differ from the packaged release copy. Read-only."""
-    from llm_router.install_hooks import _files_differ
+    """Installed hook copies whose bytes differ from the packaged release copy. Read-only.
 
-    return [(dst, src) for dst, src in managed_copies() if _files_differ(src, dst)]
+    Same version rule as ``install_hooks.check_and_update_hooks`` (RED2-6-01): a copy
+    stamped NEWER than the packaged one is not "drift" — refresh_drifted would
+    DOWNGRADE it, so it is skipped. Version stamps are read with
+    ``install_hooks._hook_version``; a copy with no stamp (older hooks) is v0 and
+    refreshes by bytes.
+    """
+    from llm_router.install_hooks import _files_differ, _hook_version
+
+    return [(dst, src) for dst, src in managed_copies()
+            if _hook_version(dst) <= _hook_version(src) and _files_differ(src, dst)]
 
 
 def refresh_drifted() -> list[str]:

@@ -188,7 +188,10 @@ _CLIENT_NAME_HOSTS: dict[str, str] = {
     "cursor": "cursor", "cursor-vscode": "cursor",
     "windsurf": "windsurf", "windsurf-client": "windsurf", "codeium": "windsurf",
     "claude-ai": "claude_ai",
-    "claude-desktop": "claude_desktop", "claude": "claude_desktop",
+    "claude-desktop": "claude_desktop",
+    # "claude" is deliberately absent: Claude Code sends "claude-code" (real handshake,
+    # mcp_roots.py) and a bare "claude" could be Claude Code via the MCP SDK, a script or
+    # an Anthropic client library. It maps to the unverified host "mcp:claude" below.
 }
 #: Name prefixes of a client that appends a suffix (``openclaw-node-host``, ``codex_cli_rs_1``).
 _CLIENT_NAME_PREFIXES: tuple[tuple[str, str], ...] = (
@@ -207,7 +210,7 @@ def canonical_host(client_name: Any) -> str | None:
     if not isinstance(client_name, str):
         return None
     norm = re.sub(r"[\s_]+", "-", client_name.strip().lower())
-    if not norm or norm in _GENERIC_CLIENT_NAMES:
+    if not norm:
         return None
     host = _CLIENT_NAME_HOSTS.get(norm)
     if host:
@@ -215,6 +218,10 @@ def canonical_host(client_name: Any) -> str | None:
     for prefix, host in _CLIENT_NAME_PREFIXES:
         if norm.startswith(prefix):
             return host
+    if norm in _GENERIC_CLIENT_NAMES:
+        # The Python MCP SDK default name "mcp": names a library, not a host (checked
+        # after prefixes so "mcp-something" stays its own unverified host).
+        return None
     safe = _HOST_NAME_BAD.sub("-", norm).strip("-.")[:48]
     return f"{UNKNOWN_HOST_PREFIX}{safe}" if safe else None
 
@@ -245,6 +252,14 @@ _HOST_SESSION_ENV: dict[str, tuple[str, ...]] = {
 _PROCESS_STAMP = hashlib.sha256(f"{os.getpid()}:{time.time_ns()}".encode()).hexdigest()[:10]
 
 
+def _raw_host_session_id(sid: str) -> str | None:
+    """The session id of a stamped ``mcp:<host>:<id>``: ``<id>``, or None if not stamped."""
+    parts = sid.split(":", 2)
+    if len(parts) != 3 or not sid.startswith(UNKNOWN_HOST_PREFIX):
+        return None
+    return parts[2] or None
+
+
 def host_session_id(host: str) -> str:
     """A session id for a non-Claude MCP host: the host's own session env when it exports one,
     else ``mcp:<host>:<pid-start-hash>``, stable for this server process. Never ``unknown:*``."""
@@ -272,7 +287,13 @@ def ledger_call_session_id() -> str | None:
 
 def current_session_kind(session_id: Any = None) -> str | None:
     """The session kind (organic / research / harness / headless) when known: the process's
-    ``LLM_ROUTER_SESSION_KIND``, else the persisted tag of ``session_id``; None otherwise."""
+    ``LLM_ROUTER_SESSION_KIND``, else the persisted tag of ``session_id``; None otherwise.
+    ``LLM_ROUTER_SESSION_KIND`` is a process-wide setting, so when it holds a valid kind it
+    applies to EVERY row this process writes, Claude Code rows included.
+
+    A stamped non-Claude session (``mcp:<host>:<id>``) is looked up under the host's raw
+    session id as well: a host hook tags its own session id, not the stamped form.
+    """
     try:
         from llm_router import session_kind as _sk
 
@@ -280,7 +301,19 @@ def current_session_kind(session_id: Any = None) -> str | None:
         if forced in _sk.VALID_KINDS:
             return forced
         sid = ledger_session_id(session_id)
-        return _sk.kind_of(sid) if sid and not is_unknown_session(sid) else None
+        if not sid or is_unknown_session(sid):
+            return None
+        kind = _sk.kind_of(sid)
+        if kind is None and sid.startswith(UNKNOWN_HOST_PREFIX):
+            raw = _raw_host_session_id(sid)
+            if raw and raw != sid:
+                kind = _sk.kind_of(raw)
+        if kind is None and sid.startswith(UNKNOWN_HOST_PREFIX):
+            # No host hook tags this client's sessions (only Claude Code and Codex hooks
+            # do), so classify the stamped session once by this server's cwd, the same
+            # rule the SessionStart hook applies; the tag is write-once.
+            kind = _sk.tag_session(sid, os.getcwd())
+        return kind
     except Exception:  # noqa: BLE001 -- a kind lookup must never cost a ledger row
         return None
 

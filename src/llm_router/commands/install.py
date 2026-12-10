@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import platform
+import re
 import shutil
 import sys
 import time
@@ -1012,6 +1013,11 @@ def run_full(interactive: bool = True, flags: list[str] | None = None, *,
         from llm_router import hook_drift
         for _msg in hook_drift.refresh_drifted():
             print(f"  {_green('✓')}  {_msg}")
+            # RED1-7-02: a replaced hand-edited hook keeps its backup; name the path, not
+            # just the file (install_hooks prints the backup NAME for its own copies).
+            _bak = re.search(r"saved at (\S+\.bak)", _msg)
+            if _bak:
+                print(f"      old copy: {_bak.group(1)}")
     except Exception as e:  # noqa: BLE001 -- install must not fail on a refresh
         print(_warn(f"hook refresh failed: {e}"))
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import sqlite3
 import sys
 from pathlib import Path
@@ -35,6 +36,13 @@ from tests.test_p212_install_run_full import sandbox  # noqa: F401 -- fixture
 ])
 def test_known_client_names_map_to_a_canonical_host(name, host):
     assert ci.canonical_host(name) == host
+
+
+def test_bare_claude_name_is_unverified_not_claude_desktop():
+    """Claude Code sends "claude-code" (real handshake); a bare "claude" could be any
+    Anthropic client or a script, so it is kept as the unverified host mcp:claude."""
+    assert ci.canonical_host("claude") == "mcp:claude"
+    assert ci.canonical_host("Claude ") == "mcp:claude"
 
 
 @pytest.mark.parametrize("name,host", [
@@ -118,10 +126,31 @@ def test_codex_client_rows_carry_host_and_harness_session_and_kind(temp_db, monk
         assert sid.startswith("mcp:codex:") and not ci.is_unknown_session(sid)
 
 
-def test_unknown_client_is_kept_and_no_kind_is_null(temp_db):
+def test_unknown_client_is_kept_and_gets_a_kind(temp_db):
     _call("Brand New Agent")
     [(sid, host, kind)] = _rows(temp_db, "usage")
-    assert host == "mcp:brand-new-agent" and kind is None and sid.startswith("mcp:brand-new-agent:")
+    assert host == "mcp:brand-new-agent" and kind == "organic" and sid.startswith("mcp:brand-new-agent:")
+
+
+@pytest.mark.parametrize("client,host", [
+    ("codex-mcp-client", "codex"), ("opencode", "opencode"), ("Brand New Agent", "mcp:brand-new-agent"),
+])
+def test_every_non_claude_client_gets_a_session_kind_in_both_ledgers(temp_db, client, host):
+    """The host id is normalised (clientInfo.name -> canonical host) before the kind lookup,
+    so no non-Claude row has a NULL session_kind, with or without a host-written tag."""
+    _call(client)
+    for table in ("usage", "routing_decisions"):
+        [(sid, h, kind)] = _rows(temp_db, table)
+        assert h == host and kind in {"organic", "research", "harness", "headless"}, (table, kind)
+
+
+def test_process_session_kind_env_applies_to_claude_code_rows_too(temp_db, monkeypatch):
+    """LLM_ROUTER_SESSION_KIND is process-wide: a Claude Code session the hook tagged
+    organic is still stamped with the forced kind on every row this process writes."""
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "11111111-aaaa-bbbb-cccc-222222222222")
+    monkeypatch.setenv("LLM_ROUTER_SESSION_KIND", "research")
+    _call("claude-code")
+    assert _rows(temp_db, "usage") == [("11111111-aaaa-bbbb-cccc-222222222222", "claude_code", "research")]
 
 
 def test_no_clientinfo_stays_unknown_mcp_with_no_host(temp_db):
@@ -200,6 +229,29 @@ server.mcp.run()
 '''
 
 
+def _tag_file(session_id: str, kind: str) -> Path:
+    """Write a tag file in this test's state dir, the way ``session_kind.tag_session``
+    writes one (host hook or SessionStart): valid JSON ``session_kind_<id>.json``.
+    ``tag_session`` needs no cwd here: the override file (absent) never wins, so it
+    takes the organic branch and returns the kind it wrote."""
+    from llm_router import session_kind as sk
+
+    written = sk.tag_session(session_id, "/w")
+    assert written == kind
+    return sk._tag_path(session_id)
+
+
+def test_host_hook_tag_on_the_raw_session_id_is_found(temp_db, monkeypatch):  # noqa: F811
+    """Codex's hook tags its raw session id; the row is stamped mcp:codex:<id>."""
+    monkeypatch.setenv("CODEX_THREAD_ID", "thread-77")
+    tag = _tag_file("thread-77", "organic")
+    assert tag.is_file()
+    from llm_router import session_kind as _sk
+    assert _sk.tag_kind_of("thread-77") == "organic"  # the tag a hook wrote
+    _call("codex-mcp-client")
+    assert _rows(temp_db, "usage") == [("mcp:codex:thread-77", "codex", "organic")]
+
+
 def _stdio_row(tmp_path, client_name, extra_env):
     from mcp import ClientSession, types
     from mcp.client.stdio import StdioServerParameters, stdio_client
@@ -238,7 +290,7 @@ def test_stdio_initialize_clientinfo_codex_is_stamped_on_the_row(tmp_path):
 
 def test_stdio_unknown_client_gets_a_per_process_id_not_unknown_mcp(tmp_path):
     [(sid, host, kind)] = _stdio_row(tmp_path, "Some New Host", {})
-    assert host == "mcp:some-new-host" and kind is None
+    assert host == "mcp:some-new-host" and kind in {"organic", "research", "harness", "headless"}
     assert sid.startswith("mcp:some-new-host:") and sid != "unknown:mcp"
 
 
@@ -280,6 +332,29 @@ def test_install_refreshes_a_drifted_hook_copy_and_backs_it_up(sandbox, capsys):
     assert hook_drift.find_drifted() == []
 
 
+def test_a_newer_installed_hook_is_never_downgraded(sandbox, monkeypatch):  # noqa: F811
+    """install_hooks never downgrades (src_v < dst_v); find_drifted must agree, or
+    doctor reports drift and install overwrites the newer copy with the packaged one."""
+    from llm_router import install_hooks
+
+    home, _calls = sandbox
+    home.mkdir(parents=True, exist_ok=True)
+    body = (install_hooks._HOOKS_SRC / "session-start.py").read_text(encoding="utf-8")
+    bumped = re.sub(r"^# llm_router-hook-version: (\d+)", lambda m: "# llm_router-hook-version: %d" % (int(m.group(1)) + 1),
+                    body, count=1, flags=re.M)
+    assert bumped != body
+    hooks = home / ".claude" / "hooks"
+    hooks.mkdir(parents=True, exist_ok=True)
+    dst = hooks / "session-start.py"
+    dst.write_text(bumped, encoding="utf-8")
+    monkeypatch.setattr(install_hooks, "_state_dir", lambda: home)
+
+    assert hook_drift.find_drifted() == []
+    before = dst.read_bytes()
+    assert hook_drift.refresh_drifted() == []
+    assert dst.read_bytes() == before
+
+
 def test_a_hook_copy_that_cannot_be_backed_up_is_left_alone(sandbox, monkeypatch):  # noqa: F811
     from llm_router import install_hooks
 
@@ -288,3 +363,18 @@ def test_a_hook_copy_that_cannot_be_backed_up_is_left_alone(sandbox, monkeypatch
     monkeypatch.setattr(install_hooks, "_backup_before_overwrite", lambda dst: None)
     [msg] = hook_drift.refresh_drifted()
     assert "alone" in msg and stale.read_text() == "# stale Oct-17 copy\n"
+
+
+def test_install_prints_the_backup_path_of_a_replaced_hand_edit(sandbox, capsys):  # noqa: F811
+    from llm_router.commands import install
+
+    home, _calls = sandbox
+    (home / ".codex").mkdir()
+    stale = _stale_codex_hook(home)
+    install.run_full(interactive=False)
+    out = capsys.readouterr().out
+    assert "Refreshed drifted hook" in out
+    assert Path(str(stale) + ".bak").is_file()
+    assert re.search(r"old copy: \S+codex-auto-route\.py\.bak", out)
+
+
