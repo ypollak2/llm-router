@@ -13,8 +13,9 @@ Track and report how much you've saved by routing tasks to cheaper models.
 ```
 llm_savings          — Cross-session savings by period (today / week / month / all time)
 llm_usage("all")     — Full dashboard: subscription %, Codex status, savings, providers
-llm_dashboard        — Open web dashboard at localhost:7337
 ```
+
+In a terminal: `llm-router dashboard` (full-screen terminal dashboard), `llm-router status`, `llm-router savings`.
 
 ## Savings Digest (Slack / Discord)
 

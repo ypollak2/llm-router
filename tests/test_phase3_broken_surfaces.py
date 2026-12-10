@@ -22,7 +22,6 @@ import pathlib
 import subprocess
 import sys
 
-import pytest
 from tests._child_ollama_guard import guard_pythonpath
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
@@ -95,21 +94,21 @@ def test_dev_refresh_calls_the_registered_script_name():
 def test_tui_names_its_optional_extra_instead_of_raising(monkeypatch):
     """A declared optional extra must not present as a crash.
 
-    `textual` being absent is by design on a default install. A raw
-    ModuleNotFoundError traceback reads like a bug in llm-router.
+    `textual` is a core dependency since UX-TUI-1, so it is missing only from a broken install; a raw
+    ModuleNotFoundError traceback would still read like a bug in llm-router. The child hides `textual`
+    (``sys.modules['textual'] = None``) so the test never starts the real full-screen app.
     """
     root = pathlib.Path(__file__).resolve().parents[1]
     proc = subprocess.run(
         [sys.executable, "-c",
-         "import sys; sys.argv=['llm-router','tui'];"
+         "import sys; sys.modules['textual'] = None; sys.argv=['llm-router','tui'];"
          "from llm_router.cli import main; main()"],
         capture_output=True, text=True, cwd=str(root),
         env={"PATH": "/usr/bin:/bin", "PYTHONPATH": guard_pythonpath(str(root / "src")),
              "NO_COLOR": "1", "HOME": str(pathlib.Path.home())},
     )
     combined = proc.stdout + proc.stderr
-    if "No module named 'textual'" not in combined and proc.returncode == 0:
-        pytest.skip("textual is installed here; nothing to assert")
+    assert proc.returncode != 0, combined
     assert "Traceback" not in combined, f"tui still raises a raw traceback:\n{combined}"
     assert "textual" in combined
     assert "pip install" in combined

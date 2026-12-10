@@ -508,10 +508,6 @@ SURFACES: tuple[Surface, ...] = (
             "the rows causing it. What was missing was a reference to compare "
             "against; it now prints the canonical figure at the top and says "
             "the panels below are deliberately unfiltered"),
-    Surface("web_dashboard_tiles", "dashboard/server.py:_get_stats", False,
-            "raw SQL over usage; unfiltered; SONNET baseline"),
-    Surface("web_dashboard_metrics", "dashboard/server.py:handle_metrics", False,
-            "cost.get_savings_by_period — filtered, but GROSS and Opus-based", ledger_view=True),
     Surface("mcp_llm_savings", "tools/admin.py:llm_savings", False,
             "cost.get_savings_by_period — filtered; splits 'Avoided' from "
             "'Real $' on its own axis", ledger_view=True),

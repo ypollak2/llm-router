@@ -1,73 +1,67 @@
-"""Dashboard command — launch interactive TUI or web dashboard.
+"""Dashboard command: the one terminal dashboard (``llm-router dashboard``, alias ``llm-router tui``).
 
-Hybrid approach:
-- `llm_router dashboard` — Launch interactive TUI (default)
-- `llm_router dashboard --web [--port PORT]` — Launch web dashboard at localhost:7337
+UX-TUI-1. There is ONE dashboard and it lives in the terminal: ``llm_router.dashboard.tui``
+(Textual). The browser dashboard (``dashboard --web``, its HTTP server, the budget-write route and
+the ``llm_dashboard`` server spawn) is gone; ``--web`` and ``--port`` now exit with a short message.
+
+Both commands go through :func:`cmd_dashboard`, so a missing ``textual`` prints the same
+:func:`textual_missing_hint` from every entry point.
 """
 
 from __future__ import annotations
 
-import asyncio
 import sys
+
+USAGE = "usage: llm-router dashboard   (alias: llm-router tui)"
+
+REMOVED_WEB = (
+    "llm-router: the web dashboard was removed; there is no --web or --port any more.\n"
+    "Run `llm-router dashboard` for the terminal dashboard, or `llm-router status` / "
+    "`llm-router savings` for plain text."
+)
+
+
+def textual_missing_hint() -> str:
+    """The one hint printed when ``textual`` cannot be imported (same text from every entry point).
+
+    ``textual`` is a core dependency of ``llm-routing``, so it is missing only from a broken or
+    very old install. Reinstalling is the fix, and the command depends on how the tool was
+    installed: ``uv tool`` (the usual way) or ``pip``.
+    """
+    return (
+        "llm-router dashboard needs the 'textual' package, which is missing from this install.\n"
+        "Reinstall llm-router with its dependencies:\n"
+        "  uv tool install --reinstall llm-routing    (installed with uv)\n"
+        "  pip install --upgrade llm-routing          (installed with pip)\n"
+        "Everything else works without it: `llm-router status` and `llm-router savings` "
+        "print the same data as text."
+    )
 
 
 def cmd_dashboard(args: list[str]) -> int:
-    """Execute: llm_router dashboard [--web] [--port PORT]
-
-    By default, launches the interactive TUI dashboard for real-time monitoring.
-    Use --web to launch the legacy web dashboard instead.
-
-    Args:
-        args: Command-line arguments
-        --web: Launch web dashboard instead of TUI
-        --port PORT: Web dashboard port (default: 7337, requires --web)
-    """
-    # Parse arguments
-    launch_web = "--web" in args
-    port = 7337
-
-    for i, flag in enumerate(args):
-        if flag == "--port" and i + 1 < len(args):
-            try:
-                port = int(args[i + 1])
-            except ValueError:
-                print(f"Invalid port: {args[i + 1]}")
-                sys.exit(1)
-
-    if launch_web:
-        return _launch_web_dashboard(port)
-    else:
-        return _launch_tui_dashboard()
+    """Execute ``llm-router dashboard`` (or ``llm-router tui``). Returns the exit code."""
+    if any(a == "--web" or a == "--port" or a.startswith("--port=") for a in args):
+        print(REMOVED_WEB, file=sys.stderr)
+        return 2
+    if args:
+        print(f"llm-router dashboard: unexpected argument {args[0]!r}\n{USAGE}", file=sys.stderr)
+        return 2
+    return _launch_tui_dashboard()
 
 
 def _launch_tui_dashboard() -> int:
-    """Launch the interactive TUI dashboard."""
+    """Launch the terminal dashboard; a missing ``textual`` prints the hint and exits non-zero."""
     try:
-        # Import inside function to defer dependency check
-        try:
-            from llm_router.tui import LLMRouterDashboard
-        except ImportError:
-            print("⚠️  Textual not installed. Install with: pipx inject llm-routing textual")
-            return 1
-
-        app = LLMRouterDashboard()
-        app.run()
-        return 0
+        from llm_router.dashboard.tui import run
+    except ImportError as exc:
+        missing = getattr(exc, "name", "") or ""
+        if missing.split(".")[0] == "textual":
+            print(textual_missing_hint(), file=sys.stderr)
+        else:
+            print(f"llm-router dashboard could not load: {exc}", file=sys.stderr)
+        return 1
+    try:
+        run()
     except KeyboardInterrupt:
         return 0
-    except Exception as e:
-        print(f"❌ Dashboard error: {e}")
-        return 1
-
-
-def _launch_web_dashboard(port: int) -> int:
-    """Launch the web dashboard server."""
-    try:
-        from llm_router.dashboard.server import run
-        asyncio.run(run(port=port))
-        return 0
-    except KeyboardInterrupt:
-        return 0
-    except Exception as e:
-        print(f"❌ Web dashboard error: {e}")
-        return 1
+    return 0

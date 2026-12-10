@@ -70,9 +70,6 @@ USER_COMMAND = {
     "pypistats.org": "only on the user's explicit stats command",
 }
 NON_NETWORK = {
-    "cdn.jsdelivr.net": "display assets loaded by the user's browser from dashboard HTML, never fetched by the router",
-    "cdn.tailwindcss.com": "display assets loaded by the user's browser from dashboard HTML, never fetched by the router",
-    "fonts.googleapis.com": "display assets loaded by the user's browser from dashboard HTML, never fetched by the router",
     "ai.google.dev": "Gemini documentation resource in generated capability notes",
     "aistudio.google.com": "Gemini key signup link printed by setup",
     "api.telegram.org": "Telegram endpoint example shown in team setup hints",
@@ -103,7 +100,6 @@ NON_NETWORK = {
     "replicate.com": "Replicate key signup link printed by setup",
     "www.apple.com": "plist DTD URI",
     "www.perplexity.ai": "Perplexity key signup link printed by setup",
-    "www.w3.org": "SVG XML namespace",
     "schemas.microsoft.com": "Task Scheduler XML namespace (identifier, never fetched)",
     "your-server.com": "Placeholder server in team endpoint setup hints",
 }

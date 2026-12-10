@@ -42,7 +42,6 @@ PYPROJECT = REPO / "pyproject.toml"
 # Named rather than skipped: an allowlist entry is a visible debt, a skip is not.
 KNOWN_BROKEN = {
     "llm_router.control_plane.api": "M-10 — imports `audit`, which is not distributed",
-    "llm_router.tui.cli": "imports `textual`, declared only as an optional extra",
 }
 
 # Import name -> distribution name, where they differ.
@@ -143,7 +142,6 @@ def test_no_unguarded_undeclared_third_party_import():
     # modules owned by a KNOWN_BROKEN entry are tracked there, not here
     excused_files = {
         "control_plane/api.py",
-        "tui/cli.py",
         # postgres and control-plane crypto are deployment-optional backends
         "budget_backend_postgres.py",
         "control_plane/signing.py",

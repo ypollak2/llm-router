@@ -1,6 +1,6 @@
 # LLM Router Tools Reference
 
-Complete documentation of all 71 MCP tools provided by llm-router for Claude Code, Cursor, VS Code, Codex, and other AI development environments.
+Complete documentation of all 70 MCP tools provided by llm-router for Claude Code, Cursor, VS Code, Codex, and other AI development environments.
 
 > **Default install note**: by default (`LLM_ROUTER_SLIM=consolidated`), only 12 front-door
 > tools are registered — `llm(task=..., tier=...)`, `llm_act`, `llm_route`, `llm_router_status`,
@@ -499,17 +499,6 @@ Check provider health status.
 List all configured providers and API status.
 
 **Returns:** Provider table with availability, features, cost/token
-
----
-
-### `llm_dashboard`
-
-Plain-text routing summary: today's calls, spend and the model mix. Starts nothing and opens no browser.
-
-**Parameters:**
-- `port` (optional) — ignored; kept so existing callers keep working
-
-**Returns:** A text table (for the interactive view, run `llm-router dashboard` in a terminal)
 
 ---
 

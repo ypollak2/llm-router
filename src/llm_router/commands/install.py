@@ -1070,7 +1070,7 @@ def run_full(interactive: bool = True, flags: list[str] | None = None, *,
     print(_bold("  Subcommands:"))
     print("    llm-router doctor               — verify everything is wired up")
     print("    llm-router status               — today's cost & savings")
-    print("    llm-router dashboard            — web dashboard (localhost:7337)")
+    print("    llm-router dashboard            — terminal dashboard")
     print("    llm-router install --check      — preview install state")
     print("    llm-router install --force      — reinstall / update paths")
     print("    llm-router install --claw-code  — also install into claw-code")

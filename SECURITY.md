@@ -140,8 +140,6 @@ the matrix (`NOT enforced` rows are disclosed on purpose, not fixed):
 | `tools/media.py` | enforced: router door |  |
 | `tools/routing.py` | enforced: router door |  |
 | `tools/text.py` | enforced: router door |  |
-| `tui/app.py` | enforced: router door |  |
-| `tui/cli.py` | enforced: router door |  |
 <!-- door-table:end -->
 
 Router-door rows are one per file (every `route_and_call` caller in it inherits the door); the others are one per function.

@@ -284,22 +284,14 @@ def test_emit_indicator_never_calls_a_notifier(tmp_path, monkeypatch, spawned):
     assert spawned == []
 
 
-# ── UX-10: llm_dashboard returns text and starts nothing ─────────────────────────────────────────
+# ── UX-10: nothing starts a web server (UX-TUI-1 then deleted llm_dashboard and the server itself) ─────────
 
 
-@pytest.mark.asyncio
-async def test_llm_dashboard_spawns_nothing_and_names_no_browser(tmp_path, monkeypatch, spawned):
+def test_llm_dashboard_tool_is_gone_and_spawns_nothing():
     from llm_router.tools import admin
 
-    monkeypatch.setenv("LLM_ROUTER_HOME", str(tmp_path))
-    out = await admin.llm_dashboard()
-    assert spawned == []
-    assert "Routed calls today" in out and "Spend today" in out
-    low = out.lower()
-    for banned in ("http://", "localhost", "7337", "browser", "web dashboard"):
-        assert banned not in low, banned
-    assert "Dashboard started" not in out
-    assert "llm-router savings" in out
+    assert not hasattr(admin, "llm_dashboard")
+    assert 'gate("llm_dashboard")' not in Path(admin.__file__).read_text(encoding="utf-8")
 
 
 def test_status_tips_point_at_the_terminal():

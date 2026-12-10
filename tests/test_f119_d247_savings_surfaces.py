@@ -254,23 +254,6 @@ def test_clawcode_routing_header_and_status_bar_carry_no_saving():
     assert "sub:1 · free:2 · paid:3" in line and "saved" not in line and "$" not in line
 
 
-def test_tui_sparkline_panel_carries_only_the_bound(monkeypatch):
-    """UX-MONEY-1: the 14-day panel prints the shape and the ONE money line (the upper bound), never a
-    per-day / total / peak / low dollar figure or a "verified saved" label."""
-    pytest.importorskip("textual")
-    from llm_router import ledger_view
-    from llm_router.tui.panels import SparklinePanel
-
-    monkeypatch.setattr(ledger_view, "upper_bound", lambda **_kw: "up to $1.23 (upper bound) · week")
-    p = SparklinePanel()
-    p.daily_costs, p.total_savings = [0.5, 1.5], 2.0
-    body = str(p.render().renderable)
-    assert "up to $1.23 (upper bound)" in body
-    assert "verified" not in body and "saved" not in body and "$2.00" not in body and "$0.50" not in body
-    monkeypatch.setattr(ledger_view, "upper_bound", lambda **_kw: "")
-    assert "no bound yet" in str(p.render().renderable)
-
-
 # ── F119 repair 1: empty-known window, hook matrix ─────────────────────────────
 
 def test_status_bar_with_empty_or_unknown_ledger_windows_prints_no_money_and_does_not_crash():
@@ -333,20 +316,6 @@ def test_tools_dashboard_carries_the_bound_not_a_net_saving(monkeypatch):
         _no_merge(text)
 
 
-def test_dashboard_server_unknown_saved_is_na_and_labelled():
-    from llm_router.dashboard import server
-
-    html = server._html("")
-    assert "Lifetime Savings (est. vs Sonnet)" in html and "Lifetime Saved (est.)" in html
-    assert re.search(r'id="g-saved"[^>]*>n/a<', html) and re.search(r'id="p-saved"[^>]*>n/a<', html)
-    assert '>$0<' not in html.split('id="g-saved"')[1][:60]
-    assert "savedKnown ? '$' + saved.toFixed(2) : 'n/a'" in html        # JS maps null to n/a
-    import asyncio
-
-    stats = asyncio.run(server._get_stats())
-    assert stats["savings"]["total_saved_usd"] in (None,) or isinstance(stats["savings"]["total_saved_usd"], float)
-
-
 def test_digest_carries_the_bound_not_a_saved_figure(monkeypatch):
     import asyncio
 
@@ -406,51 +375,6 @@ def _usage_db(tmp_path, rows):
     con.commit()
     con.close()
     return str(db)
-
-
-def test_metrics_omit_savings_when_ledger_unreadable(monkeypatch):
-    import asyncio
-
-    from llm_router import cost
-    from llm_router.dashboard import server
-
-    async def boom(**_k):
-        raise RuntimeError("db locked")
-
-    monkeypatch.setattr(cost, "get_savings_by_period", boom)
-    text = asyncio.run(server._metrics_text())
-    assert "# TYPE llm_router_savings_usd_total counter" in text
-    assert not re.search(r"^llm_router_savings_usd_total ", text, re.M), text
-    assert not re.search(r"^llm_router_external_usd_total ", text, re.M), text
-
-
-def test_metrics_omit_savings_when_period_marked_unreadable(monkeypatch):
-    import asyncio
-
-    from llm_router import cost
-    from llm_router.dashboard import server
-
-    async def unreadable(**_k):
-        return {"all_time": {"saved_usd": 0.0, "actual_usd": 0.0, "unreadable": True}}
-
-    monkeypatch.setattr(cost, "get_savings_by_period", unreadable)
-    text = asyncio.run(server._metrics_text())
-    assert not re.search(r"^llm_router_savings_usd_total ", text, re.M)
-
-
-def test_metrics_emit_real_zero_and_values(monkeypatch):
-    import asyncio
-
-    from llm_router import cost
-    from llm_router.dashboard import server
-
-    async def ok(**_k):
-        return {"all_time": {"saved_usd": 0.0, "actual_usd": 1.5, "unreadable": False}}
-
-    monkeypatch.setattr(cost, "get_savings_by_period", ok)
-    text = asyncio.run(server._metrics_text())
-    assert re.search(r"^llm_router_savings_usd_total 0\.0000$", text, re.M)       # a real zero stays
-    assert re.search(r"^llm_router_external_usd_total 1\.5000$", text, re.M)
 
 
 def test_savings_by_period_unknown_cost_paid_row_is_out_and_unreadable_flagged(tmp_path, monkeypatch):

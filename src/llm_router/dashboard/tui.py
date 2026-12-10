@@ -5,8 +5,10 @@ real-time visibility into routing metrics, subscription usage, cost
 savings, and historical activity patterns.
 
 Launch:
-    python -m llm_router.dashboard.tui
-    # or: llm_router tui
+    llm-router dashboard      (alias: llm-router tui)
+    python -m llm_router.dashboard
+
+This is the ONE terminal dashboard (UX-TUI-1): the second Textual app and the web dashboard are gone.
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ from datetime import datetime
 
 from llm_router.claude_jsonl_usage import CCUsageSummary, read_cc_usage
 
+from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal
@@ -150,11 +153,12 @@ def mini_sparkline(values: list[float], width: int = 14) -> str:
 @dataclass
 class DashboardData:
     """Snapshot of all metrics consumed by the TUI."""
-    # Session / subscription
-    session_pct: float = 0.0
-    weekly_pct: float = 0.0
+    # Session / subscription. ``None`` means UNKNOWN (no usage.json, or no usable number in it): the
+    # panel prints "unknown", never 0% (UX-27 / UX-23).
+    session_pct: float | None = None
+    weekly_pct: float | None = None
     model_breakdown: dict[str, float] = field(default_factory=dict)
-    plan_name: str = "Pro"
+    plan_name: str = "unknown"
 
     # Calls & costs
     total_calls: int = 0
@@ -208,16 +212,23 @@ def _read_usage_json() -> dict:
         return {}
 
 
+def _pct_or_none(value: object) -> float | None:
+    """A percentage from usage.json, or ``None`` when it is absent or not a real number."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
 def _fetch_data() -> DashboardData:
     """Synchronous data fetch from SQLite + JSON files."""
     d = DashboardData()
 
     # ── Usage JSON (subscription) ─────────────────────────────────────
     uj = _read_usage_json()
-    d.session_pct = uj.get("session_pct", 0.0)
-    d.weekly_pct = uj.get("weekly_pct", 0.0)
-    d.plan_name = uj.get("plan", "Pro")
-    d.model_breakdown = uj.get("model_breakdown", {})
+    d.session_pct = _pct_or_none(uj.get("session_pct"))
+    d.weekly_pct = _pct_or_none(uj.get("weekly_pct"))
+    d.plan_name = str(uj.get("plan") or "unknown")
+    d.model_breakdown = uj.get("model_breakdown") or {}
 
     if not _db_path().exists():
         return d
@@ -401,6 +412,13 @@ def gradient_bar(pct: float, width: int = 20, label: str = "") -> str:
     return f"  {bar} {pct_str}"
 
 
+def quota_row(pct: float | None, width: int = 20, label: str = "") -> str:
+    """A quota meter row; an unknown quota prints ``unknown`` and no bar (never 0% / 100%)."""
+    if pct is None:
+        return f"  {label:<12} {_dim('unknown')}" if label else f"  {_dim('unknown')}"
+    return gradient_bar(pct, width=width, label=label)
+
+
 def _lerp_color(c1: tuple[int, ...], c2: tuple[int, ...], t: float) -> tuple[int, int, int]:
     t = max(0.0, min(1.0, t))
     return (
@@ -425,6 +443,16 @@ def _tc_bold(hex_color: str, text: str) -> str:
 
 def _dim(text: str) -> str:
     return _tc(TN.FG_DIM, text)
+
+
+def _ansi(text: str) -> Text:
+    """Turn the panel's ANSI-coloured string into a Rich ``Text`` Textual can lay out.
+
+    A plain ``str`` handed to ``Static.update`` reaches the screen with its ESC bytes inside the
+    cells: the colours do not apply and the control characters corrupt the panel borders
+    (UX-TUI-1: the dashboard "started" but drew garbage). ``Text.from_ansi`` parses them.
+    """
+    return Text.from_ansi(text)
 
 
 # ── Textual Widgets ───────────────────────────────────────────────────────────
@@ -463,13 +491,15 @@ class SubscriptionPanel(Static):
         lines.append(_tc_bold(TN.BLUE, " SUBSCRIPTION STATUS"))
         lines.append(_dim("─" * 36))
 
+        known = d.session_pct is not None or d.weekly_pct is not None
         plan_color = TN.GREEN if d.plan_name.lower() in ("pro", "max") else TN.YELLOW
+        status = _tc_bold(TN.GREEN, "ACTIVE") if known else _tc_bold(TN.YELLOW, "unknown")
         lines.append(f"  Plan: {_tc_bold(plan_color, d.plan_name.upper())}  "
-                      f"{_dim('|')}  Status: {_tc_bold(TN.GREEN, 'ACTIVE')}")
+                      f"{_dim('|')}  Status: {status}")
         lines.append("")
 
-        lines.append(gradient_bar(d.session_pct, width=22, label="Session"))
-        lines.append(gradient_bar(d.weekly_pct, width=22, label="Weekly"))
+        lines.append(quota_row(d.session_pct, width=22, label="Session"))
+        lines.append(quota_row(d.weekly_pct, width=22, label="Weekly"))
         lines.append("")
 
         # Model-specific bars from breakdown
@@ -477,8 +507,8 @@ class SubscriptionPanel(Static):
             lines.append(_dim("  Model Quotas"))
             for model, pct in sorted(d.model_breakdown.items()):
                 short = model.split("-")[0].capitalize() if "-" in model else model[:10]
-                lines.append(gradient_bar(pct, width=18, label=short[:10]))
-        else:
+                lines.append(quota_row(_pct_or_none(pct), width=18, label=short[:10]))
+        elif d.session_pct is not None:
             # Synthetic bars from usage patterns
             opus_est = min(d.session_pct * 1.2, 100)
             sonnet_est = min(d.session_pct * 0.8, 100)
@@ -486,7 +516,7 @@ class SubscriptionPanel(Static):
             lines.append(gradient_bar(opus_est, width=18, label="Opus"))
             lines.append(gradient_bar(sonnet_est, width=18, label="Sonnet"))
 
-        self.query_one("#sub-content").update("\n".join(lines))
+        self.query_one("#sub-content").update(_ansi("\n".join(lines)))
 
 
 class MetricsPanel(Static):
@@ -550,7 +580,7 @@ class MetricsPanel(Static):
                 bar = _tc(TN.TEAL, "\u2588" * bar_w) + _tc(TN.FG_DARK, "\u2591" * (16 - bar_w))
                 lines.append(f"  {(cx or '?')[:10]:<10} {bar} {pct:>4.0f}% ({count})")
 
-        self.query_one("#metrics-content").update("\n".join(lines))
+        self.query_one("#metrics-content").update(_ansi("\n".join(lines)))
 
 
 class RoutingPanel(Static):
@@ -639,7 +669,7 @@ class RoutingPanel(Static):
                     f"{_tc(TN.FG, f'{pct:>4.0f}%')} ({t['calls']})"
                 )
 
-        self.query_one("#routing-content").update("\n".join(lines))
+        self.query_one("#routing-content").update(_ansi("\n".join(lines)))
 
 
 class SavingsPanel(Static):
@@ -716,7 +746,7 @@ class SavingsPanel(Static):
                     f"  {_tc(TN.FG_DIM, f'{m.turns:,} turns')}"
                 )
 
-        self.query_one("#savings-content").update("\n".join(lines))
+        self.query_one("#savings-content").update(_ansi("\n".join(lines)))
 
 
 class ActivityPanel(Static):
@@ -831,7 +861,7 @@ class ActivityPanel(Static):
             lines.append(_dim(f"  Route tasks via {route_tool('llm_query')} / "
                               f"{route_tool('llm_code')} to start tracking."))
 
-        self.query_one("#activity-content").update("\n".join(lines))
+        self.query_one("#activity-content").update(_ansi("\n".join(lines)))
 
 
 class HeaderBanner(Static):
@@ -856,12 +886,14 @@ class HeaderBanner(Static):
         dot = "\u25cf"
         title = _tc_bold(TN.CYAN, f"{bolt} LLM Router") + _dim(" | ") + _tc(TN.FG, "Mission Control")
         sep = _dim("|")
-        ver = _tc(TN.FG_DIM, "v8.5.3")
+        from llm_router import __version__ as _pkg_version
+
+        ver = _tc(TN.FG_DIM, f"v{_pkg_version}")
         live = _tc(TN.GREEN, dot)
         ts = _tc(TN.FG_DIM, now)
         calls_s = _tc(TN.CYAN, str(d.total_calls))
         status = f"{ver}  {sep}  {live} {ts}  {sep}  {calls_s} calls tracked"
-        self.query_one("#header-text").update(f"{title}    {status}")
+        self.query_one("#header-text").update(_ansi(f"{title}    {status}"))
 
 
 # ── Main App ──────────────────────────────────────────────────────────────────

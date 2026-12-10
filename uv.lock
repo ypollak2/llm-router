@@ -1390,6 +1390,7 @@ dependencies = [
     { name = "requests" },
     { name = "rich" },
     { name = "structlog" },
+    { name = "textual" },
     { name = "uvicorn" },
 ]
 
@@ -1456,6 +1457,7 @@ requires-dist = [
     { name = "rich", specifier = ">=13.0.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.4" },
     { name = "structlog", specifier = ">=24.4.0" },
+    { name = "textual", specifier = ">=0.80.0" },
     { name = "textual", marker = "extra == 'tui'", specifier = ">=0.80.0" },
     { name = "tree-sitter", marker = "extra == 'code-context'", specifier = ">=0.23.0" },
     { name = "tree-sitter-languages", marker = "extra == 'code-context'", specifier = ">=1.10.0" },
