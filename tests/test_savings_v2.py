@@ -1,7 +1,7 @@
 """savings_v2.estimate: per-step counterfactual savings over hand-built ledger rows.
 
 Rates used in the hand checks (src/llm_router/pricing.py, USD per million tokens):
-  claude-sonnet-5-5   input 2.00  output 10.00  cache read 0.20 (0.1x)  5m write 2.50 (1.25x)  1h write 4.00 (2x)
+  claude-sonnet-5-5   input 2.00  output 10.00  cache read 0.10 (explicit)  5m write 2.50 (1.25x)  1h write 4.00 (2x)
   claude-opus-5-5     input 4.00  output 20.00  cache read 0.20 (explicit) 5m write 5.00 (1.25x) 1h write 8.00 (2x)
 Every test passes k_in / k_out / f_first explicitly, so the calibration constants can change without
 touching them.
@@ -52,12 +52,12 @@ def claude(ts, *, conv="c", read=0, create=0, create_1h=0, inp=2, out=10, model=
 def test_read_write_split_for_appended_steps():
     # step 1: R=0, W=10000, O=1000 -> 10000*2.5e-6 + 1000*10e-6            = 0.025 + 0.010 = 0.035
     # step 2 (appended, gap 20 s): R=10000, W=2000, O=500
-    #        -> 10000*0.2e-6 + 2000*2.5e-6 + 500*10e-6 = 0.002 + 0.005 + 0.005 = 0.012
+    #        -> 10000*0.1e-6 + 2000*2.5e-6 + 500*10e-6 = 0.001 + 0.005 + 0.005 = 0.011
     r = est([local(0), local(20, size=12_000, out=500, appended=True)])
     assert r["steps"] == 2 and r["unpriced_steps"] == 0 and r["convs"] == 1
     assert r["tokens"] == {"cache_read": 10_000, "cache_write": 12_000, "output": 1_500, "total": 23_500}
-    assert r["gross_usd"] == pytest.approx(0.047, abs=1e-9)
-    assert r["net_usd"] == pytest.approx(0.047, abs=1e-9) and r["takeover_usd"] == r["toll_usd"] == 0.0
+    assert r["gross_usd"] == pytest.approx(0.046, abs=1e-9)
+    assert r["net_usd"] == pytest.approx(0.046, abs=1e-9) and r["takeover_usd"] == r["toll_usd"] == 0.0
 
 
 def test_not_appended_step_is_a_full_write():
@@ -82,10 +82,10 @@ def test_counterfactual_gap_subtracts_local_service_time():
 
 
 def test_first_step_uses_f_first():
-    # f_first=0.5: R=5000, W=5000, O=1000 -> 5000*0.2e-6 + 5000*2.5e-6 + 1000*10e-6 = 0.001 + 0.0125 + 0.010
+    # f_first=0.5: R=5000, W=5000, O=1000 -> 5000*0.1e-6 + 5000*2.5e-6 + 1000*10e-6 = 0.0005 + 0.0125 + 0.010
     r = est([local(0)], f_first=0.5)
     assert r["tokens"]["cache_read"] == 5_000 and r["tokens"]["cache_write"] == 5_000
-    assert r["gross_usd"] == pytest.approx(0.0235, abs=1e-9)
+    assert r["gross_usd"] == pytest.approx(0.023, abs=1e-9)
     assert est([local(0)], k_in=2.0)["tokens"]["cache_write"] == 20_000   # k_in scales the request tokens
     assert est([local(0)], k_out=0.5)["tokens"]["output"] == 500          # k_out scales the output
 
@@ -101,17 +101,17 @@ def test_step_after_a_claude_row_reads_its_actual_context():
 
 def test_takeover_premium_on_a_cold_run():
     # cold run (no Claude prefix), last local T=20000; first Claude row after it wrote 30000 tokens (5m):
-    # premium = min(30000, 20000) * (2.50 - 0.20)e-6 = 0.046
+    # premium = min(30000, 20000) * (2.50 - 0.10)e-6 = 0.048
     rows = [local(0), local(20, size=20_000, appended=True), claude(40, create=30_000)]
     r = est(rows)
-    assert r["takeover_usd"] == pytest.approx(0.046, abs=1e-9) and r["toll_usd"] == 0.0
-    assert r["net_usd"] == pytest.approx(r["gross_usd"] - 0.046, abs=1e-9)
+    assert r["takeover_usd"] == pytest.approx(0.048, abs=1e-9) and r["toll_usd"] == 0.0
+    assert r["net_usd"] == pytest.approx(r["gross_usd"] - 0.048, abs=1e-9)
     assert r["per_conv"][0]["fell_back"] is True
-    # a smaller write is the limit: min(5000, 20000) * 2.3e-6 = 0.0115
-    assert est([*rows[:2], claude(40, create=5_000)])["takeover_usd"] == pytest.approx(0.0115, abs=1e-9)
-    # a 1h write is priced at the 1h rate: 20000 * (4.00 - 0.20)e-6 = 0.076
+    # a smaller write is the limit: min(5000, 20000) * 2.4e-6 = 0.012
+    assert est([*rows[:2], claude(40, create=5_000)])["takeover_usd"] == pytest.approx(0.012, abs=1e-9)
+    # a 1h write is priced at the 1h rate: 20000 * (4.00 - 0.10)e-6 = 0.078
     one_h = est([*rows[:2], claude(40, create=30_000, create_1h=30_000)])
-    assert one_h["takeover_usd"] == pytest.approx(0.076, abs=1e-9)
+    assert one_h["takeover_usd"] == pytest.approx(0.078, abs=1e-9)
     # no takeover at all (the conversation ends locally): nothing deducted
     assert est(rows[:2])["takeover_usd"] == 0.0 and est(rows[:2])["per_conv"][0]["fell_back"] is False
 
@@ -140,7 +140,7 @@ def test_mid_conversation_run_reuses_rewrite_toll():
     rows = [prefix, local(10), local(30, appended=True), nxt]
     expected, kind = ledger._rewrite_toll(prefix, nxt)
     assert kind == "miss"
-    assert expected == pytest.approx(41_000 * 2.3e-6, abs=1e-9)         # 0.0943
+    assert expected == pytest.approx(41_000 * 2.4e-6, abs=1e-9)         # 0.0984
     r = est(rows)
     assert r["toll_usd"] == expected and r["takeover_usd"] == 0.0       # (a) and (c) are exclusive
     # prefix context fully re-read by the next call: no_miss, toll 0
@@ -152,7 +152,7 @@ def test_negative_net_is_not_clamped():
     prefix = claude(0, read=190_000, create=10_000)          # 200k cached, lost across the local run
     nxt = claude(60, read=0, create=200_000)
     r = est([prefix, local(10, size=1_000, out=10), nxt])
-    assert r["toll_usd"] == pytest.approx(200_000 * 2.3e-6, abs=1e-9)   # 0.46
+    assert r["toll_usd"] == pytest.approx(200_000 * 2.4e-6, abs=1e-9)   # 0.48
     assert r["net_usd"] < 0
     assert r["net_usd"] == pytest.approx(r["gross_usd"] - r["toll_usd"], abs=1e-12)
 
@@ -200,7 +200,7 @@ def test_opus_and_sonnet_use_their_own_rate_cards():
     assert s["gross_usd"] == pytest.approx(0.035, abs=1e-9)
     assert o["gross_usd"] == pytest.approx(0.070, abs=1e-9)
     assert o["per_conv"][0]["requested_model"] == OPUS
-    # the cache read card differs in form too: opus 5.5 reads at 0.20 (explicit), sonnet 5.5 at 0.20 (0.1x of 2.00)
+    # the cache read card differs by model too: opus 5.5 reads at 0.20 (explicit), sonnet 5.5 at 0.10 (SAVEFIX-A1)
     two = [local(0, model=OPUS, out=0), local(10, model=OPUS, out=0, appended=True)]
     assert est(two)["gross_usd"] == pytest.approx(10_000 * 5.0e-6 + 10_000 * 0.2e-6, abs=1e-9)
 
@@ -228,7 +228,7 @@ def test_loop_guard_rows():
     assert r["steps"] == 1
     assert r["takeover_usd"] == 0.0   # the weird row ends the run, so the guard row is not its next call
     adjacent = est([local(0), guard])
-    assert adjacent["steps"] == 1 and adjacent["takeover_usd"] == pytest.approx(10_000 * 2.3e-6, abs=1e-9)
+    assert adjacent["steps"] == 1 and adjacent["takeover_usd"] == pytest.approx(10_000 * 2.4e-6, abs=1e-9)
 
 
 def test_runs_match_the_ledger_run_definition():
@@ -385,7 +385,7 @@ def test_mixed_conversations_price_only_the_sub_agent_ones():
     r = est([*main, *unk, *sub])
     assert r["steps"] == 2 and r["convs"] == 1 and r["per_conv"][0]["conv"] == "s"
     assert r["net_usd"] == pytest.approx(r["gross_usd"] - r["takeover_usd"], abs=1e-12)
-    assert r["takeover_usd"] == pytest.approx(9_000 * 2.3e-6, abs=1e-9) and r["toll_usd"] == 0.0
+    assert r["takeover_usd"] == pytest.approx(9_000 * 2.4e-6, abs=1e-9) and r["toll_usd"] == 0.0
     assert r["out_of_scope_steps"] == 2 and r["out_of_scope_main_thread"] == 1
     assert r["out_of_scope_unknown_thread"] == 1   # counted although its next call has unknown usage
     assert r["excluded_unknown_usage"] == 0   # an out-of-scope run is never "excluded", it is not priced

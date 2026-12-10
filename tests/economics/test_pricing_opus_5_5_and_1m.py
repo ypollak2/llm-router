@@ -24,7 +24,8 @@ from llm_router import pricing
         ("claude-opus-5-5", 4.00, 5.00, 8.00, 0.20, 20.00),
         # Footnote 1: Fable 5.1 cache hits are 0.025x base.
         ("claude-fable-5-1", 10.00, 12.50, 20.00, 0.25, 50.00),
-        ("claude-sonnet-5-5", 2.00, 2.50, 4.00, 0.20, 10.00),
+        # Sonnet 5.5 cache reads are $0.10, not the derived 0.1x (SAVEFIX-A1).
+        ("claude-sonnet-5-5", 2.00, 2.50, 4.00, 0.10, 10.00),
         # Already present; re-checked so the whole current line is pinned.
         ("claude-opus-5", 5.00, 6.25, 10.00, 0.50, 25.00),
         ("claude-sonnet-5", 2.00, 2.50, 4.00, 0.20, 10.00),

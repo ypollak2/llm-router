@@ -18,9 +18,10 @@ negative. Live smoke, 2026-09-29 (3 golden fixture tasks, real ``claude -p
 --model opus``, 23 calls, n=3 switches): each switch re-wrote about 25-34k
 prefix tokens on Sonnet 5.5 ($0.34 of cache writes across the three), and the
 estimated cost came to $1.07 against $0.78 had every call stayed on Opus 5.5.
-Opus 5.5 and Sonnet 5.5 read cache at the same $0.20/M, so after the switch
-only output and new-content writes are cheaper, at a few tenths of a cent per
-call. A 3-6 call task never earns the re-write back.
+That estimate priced Sonnet 5.5 cache reads at the Opus 5.5 rate of $0.20/M;
+the real Sonnet 5.5 rate is $0.10/M (SAVEFIX-A1), so after the switch output,
+new-content writes and cache reads are cheaper, still at a few tenths of a cent
+per call. A 3-6 call task never earns the re-write back.
 
 A conversation is keyed by Claude Code's session id plus a hash of its first
 user turn, so a sub-agent (same session id, its own first turn) keeps its own

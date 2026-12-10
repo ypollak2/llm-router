@@ -572,8 +572,8 @@ fixture tasks, real `claude -p --model opus`) ran with
 `switch_after_first_call: true` (execute on Sonnet after an Opus first call).
 The tasks passed and Anthropic honoured the rewritten model, but the estimated
 cost was **higher than all-Opus**, a net loss: each switch re-wrote the whole
-cached prefix on Sonnet, and Opus 5.5 and Sonnet 5.5 read cache at the same
-rate. No result file for that smoke is in the repo, so no figure is given. That
+cached prefix on Sonnet, and the estimate priced Sonnet 5.5 cache reads at the
+Opus 5.5 rate (Sonnet 5.5 reads at half that; see `pricing.py`). No result file for that smoke is in the repo, so no figure is given. That
 handoff is therefore off by default. With the default policy, a single-prompt
 task stays on its first-call model (in replay it never switched), so the
 rewrite only takes effect after a cold gap or a complexity change.
@@ -880,9 +880,9 @@ the state dir and replays the frozen main golden with `LLM_ROUTER_SHADOW_FRONTIE
 
 Per-turn tier switching loses money under prompt caching: a switch mid-task
 re-writes the whole cached prefix (see the smoke above), and
-Opus 5.5 and Sonnet 5.5 read cache at the SAME rate ($0.20/M), so only output
-and genuinely new content get cheaper after a switch -- a small saving per
-call, never enough to earn back a short task's re-write. The
+output, genuinely new content and cache reads get only a little cheaper after a
+switch -- a small saving per call, never enough to earn back a short task's
+re-write. The
 conclusion was not "tiering doesn't work," it was "tiering pays only when the
 tier is chosen once, at the conversation's start" -- which is what
 `--tiers conversation` (Phase 1.2b) does: classify the first human prompt,
