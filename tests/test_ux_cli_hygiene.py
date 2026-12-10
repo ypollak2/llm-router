@@ -25,6 +25,20 @@ ROOT = Path(__file__).resolve().parents[1]
 ANSI = "\x1b["
 
 
+@pytest.fixture(autouse=True)
+def _no_leaked_failopen_count():
+    """The Health tests read ``failopen.snapshot()``, whose "not recorded" counter is module-global: a test that
+    ran earlier in the same worker and hit the unwritable-store path leaks its count here and the verdict reads
+    "degraded" (UX-HEALTH-TEST-1; seen on CI test (3.13) for 9dd6b3c8 and #1053). Clear it around every test."""
+    from llm_router import failopen
+
+    failopen.reset_unpersisted()
+    failopen.reset_cache()
+    yield
+    failopen.reset_unpersisted()
+    failopen.reset_cache()
+
+
 def _cli(args: list[str], home: Path, **env_extra) -> subprocess.CompletedProcess:
     """Run ``llm-router <args>`` in a clean child with HOME and state under ``home``; stdout is a pipe."""
     env = {"PATH": "/usr/bin:/bin", "HOME": str(home), "LLM_ROUTER_HOME": str(home / ".llm-router"),
