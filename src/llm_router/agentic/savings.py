@@ -19,9 +19,15 @@ class Savings:
     efficiency: float          # baseline / actual (∞ when actual == 0)
 
     def render(self) -> str:
-        eff = "∞" if self.efficiency == float("inf") else f"{self.efficiency:.1f}×"
-        sign = "+" if self.saved_usd >= 0 else ""
-        return f"est. saved {sign}${self.saved_usd:.4f} ({eff} vs baseline)"
+        """``spent $X.XXXX · up to $Y.YY (upper bound) · <window>`` (UX-MONEY-1, owner decision
+        2026-12-08). ``actual_usd`` is real billed spend and stays; the per-delegation
+        ``baseline - actual`` and the efficiency multiplier stay in the dataclass for JSON readers
+        but are never printed as a saving: the only savings figure is the router's v2 upper bound
+        (``ledger_view.upper_bound``), or ``no bound yet``."""
+        from llm_router import ledger_view as _lv
+
+        bound = _lv.upper_bound(window="today") or "no bound yet"
+        return f"spent ${self.actual_usd:.4f} · {bound}"
 
 
 def compute_savings(ledger: TaskLedger, baseline_cost_per_milestone: float) -> Savings:

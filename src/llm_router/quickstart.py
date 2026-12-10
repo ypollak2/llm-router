@@ -210,20 +210,14 @@ def main() -> None:
     else:
         print("  Skipped.")
 
-    # ── Step 5: Savings projection ─────────────────────────────────────────────
-    _print_step(5, total_steps, "What you'll save")
+    # ── Step 5: Savings ───────────────────────────────────────────────────────
+    # UX-MONEY-1: no hard-coded "without / with / 80%" table. It was an invented projection, not a
+    # measurement; the only savings figure is the measured upper bound, once calls have been routed.
+    _print_step(5, total_steps, "Where to see your savings")
     print("")
-    print("  Typical savings with llm_router:")
+    print("  After a few routed calls, `llm-router savings` shows the upper bound (up to $X).")
     print("")
-    print("  ┌─────────────────┬────────────┬────────────┬──────────┐")
-    print("  │ Usage           │ Without    │ With       │ Savings  │")
-    print("  ├─────────────────┼────────────┼────────────┼──────────┤")
-    print("  │ 100 calls/day   │ ~$4.50/mo  │ ~$0.90/mo  │ 80%      │")
-    print("  │ 500 calls/day   │ ~$22/mo    │ ~$4.50/mo  │ 80%      │")
-    print("  │ 2000 calls/day  │ ~$90/mo    │ ~$18/mo    │ 80%      │")
-    print("  └─────────────────┴────────────┴────────────┴──────────┘")
-    print("")
-    print(f"  Track your actual savings: {route_tool('llm_usage')} (in Claude Code)")
+    print(f"  Track your actual usage: {route_tool('llm_usage')} (in Claude Code)")
 
     # ── Done ──────────────────────────────────────────────────────────────────
     print("\n" + "═" * 54)

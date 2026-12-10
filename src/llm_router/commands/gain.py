@@ -58,18 +58,6 @@ def underline(text: str) -> str:
     return f"\033[4m{text}\033[0m"
 
 
-def _bucket_unpriced(stats: dict) -> int:
-    """`stats["unpriced"]`, defaulting to 0 for a bucket built by a caller
-    that predates this field (an "unpriced" count absent from a hand-built
-    dict means "not tracked", which — unlike a token count or a cost read
-    off a row — carries no separate unmeasured state of its own here: the
-    caller already supplied `opus_cost` directly, so 0 correctly means
-    "assume priced", not "assume zero saving"). Not `.get("unpriced", 0)`:
-    that specific shape is exactly what `lint_unknown_as_number.py` flags."""
-    unpriced = stats.get("unpriced")
-    return 0 if unpriced is None else unpriced
-
-
 def _fmt_cost(stats: dict) -> str:
     """Bucket cost cell: the known sum, ``(k of n)`` when only some rows recorded a cost,
     ``n/a`` when none did -- never ``$0.0000`` for an unknown (F121 / D-247). A hand-built
@@ -80,15 +68,6 @@ def _fmt_cost(stats: dict) -> str:
     if k == 0 and n > 0:
         return "n/a"
     return f"${stats['cost']:.4f}" + (f" ({k} of {n})" if k < n else "")
-
-
-def _fmt_opus_saved(stats: dict) -> tuple[str, str]:
-    """(opus_cost, saved) cells for a bucket — "n/a" when every decision in
-    it was unpriced (no tokens, no cost), never a fabricated ``$0.0000`` that
-    reads as "confirmed zero saving"."""
-    if _bucket_unpriced(stats) >= stats["count"]:
-        return "n/a", "n/a"
-    return f"${stats['opus_cost']:.4f}", f"${stats['opus_cost'] - stats['cost']:.4f}"
 
 
 def table(rows: list[list[str]], headers: list[str]) -> str:
@@ -346,10 +325,6 @@ class SavingsAnalytics:
         period = savings["period_days"]
         decisions = savings["total_decisions"]
         cost = savings["total_cost_usd"]
-        opus_cost = savings["total_opus_cost_usd"]
-        saved = savings["total_saved_usd"]
-        multiplier = savings["efficiency_multiplier"]
-        unpriced = savings.get("unpriced_decisions", 0)
 
         output.append(bold(f"Period: Last {period} days  |  Decisions: {decisions}"))
         output.append("")
@@ -377,46 +352,20 @@ class SavingsAnalytics:
             from llm_router import failopen
             failopen.record("CHZ-FO-GAIN-CANONICAL", exc)
 
-        # Cost breakdown
+        # Cost breakdown. UX-MONEY-1 (owner decision 2026-12-08): the real billed cost and the counts
+        # only. The Opus baseline, "total saved", the efficiency multiplier, the savings percentage and
+        # the per-row "Saved" columns are gone: the one savings figure is the upper bound above.
         if decisions > 0:
-            output.append(bold("COST BREAKDOWN  (routing_decisions ledger — every routed "
-                                "decision, priced token-for-token against the baseline)"))
+            output.append(bold("COST BREAKDOWN  (routing_decisions ledger — every routed decision, "
+                                "actual billed cost)"))
             cost_n = savings.get("cost_n")
             if cost_n is None:
                 cost_n = decisions        # hand-built dict: no per-decision cost tracking
             if cost_n == 0:
                 output.append(f"  {cyan('Actual cost')}           n/a (no decision recorded a cost)")
-                output.append(f"  {yellow('Opus baseline')}        n/a")
-                output.append(f"  {green('Total saved (est.)')}   est. n/a")
             else:
                 of_n = f"  ({cost_n} of {decisions} recorded)" if cost_n < decisions else ""
                 output.append(f"  {cyan('Actual cost')}           ${cost:.4f}{of_n}")
-                output.append(f"  {yellow('Opus baseline')}        ${opus_cost:.4f}")
-                output.append(f"  {green('Total saved (est.)')}   est. ${saved:.4f}")
-            output.append(f"  {gold(f'Efficiency: {multiplier}x')} (Opus cost per actual $)")
-            if unpriced:
-                output.append(dim(
-                    f"  {unpriced} of {decisions} decision(s) have no token count and no "
-                    f"cost, or no recorded cost — excluded from the baseline above, not counted as $0 saved"
-                ))
-            output.append("")
-
-            # Savings percentage
-            savings_pct = ((opus_cost - cost) / opus_cost * 100) if opus_cost > 0 else 0
-            if cost_n == 0:
-                savings_bar = dim("░" * 10)
-                savings_pct_text = "est. n/a"
-            else:
-                savings_pct_text = f"est. {savings_pct:.1f}%"
-            if cost_n == 0:
-                pass
-            elif savings_pct >= 80:
-                savings_bar = green("█" * 8) + dim("█" * 2)
-            elif savings_pct >= 60:
-                savings_bar = yellow("█" * 7) + dim("█" * 3)
-            else:
-                savings_bar = red("█" * 6) + dim("█" * 4)
-            output.append(f"Savings: {savings_bar} {savings_pct_text}")
             output.append("")
 
             # By model
@@ -427,20 +376,8 @@ class SavingsAnalytics:
                     key=lambda x: x[1]["cost"],
                     reverse=True,
                 )
-                rows = []
-                for model, stats in by_model_sorted:
-                    opus_cell, saved_cell = _fmt_opus_saved(stats)
-                    rows.append([
-                        model,
-                        str(stats["count"]),
-                        _fmt_cost(stats),
-                        opus_cell,
-                        saved_cell,
-                    ])
-                output.append(table(
-                    rows,
-                    headers=["Model", "Uses", "Actual", "Opus", "Saved"],
-                ))
+                rows = [[model, str(stats["count"]), _fmt_cost(stats)] for model, stats in by_model_sorted]
+                output.append(table(rows, headers=["Model", "Uses", "Actual"]))
                 output.append("")
 
             # By complexity
@@ -451,20 +388,9 @@ class SavingsAnalytics:
                     key=lambda x: x[1]["cost"],
                     reverse=True,
                 )
-                rows = []
-                for complexity, stats in by_complexity_sorted:
-                    opus_cell, saved_cell = _fmt_opus_saved(stats)
-                    rows.append([
-                        complexity.upper(),
-                        str(stats["count"]),
-                        _fmt_cost(stats),
-                        opus_cell,
-                        saved_cell,
-                    ])
-                output.append(table(
-                    rows,
-                    headers=["Complexity", "Uses", "Actual", "Opus", "Saved"],
-                ))
+                rows = [[complexity.upper(), str(stats["count"]), _fmt_cost(stats)]
+                        for complexity, stats in by_complexity_sorted]
+                output.append(table(rows, headers=["Complexity", "Uses", "Actual"]))
                 output.append("")
 
             # By tool
@@ -475,19 +401,8 @@ class SavingsAnalytics:
                     key=lambda x: x[1]["count"],
                     reverse=True,
                 )
-                rows = []
-                for tool, stats in by_tool_sorted[:10]:  # Top 10
-                    _, saved_cell = _fmt_opus_saved(stats)
-                    rows.append([
-                        tool,
-                        str(stats["count"]),
-                        _fmt_cost(stats),
-                        saved_cell,
-                    ])
-                output.append(table(
-                    rows,
-                    headers=["Tool", "Uses", "Cost", "Est. saved"],
-                ))
+                rows = [[tool, str(stats["count"]), _fmt_cost(stats)] for tool, stats in by_tool_sorted[:10]]
+                output.append(table(rows, headers=["Tool", "Uses", "Cost"]))
                 output.append("")
 
             # Daily trend
@@ -498,28 +413,8 @@ class SavingsAnalytics:
                     key=lambda x: x[0],
                     reverse=True,
                 )
-                rows = []
-                for date, stats in daily_sorted[:7]:
-                    if _bucket_unpriced(stats) >= stats["count"]:
-                        saved_str, pct_str = "n/a", "n/a"
-                    else:
-                        saved_daily = stats["opus_cost"] - stats["cost"]
-                        pct = (
-                            saved_daily / stats["opus_cost"] * 100
-                            if stats["opus_cost"] > 0 else 0
-                        )
-                        saved_str, pct_str = f"${saved_daily:.4f}", f"{pct:.1f}%"
-                    rows.append([
-                        date,
-                        str(stats["count"]),
-                        _fmt_cost(stats),
-                        saved_str,
-                        pct_str,
-                    ])
-                output.append(table(
-                    rows,
-                    headers=["Date", "Uses", "Cost", "Est. saved", "Est. savings %"],
-                ))
+                rows = [[date, str(stats["count"]), _fmt_cost(stats)] for date, stats in daily_sorted[:7]]
+                output.append(table(rows, headers=["Date", "Uses", "Cost"]))
                 output.append("")
         else:
             output.append(dim("No routing decisions recorded yet."))

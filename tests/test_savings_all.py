@@ -506,23 +506,24 @@ def _parts(a, b, c, window="7d"):
             "A": {"usd": a, "n": 4, "runs": 0}, "B": {"usd": b, "n": 53, "runs": 38}, "C": {"usd": c, "n": 0}}
 
 
-def test_net_not_positive_prints_na_with_local_and_other_never_zero(monkeypatch):
-    monkeypatch.setenv("LLM_ROUTER_FOOTER_LEGACY", "1")     # the old combined text, kept behind the flag
+def test_net_not_positive_prints_no_bound_and_no_dollar_figure():
+    """UX-MONEY-1: a net <= 0 (or no v2 part) prints ``bound n/a`` with the counts, never a signed local/other
+    breakdown, ``~$0`` or the combined total (the FOOTER_LEGACY flag that printed those is gone)."""
     text = lv.render_saved(_fig(-9.27), _parts(2.83, -12.41, 0.31))
-    assert text == "saved n/a (net <= 0: local -$12.41, other +$3.14, 7d)"
-    assert "~$0" not in text and "9.27" not in text
+    assert text == "Local 7d: 53 steps served, 38 runs priced · bound n/a · helper calls 4 (not savings)"
+    assert "$" not in text and "9.27" not in text
     zero = lv.render_saved(_fig(0.0), _parts(1.0, -1.0, 0.0))
-    assert zero.startswith("saved n/a (net <= 0") and "~$0" not in zero
+    assert "$" not in zero and "bound n/a" in zero
     short = lv.render_saved(_fig(-12.15, window="30d"), _parts(37.28, -68.34, 18.91, "30d"), short=True)
-    assert short == "30d n/a (net <= 0: local -$68.34, other +$56.19)"
+    assert short == "30d bound n/a"
 
 
-def test_positive_text_has_the_four_counts_and_the_window(monkeypatch):
-    monkeypatch.setenv("LLM_ROUTER_FOOTER_LEGACY", "1")
+def test_positive_total_still_prints_no_combined_figure():
     parts = _parts(0.014, 1.08, 0.0, "today")
-    assert lv.render_saved(_fig(1.094, 95, "today"), parts) == \
-        "saved ~$1.09 est. (n=95: 4 hook/MCP · 53 local steps/38 runs · 0 tier, today)"
-    assert lv.render_saved(_fig(18.0, 9, "30d"), _parts(1, 2, 3, "30d"), short=True) == "~$18.00 est. 30d"
+    text = lv.render_saved(_fig(1.094, 95, "today"), parts)
+    assert text == "Local today: 53 steps served, 38 runs priced · bound n/a · helper calls 4 (not savings)"
+    assert "~$" not in text and "est." not in text and "95" not in text
+    assert lv.render_saved(_fig(18.0, 9, "30d"), _parts(1, 2, 3, "30d"), short=True) == "30d bound n/a"
 
 
 # ── (g) one number: the router line and the money segment ────────────────────────────────────────
@@ -536,13 +537,13 @@ def _state(env):
 
 def test_render_line_and_money_segment_print_the_same_number(env, monkeypatch):
     from llm_router.proxy import savings_v2
-    monkeypatch.setattr(savings_v2, "VALIDATION", "PASS")   # a local $ figure exists only for a validated v2
+    monkeypatch.setattr(savings_v2, "VALIDATION", "FAIL")   # the shipped verdict: the one money figure is the bound
     state = _state(env)
     monkeypatch.setenv("LLM_ROUTER_HOME", state)
     seg = ss.money_segment(state, NOW)
     field = snap.money_field(NOW)
     assert seg["money_win"] == "today" and "money" in seg
-    assert seg["money"].split(" ")[0] in field["text"]                  # the same "~$X.XX" (local net)
+    assert seg["money"] in field["text"] and seg["money"].startswith("up to $")   # the same "up to $X.XX (upper bound)"
     assert f"{int(seg['money_n']):,} steps" in field["text"] and seg["money_unit"] == "steps"
     assert f"helper calls {int(seg['helper_n']):,} (not savings)" in field["text"]
     line = snap.render_line({"router": {"model": None, "reason": None, "ts": None},
@@ -562,7 +563,7 @@ def test_unvalidated_v2_prints_no_local_money_on_either_surface(env, monkeypatch
     seg = ss.money_segment(state, NOW)
     field = snap.money_field(NOW)
     assert "money" not in seg and "money_n" not in seg and seg["helper_n"]
-    assert "net n/a (v2 unvalidated)" in field["text"] and "net (est.)" not in field["text"]
+    assert "bound n/a" in field["text"] and "net (est.)" not in field["text"] and "$" not in field["text"].replace("(not savings)", "")
     assert "steps served" in field["text"]                                    # the step counts stay
 
 
@@ -655,9 +656,18 @@ def test_savings_history_lists_every_source_with_start_n_and_excluded(env, monke
     from llm_router.commands import savings_report
 
     text = savings_report.render_history(NOW)
-    for needle in ("== today ==", "== 7d ==", "== since 12-07 ==", "== since earliest row ==", "A hook/MCP/delegation",
-                   "B proxy local-served", "C proxy tier rewrite", "unpriced/excluded:", "first row:", "honest footer", "not savings"):
+    for needle in ("== today ==", "== 7d ==", "== since 12-07 ==", "== since earliest row ==", "not savings"):
         assert needle in text, needle
+    # UX-MONEY-1: the default output is the honest footer only; the per-source rows are behind --detail
+    assert "A hook/MCP/delegation" not in text and "unpriced/excluded:" not in text
+    detail = savings_report.render_history(NOW, detail=True)
+    for needle in ("== today ==", "A hook/MCP/delegation", "B proxy local-served", "C proxy tier rewrite",
+                   "unpriced/excluded:", "first row:", "not savings"):
+        assert needle in detail, needle
+    # counts only: no dollar column, no signed figure, whatever the window
+    import re
+    for out in (text, detail):
+        assert not re.search(r"(?<![\w])[+-]\$\d|~\$\d", out), out
 
 
 def test_a_stale_day_without_offsets_does_not_wedge_the_refresher(env):

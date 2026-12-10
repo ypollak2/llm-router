@@ -288,26 +288,16 @@ def _run_demo() -> None:
 
     if compared_rows and total_baseline > 0:
         savings_amount = total_baseline - total_routed
-        savings_pct = 100 * (savings_amount / total_baseline)
         baseline_label = _baseline_model_label()
 
         print(f"\n  {_bold('Cost Comparison:')}  {_dim(f'(est. vs baseline, n={compared_rows} of {len(cases)} calls)')}")
         print(f"    {_red(f'Always-{baseline_label}:')} ${total_baseline:.4f} per batch")
         print(f"    {_green('Smart Routing:')} ${total_routed:.5f} per batch")
 
-        if savings_amount > 0:
-            print(f"\n  {_bold('Savings:')}  est. {_green(f'${savings_amount:.4f}')} ({_green(f'{savings_pct:.0f}%')} cheaper)")
-            if savings_pct > 70:
-                print(f"  {_yellow('→')} {_green('Excellent savings')} — routing paid for itself immediately")
-            elif savings_pct > 50:
-                print(f"  {_yellow('→')} {_green('Good savings')} — paying for advanced features at budget prices")
-        elif savings_amount == 0:
-            print(f"\n  {_bold('Savings:')}  est. $0.0000 (0%) — these calls already ran on {baseline_label}")
-        else:
-            # Routing cost MORE. Say so. The word "cheaper" is not available for
-            # a negative number, and hiding the sign is how a demo lies.
-            print(f"\n  {_bold('Savings:')}  est. {_red(f'-${abs(savings_amount):.4f}')} "
-                  f"({_red(f'{abs(savings_pct):.0f}%')} {_red('more expensive')})")
+        # UX-MONEY-1: the demo prints both costs; it never prints a saving, a percentage or "cheaper".
+        # The one savings figure on any surface is the router's upper bound (`llm-router savings`).
+        if savings_amount < 0:
+            # Routing cost MORE. Say so, as a cost comparison, not as a negative saving.
             print(f"  {_yellow('→')} This batch cost more than {baseline_label} would have")
 
         if unpriced_rows:

@@ -182,13 +182,15 @@ def render_tier_table(rollups: list[TierRollup]) -> str:
     """Render the tier rollup as a fixed-width Markdown-friendly table.
 
     Used by the session-end hook and the ``llm_session_savings`` MCP tool.
-    Designed to fit a 78-column terminal without wrapping.
+    Designed to fit a 78-column terminal without wrapping. UX-MONEY-1 (owner decision 2026-12-08):
+    calls, tokens and the ACTUAL (billed) cost only; the baseline and saved columns and the
+    "effective savings ratio" are gone because savings are shown only as ``up to $X (upper bound)``.
     """
-    actual, baseline, saved = total_savings(rollups)
+    actual, _baseline, _saved = total_savings(rollups)
     lines = [
         "🧮 Routing Summary — this session",
-        "Tier              | Calls | Tokens |   Actual |  Baseline |    Saved",
-        "─" * 66,
+        "Tier              | Calls | Tokens |   Actual",
+        "─" * 46,
     ]
     pretty = {
         "free_local":        "Free local",
@@ -196,29 +198,11 @@ def render_tier_table(rollups: list[TierRollup]) -> str:
         "paid_api":          "Paid API",
     }
     for r in rollups:
-        lines.append(
-            f"{pretty[r.tier]:<17} | {r.calls:>5} | {r.tokens:>6} | "
-            f"${r.actual_cost:>7.4f} | ${r.baseline_cost:>8.4f} | ${r.saved:>7.4f}"
-        )
-    lines.append("─" * 66)
+        lines.append(f"{pretty[r.tier]:<17} | {r.calls:>5} | {r.tokens:>6} | ${r.actual_cost:>7.4f}")
+    lines.append("─" * 46)
     tcalls = sum(r.calls for r in rollups)
     ttokens = sum(r.tokens for r in rollups)
-    lines.append(
-        f"{'TOTAL':<17} | {tcalls:>5} | {ttokens:>6} | "
-        f"${actual:>7.4f} | ${baseline:>8.4f} | ${saved:>7.4f}"
-    )
-    if actual > 0:
-        ratio = baseline / actual
-        lines.append("")
-        if ratio >= 1:
-            lines.append(f"Effective savings ratio: {ratio:.2f}× (Sonnet baseline / actual — higher is better)")
-        else:
-            # ratio < 1 means paid routes cost MORE than the baseline — don't dress
-            # an overspend up as savings; state it plainly.
-            lines.append(
-                f"Effective savings ratio: {ratio:.2f}× — ⚠ paid routes ran "
-                f"{1 / ratio:.2f}× OVER the Sonnet baseline this session"
-            )
+    lines.append(f"{'TOTAL':<17} | {tcalls:>5} | {ttokens:>6} | ${actual:>7.4f}")
     return "\n".join(lines)
 
 

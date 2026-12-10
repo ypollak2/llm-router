@@ -150,7 +150,6 @@ def test_dashboard_renders_a_loss_with_its_sign_and_not_in_green():
     display-layer failure as RED2-02's "$0.00 saved", one layer later.
     """
     src = (_ROOT / "src" / "llm_router" / "tools" / "dashboard.py").read_text()
-    assert "_net_col = _GREEN if net_total_saved >= 0 else _RED" in src, (
-        "the dashboard's net figure is no longer coloured by sign"
-    )
+    # UX-MONEY-1: the view prints the upper bound, not a signed net; nothing here can be a green loss.
+    assert "net_total_saved" not in src and "NET SAVED" not in src, "a signed net saving is back on the dashboard"
     assert "net_saved = max(" not in src, "the clamped total is back"

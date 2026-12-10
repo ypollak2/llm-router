@@ -72,11 +72,17 @@ def demo_home(tmp_path, monkeypatch):
     return home
 
 
-def _savings_line(out: str) -> str:
-    for line in out.splitlines():
-        if "Savings:" in line:
-            return line
-    raise AssertionError(f"no Savings line in demo output:\n{out}")
+def _cost_lines(out: str) -> tuple[float, float]:
+    """(always-baseline, routed) per-batch costs of the comparison block; raises when it is missing."""
+    base = re.search(r"Always-.*?: \$(-?[\d.]+) per batch", out)
+    routed = re.search(r"Smart Routing: \$(-?[\d.]+) per batch", out)
+    assert base and routed, f"no cost comparison in demo output:\n{out}"
+    return float(base.group(1)), float(routed.group(1))
+
+
+def _no_saving_claim(out: str) -> None:
+    """UX-MONEY-1: the demo prints two real costs and never a saving, a percentage or "cheaper"."""
+    assert "Savings:" not in out and "cheaper" not in out and "%" not in out, out
 
 
 # ── the defect ────────────────────────────────────────────────────────────────
@@ -97,12 +103,10 @@ def test_a_batch_containing_a_premium_call_never_prints_a_negative_saving_as_che
     )
     D._run_demo()
     out = capsys.readouterr().out
-    line = _savings_line(out)
-
-    amount = float(re.search(r"\$(-?[\d.]+)", line).group(1))
-    assert amount >= 0, f"negative saving reported: {line!r}"
-    assert "cheaper" in line, f"a positive saving should say cheaper: {line!r}"
-    assert "-" not in line.split("Savings:")[1], f"sign leaked into the saving: {line!r}"
+    base, routed = _cost_lines(out)
+    _no_saving_claim(out)
+    # a baseline-priced call is charged its own real cost, not a flat constant (the original defect)
+    assert base > 0 and routed > 0, out
 
 
 def test_a_call_on_the_baseline_model_is_charged_its_own_real_cost(demo_home, capsys):
@@ -116,9 +120,9 @@ def test_a_call_on_the_baseline_model_is_charged_its_own_real_cost(demo_home, ca
     D._run_demo()
     out = capsys.readouterr().out
 
-    assert "already ran on" in out, out
-    assert "$0.0000 (0%)" in out, out
-    assert "cheaper" not in _savings_line(out)
+    base, routed = _cost_lines(out)
+    assert base == pytest.approx(0.0450) and routed == pytest.approx(0.0450), out
+    _no_saving_claim(out)
 
 
 # ── the honest negative ───────────────────────────────────────────────────────
@@ -133,11 +137,13 @@ def test_a_genuinely_negative_saving_is_reported_as_more_expensive(demo_home, ca
     _seed_usage_db(demo_home, [_row("claude-haiku-4-5", 5.00, 300, 150, "cheap model, absurd bill")])
     D._run_demo()
     out = capsys.readouterr().out
-    line = _savings_line(out)
+    base, routed = _cost_lines(out)
 
-    assert "more expensive" in line, line
-    assert "cheaper" not in line, line
-    assert "-$" in line, line
+    # the sign is still not hidden: routing cost more, and the demo says so as a cost comparison
+    assert routed > base, out
+    assert "cost more than" in out, out
+    _no_saving_claim(out)
+    assert "-$" not in out, out
 
 
 # ── the denominator ───────────────────────────────────────────────────────────
@@ -198,8 +204,9 @@ def test_the_examples_batch_reports_a_non_negative_saving(demo_home, capsys):
     """No usage.db at all — the fallback path must survive its own arithmetic."""
     D._run_demo()
     out = capsys.readouterr().out
-    line = _savings_line(out)
-    assert float(re.search(r"\$(-?[\d.]+)", line).group(1)) >= 0, line
+    base, routed = _cost_lines(out)
+    assert base >= routed >= 0, out
+    _no_saving_claim(out)
 
 
 # ── anti-vacuity ──────────────────────────────────────────────────────────────
@@ -207,7 +214,7 @@ def test_the_examples_batch_reports_a_non_negative_saving(demo_home, capsys):
 def test_these_tests_actually_exercise_the_comparison(demo_home, capsys):
     """If the comparison block stops printing, every assertion above goes quiet.
 
-    ``_savings_line`` raises on a missing line, but only for the tests that call
+    ``_cost_lines`` raises on a missing line, but only for the tests that call
     it — and a filter that drops nothing has not been shown to work. This pins
     the fixture: a seeded DB must reach the comparison at all.
     """

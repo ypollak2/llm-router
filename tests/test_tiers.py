@@ -230,12 +230,14 @@ class TestRenderTierTable:
         out = render_tier_table(rollups)
         assert "Effective savings ratio" not in out
 
-    def test_render_shows_ratio_when_paid_spent(self):
+    def test_render_shows_actual_spend_and_no_ratio_when_paid_spent(self):
+        """UX-MONEY-1: the table shows calls, tokens and the real billed spend; the baseline column and
+        the "Effective savings ratio" (Nx) are gone."""
         rollups = [
             TierRollup("free_local", 0, 0, 0.0, 0.0),
             TierRollup("free_subscription", 0, 0, 0.0, 0.0),
             TierRollup("paid_api", 10, 1000, actual_cost=0.05, baseline_cost=0.10),
         ]
         out = render_tier_table(rollups)
-        assert "Effective savings ratio" in out
-        assert "2.00×" in out  # baseline 0.10 / actual 0.05 = 2.0
+        assert "Effective savings ratio" not in out and "2.00×" not in out
+        assert "$ 0.0500" in out and "Calls" in out and "Tokens" in out

@@ -12,7 +12,6 @@ F94: the first-forty test's "today" disjunction passed when "today" was absent; 
 from __future__ import annotations
 
 import importlib.util
-import re
 import sqlite3
 import time
 from datetime import datetime, timedelta, timezone
@@ -102,15 +101,23 @@ def _decisions_db(home: Path, rows: list[dict]) -> Path:
 
 # ── F94 (a): the labelled "today ~$.. est. saved (n=" fragment, asserted ─────────────────────────
 
-def test_condensed_stop_prints_the_labelled_today_figure_when_the_ledger_has_usage(home):
-    """test_first_forty_w2's disjunction passes when "today" is absent; this one cannot."""
+def test_condensed_stop_prints_the_bound_or_no_money_when_the_ledger_has_usage(home, monkeypatch):
+    """UX-MONEY-1: with usage rows but no v2-priced step there is no bound, so the fragment is ``None``
+    and the line carries no money (never ``$0``, never an est. figure); when a bound exists it is
+    printed as the ``up to $X (upper bound) . today`` fragment, window included."""
     _usage_db(home, [(5, "S", "ollama", "llama-x", "simple", 400_000, 100_000, 0.0, 0),
                      (6, "S", "ollama", "llama-x", "simple", 400_000, 100_000, 0.0, 0)])
     mod = _load_hook("session_end_b4b_today")
-    compact = mod._ledger_compact("today")
-    assert compact and re.fullmatch(r"~\$[\d,.]+ est\. saved \(n=\d+, today\)", compact), compact
+    assert mod._ledger_compact("today") is None
     line = mod._condense("  1153 decisions routed\n  5h 16%  weekly 18%\n")
-    assert re.search(r"today ~\$[\d,.]+ est\. saved \(n=[\d,]+\)", line), line
+    assert "$" not in line and "est." not in line, line
+    from llm_router import ledger_view as lv
+
+    monkeypatch.setattr(lv, "upper_bound", lambda **kw: "up to $7.77 (upper bound) \u00b7 today")
+    compact = mod._ledger_compact("today")
+    assert compact == "up to $7.77 (upper bound) \u00b7 today", compact
+    line = mod._condense("  1153 decisions routed\n  5h 16%  weekly 18%\n")
+    assert "up to $7.77 (upper bound) \u00b7 today" in line and "est." not in line, line
 
 
 def test_condensed_stop_leaves_today_out_when_there_is_no_usage_database(home):
@@ -275,7 +282,7 @@ def test_new_reads_are_none_without_a_database(home):
 def test_hook_pair_is_byte_identical_at_the_current_version():
     a, b = (ROOT / "hooks" / "session-end.py").read_bytes(), HOOK.read_bytes()
     assert a == b
-    assert b.splitlines()[1] == b"# llm_router-hook-version: 53"
+    assert b.splitlines()[1] == b"# llm_router-hook-version: 55"
 
 
 def test_the_hook_has_no_private_copy_of_the_decision_predicate():
@@ -283,9 +290,10 @@ def test_the_hook_has_no_private_copy_of_the_decision_predicate():
     assert "_REAL_DECISION" not in text and "_lifetime_saved" not in text
 
 
-def test_condensed_stop_does_not_say_today_twice_for_an_unsplit_ledger(home, monkeypatch):
-    """F116: "today est. saved n/a (today)" repeated the window the label already gave."""
+def test_condensed_stop_does_not_say_today_twice(home, monkeypatch):
+    """F116: the fragment already names its window; the line must not prefix it with a second "today"."""
     mod = _load_hook("session_end_f116_twice")
-    monkeypatch.setattr(mod, "_ledger_compact", lambda w: "est. saved n/a (today)" if w == "today" else None)
+    monkeypatch.setattr(mod, "_ledger_compact",
+                        lambda w: "up to $7.77 (upper bound) \u00b7 today" if w == "today" else None)
     line = mod._condense("  1153 decisions routed\n  5h 16%  weekly 18%\n")
-    assert "today est. saved n/a" in line and "n/a (today)" not in line, line
+    assert "up to $7.77 (upper bound) \u00b7 today" in line and line.count("today") == 1, line

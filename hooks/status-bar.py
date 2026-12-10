@@ -1,19 +1,18 @@
 #!/usr/bin/env python3
-# llm_router-hook-version: 14
+# llm_router-hook-version: 15
 """UserPromptSubmit hook — enhanced savings + routing status bar.
 
-Displays a two-mode status line:
-  compact: 📊 CC 45%s·28%w | 🦙✔ ⚙️✔ ☁️✔ | 💰 D:~$1.42 est n=4 calls ·today W:~$9.88 est n=31 calls ·7d | 🛡️
-  full:    📊 CC 45%s·28%w·61%♪ | Ollama✔ Codex✔ APIs✔ | 💰 D:~$1.42 est n=4 calls ·today W:~$9.88 est n=31 calls ·7d
-           M:~$41.15 est n=120 calls ·month (vs <baseline model>) | enforce🛡️
+Displays a two-mode status line (no money segment: UX-MONEY-1, owner decision 2026-12-08; the one savings
+figure is the upper bound, ``llm-router savings``):
+  compact: 📊 CC 45%s·28%w | 🦙✔ ⚙️✔ ☁️✔ | 🛡️
+  full:    📊 CC 45%s·28%w·61%♪ | Ollama✔ Codex✔ APIs✔ | enforce🛡️
            | claude:4 other:0 free:3 paid:1 n=8 ledger rows, session
 
-Every money figure is the ledger's (P3.4-B3, D-218): ``ledger_view.window_summary`` for the LOCAL
-day, the rolling 7 days and the local month, printed with its n and window. Session call counts
-are the session's mix (local/subscription/paid by evidence, proxy rows included; ``free`` = local,
+Session call counts are the ledger's (P3.4-B3, D-218): ``ledger_view.window_summary`` for the session's mix
+(local/subscription/paid by evidence, proxy rows included; ``free`` = local,
 ``unc`` = unclassified; the subscription bucket is split by seat: ``claude`` is the Claude Code seat,
-``other`` every other seat such as Codex). An unknown figure prints ``n/a``, never 0; a copy without ``llm_router``
-(standalone) prints ``💰 n/a`` and scans nothing.
+``other`` every other seat such as Codex), printed with its n and window. An unknown figure prints ``n/a``,
+never 0; a copy without ``llm_router`` (standalone) prints nothing and scans nothing.
 Provider health: read from ~/.llm-router/health.json (written by background checks).
 Enforcement mode: read from LLM_ROUTER_ENFORCE env var.
 
@@ -226,7 +225,7 @@ def _now() -> float:
 def _lv():
     """``llm_router.ledger_view``, or None for a standalone copy without the package: the
     caller then prints n/a and scans nothing. Any OTHER import-time error inside the package
-    (F92) is counted (class only) and degrades the same way: the refresher then caches ``💰 n/a``
+    (F92) is counted (class only) and degrades the same way: the refresher then caches nothing
     instead of raising and leaving the last good line on screen."""
     try:
         from llm_router import ledger_view
@@ -264,15 +263,6 @@ def _ledger_window(lv, window: str):
     return lv.window_summary(window, now=_now(), db_path=db, proxy_path=proxy)
 
 
-def _baseline_label() -> str | None:
-    """The model every saving is measured against (``pricing.savings_baseline_model``)."""
-    try:
-        from llm_router import pricing
-    except ImportError:
-        return None
-    return pricing.savings_baseline_model()
-
-
 # ── Enforcement mode badge ─────────────────────────────────────────────────
 
 def _enforce_badge(compact: bool = True) -> str:
@@ -292,52 +282,6 @@ def _enforce_badge(compact: bool = True) -> str:
 
 
 # ── Format helpers ─────────────────────────────────────────────────────────
-
-def _usd_seg(lv, fig, tag: str) -> str | None:
-    """``~$5.00 est n=4`` / ``$2.00 ver n=1``; ``<tag> n/a`` when the figure is unknown. The sign
-    goes before the ``$`` (an estimate can be negative)."""
-    text = lv.show(fig, "{:.2f}")
-    if text is None:
-        return f"{tag} n/a"
-    sign, text = ("-", text[1:]) if text.startswith("-") else ("", text)
-    return f"{'~' if tag == 'est' else ''}{sign}${text} {tag} n={fig.n} calls"
-
-
-def _money_part(lv, label: str, lw) -> str:
-    """``D:~$5.00 est n=4 · $2.00 ver n=1 ·today`` (green when positive): D-247 / F119 -- the
-    estimated and the verified saving are two segments with their own n, NEVER one sum. An empty
-    segment is dropped, an unknown one prints ``<tag> n/a``; no ledger at all is ``D:n/a``."""
-    if lw is None:
-        return f"{DIM}{label}:n/a{RST}"
-    figs = lw.figures()
-    est, ver = figs["saved_estimated"], figs["saved_measured"]
-    segs = []
-    for fig, tag in ((est, "est"), (ver, "ver")):
-        known = lv.show(fig, "{:.2f}") is not None
-        if not known or fig.value != 0 or fig.n != 0:
-            segs.append(_usd_seg(lv, fig, tag))
-    if not segs:                      # a known empty window is a real zero, not unknown
-        segs.append(_usd_seg(lv, est, "est"))
-    if all(seg.endswith("n/a") for seg in segs):
-        return f"{DIM}{label}:n/a{RST}" if len(segs) == 2 else f"{DIM}{label}:{segs[0]}{RST}"
-    window = (est if lv.show(est, "{:.2f}") is not None else ver).window
-    col = G if any(f.value >= 0.01 for f in (est, ver) if lv.show(f, "{:.2f}") is not None) else DIM
-    return f"{col}{label}:{' · '.join(segs)} ·{window}{RST}"
-
-
-def _savings_str(lv, compact: bool) -> str:
-    """D:~$1.42 est n=4 · $0.50 ver n=1 ·today W:... [M:... (vs <baseline>)]  (est. and verified apart)."""
-    if lv is None:
-        return f"{DIM}n/a{RST}"
-    keys = [("D", "today"), ("W", "7d")] + ([] if compact else [("M", "month")])
-    windows = {window: _ledger_window(lv, window) for _label, window in keys}
-    parts = [_money_part(lv, label, windows[window]) for label, window in keys]
-    if not compact:
-        baseline, month = _baseline_label(), windows["month"]
-        if baseline and month is not None and lv.show(month.figures()["saved_estimated"]) is not None:
-            parts.append(f"{DIM}(vs {baseline}){RST}")
-    return " ".join(parts)
-
 
 def _calls_str(lv) -> str:
     """The session's mix: ``claude:4 other:0 free:3 paid:1 [unc:8] n=16 ledger rows, session`` (free =
@@ -424,8 +368,8 @@ def _format_status() -> str:
     if health is not None:
         health_seg = _provider_health_compact(health) if compact else _provider_health_full(health)
 
-    # ── Savings segment ──
-    savings_seg = f"💰 {_savings_str(lv, compact)}"
+    # UX-MONEY-1 (owner decision 2026-12-08): no money segment on this line. The `D:~$ est … W:~$ est`
+    # figures were exact estimates; the one savings figure is the upper bound (`llm-router savings`).
 
     # ── Enforcement mode ──
     enforce_seg = _enforce_badge(compact=compact)
@@ -438,17 +382,17 @@ def _format_status() -> str:
 
     # ── Assemble ──
     if compact:
-        # 📊 CC 45%s·28%w │ ♊ 2% │ [🦙✔ ⚙️✔ ☁️✔ │] 💰 D:$1.42·today n=4 W:$9.88·7d n=31 │ 🛡️
+        # 📊 CC 45%s·28%w │ ♊ 2% │ [🦙✔ ⚙️✔ ☁️✔ │] 🛡️
         parts = ["📊 ", cc, g_seg]
         if health_seg:
             parts += [SEP, health_seg]
-        parts += [SEP, savings_seg, SEP, enforce_seg]
+        parts += [SEP, enforce_seg]
     else:
-        # 📊 CC 45%s·28%w·61%♪ │ ♊ 2% │ [Ollama✔ Codex✔ APIs✔ │] 💰 D:… W:… M:… (vs <baseline>) │ enforce🛡️ │ sub:… free:… paid:…
+        # 📊 CC 45%s·28%w·61%♪ │ ♊ 2% │ [Ollama✔ Codex✔ APIs✔ │] enforce🛡️ │ sub:… free:… paid:…
         parts = ["📊 ", cc, g_seg]
         if health_seg:
             parts += [SEP, health_seg]
-        parts += [SEP, savings_seg, SEP, enforce_seg]
+        parts += [SEP, enforce_seg]
         if calls_seg:
             parts += [SEP, calls_seg]
 

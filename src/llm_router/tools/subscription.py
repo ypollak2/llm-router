@@ -158,13 +158,14 @@ async def llm_refresh_claude_usage() -> str:
 
 
 async def llm_quota_saved() -> str:
-    """Show cumulative subscription-quota saved this week and in the
+    """Show cumulative subscription-quota points avoided this week and in the
     last 5h, expressed in percentage points of the Claude quota the
     user sees on claude.ai.
 
     Frames the llm_router routing benefit in the user's own mental model
     ("you're at 89% weekly — would be 96% on Opus"), not in raw
-    dollars. The dollar figure is included as supporting context.
+    dollars. UX-MONEY-1: no dollar figure is printed; the one dollar savings
+    figure is the upper bound (``llm_savings``).
 
     Calibration is via the ``LLM_ROUTER_WEEKLY_QUOTA_USD_OPUS_EQUIV`` env
     var (the dollar value of 100% weekly quota on your plan). With no
@@ -176,34 +177,34 @@ async def llm_quota_saved() -> str:
         return (
             f"No cached Claude subscription usage yet — run "
             f"`{route_tool('llm_check_usage')}` (or `llm_refresh_claude_usage`) to "
-            "populate the snapshot before the quota-saved metric is "
+            "populate the snapshot before the quota-points metric is "
             "available."
         )
     if snap.calibration_usd_per_pp is None:
         return (
             "**Quota saved by routing**\n\n"
-            f"• Weekly: {snap.weekly_current_pct:.1f}% now · saved n/a (no plan value configured)\n"
-            f"•   5h:  {snap.session_current_pct:.1f}% now · saved n/a (no plan value configured)\n\n"
+            f"• Weekly: {snap.weekly_current_pct:.1f}% now · points avoided n/a (no plan value configured)\n"
+            f"•   5h:  {snap.session_current_pct:.1f}% now · points avoided n/a (no plan value configured)\n\n"
             "_Set one of `LLM_ROUTER_WEEKLY_QUOTA_USD_OPUS_EQUIV`, `LLM_ROUTER_WEEKLY_QUOTA_USD` "
             "(the dollar value of 100% weekly quota on your plan) or "
-            "`LLM_ROUTER_SUBSCRIPTION_USD_PER_MONTH` (your plan's monthly price) to convert dollars "
-            "saved into points of quota._"
+            "`LLM_ROUTER_SUBSCRIPTION_USD_PER_MONTH` (your plan's monthly price) to convert "
+            "routed spend into points of quota._"
         )
     if snap.weekly_pp_saved is None or snap.session_pp_saved is None:
         return (
             "**Quota saved by routing**\n\n"
-            f"• Weekly: {snap.weekly_current_pct:.1f}% now · est. saved n/a (usage ledger unreadable)\n"
-            f"•   5h:  {snap.session_current_pct:.1f}% now · est. saved n/a (usage ledger unreadable)"
+            f"• Weekly: {snap.weekly_current_pct:.1f}% now · points avoided n/a (usage ledger unreadable)\n"
+            f"•   5h:  {snap.session_current_pct:.1f}% now · points avoided n/a (usage ledger unreadable)"
         )
     lines = [
-        "**Quota saved by routing (est.) — cumulative this period**",
+        "**Quota points avoided by routing (est.) — cumulative this period**",
         "",
         f"• Weekly: {snap.weekly_current_pct:.1f}% now "
         f"→ would be {snap.weekly_counterfactual_pct:.1f}% on Opus "
-        f"(est. saved {snap.weekly_pp_saved:.1f}pp · ${snap.weekly_saved_usd:.2f})",
+        f"(est. {snap.weekly_pp_saved:.1f}pp avoided)",
         f"•   5h:  {snap.session_current_pct:.1f}% now "
         f"→ would be {snap.session_counterfactual_pct:.1f}% on Opus "
-        f"(est. saved {snap.session_pp_saved:.1f}pp · ${snap.session_saved_usd:.2f})",
+        f"(est. {snap.session_pp_saved:.1f}pp avoided)",
         "",
         f"_Calibration: ${snap.calibration_usd_per_pp:.2f}/pp "
         f"(source: {snap.calibration_source}; override via "

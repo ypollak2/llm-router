@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from llm_router import dashboard_data
 from llm_router.savings import (
     REALIZED_GATE_SINCE, UNVERIFIED_CALLS_SQL, UNVERIFIED_SAVED_SQL,
-    VERIFIED_SAVED_SQL, unverified_note,
+    VERIFIED_SAVED_SQL,
 )
 
 _DDL = """CREATE TABLE savings_stats (
@@ -153,9 +153,12 @@ def test_the_savings_report_labels_unverified_beside_the_verified_total(
     # 0.50 (verified) + 47.00 (unverified: 1+2+4+8 = router/gateway/sdk/NULL
     # host, plus the 32 pre-gate row) = 47.50, n = 1 + 5 = 6. The agentic
     # flat credit (16) is excluded entirely since Phase 0.2b.
-    # F103: two segments, never the merged $47.50 / n=6.
-    assert "est. saved $47.00 (n=5) · $0.50 verified saved (n=1)" in out
-    assert "$47.50" not in out and "unverified" not in out.lower() and "measured" not in out.lower()
+    # UX-MONEY-1: neither the est./verified segments nor the merged sum reach the report; its only
+    # savings text is the upper bound (or "no bound yet" when v2 priced nothing in the window).
+    assert "no bound yet" in out or "upper bound" in out, out
+    for banned in ("$47.00", "$47.50", "$0.50", "est. saved", "verified saved"):
+        assert banned not in out, (banned, out)
+    assert "unverified" not in out.lower() and "measured" not in out.lower()
 
 
 def test_the_savings_report_still_shows_the_verified_figure_when_nothing_is_unverified(
@@ -170,14 +173,26 @@ def test_the_savings_report_still_shows_the_verified_figure_when_nothing_is_unve
     monkeypatch.setattr(savings_report, "_get_db_path",
                         lambda: _db(tmp_path, gated))
     out = savings_report.render_savings_report("all")
-    assert "$0.50 verified saved (n=1) vs" in out
+    assert "no bound yet" in out or "upper bound" in out, out    # a headline is always shown
+    assert "$0.50" not in out and "verified saved" not in out
     assert "est. saved" not in out and "unverified" not in out.lower()
 
 
-def test_unverified_note_is_empty_at_zero_and_keeps_small_amounts_visible():
-    assert unverified_note(0.0, 0) == ""
-    assert "$0.0005" in unverified_note(0.0005, 1)
-    assert "$6.25" in unverified_note(6.25, 7006)
+def test_no_surface_labels_the_split_as_money():
+    """UX-MONEY-1 replaced ``unverified_note``'s ``+ $X unverified, n=N`` (and ``label_money``'s
+    ``$X real dollars avoided``) with the one bound line. The classification SQL survives; the labels
+    are gone from the module, and no surface prints the split as money."""
+    import llm_router.savings as savings
+    from llm_router import ledger_view
+
+    assert not hasattr(savings, "unverified_note") and not hasattr(savings, "label_money")
+    assert "unverified_note" not in savings.__all__ and "label_money" not in savings.__all__
+    # the one money line still names its window and says "upper bound", nothing else about money
+    assert ledger_view.render_honest({
+        "window": "today", "local_net_usd": 106.49, "local_upper_usd": 6.25, "local_money": True,
+        "local_steps": 7006, "local_runs": 1, "local_validated": True, "bound_predates_w1": False,
+        "ledger_floor_usd": -61.78, "helper_calls": 0, "tier_est_usd": 0.0, "tier_n": 0,
+        "na_reason": None}, short=True) == "up to $6.25 (upper bound) · today"
 
 
 # ── The writer that mislabelled itself ────────────────────────────────────

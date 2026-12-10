@@ -78,9 +78,10 @@ def test_broadcast_line_never_shows_a_dollar_figure_when_unknown():
     )
 
 
-def test_broadcast_line_is_unchanged_for_a_real_zero():
-    """A genuinely quiet period must still read as $0 — the fix must not turn
-    every quiet week into an alarm, or it gets ignored and the signal is lost."""
+def test_broadcast_line_for_a_real_zero_is_no_bound_not_an_alarm():
+    """A genuinely quiet period must not read as an alarm or as a dollar figure — the fix must not turn
+    every quiet week into an alarm, or it gets ignored and the signal is lost. UX-MONEY-1: the only
+    savings text is the upper bound, so a quiet period says ``no bound yet`` (never ``$0.0000``)."""
     from llm_router.team import _savings_label
 
     line = _savings_label({
@@ -89,7 +90,8 @@ def test_broadcast_line_is_unchanged_for_a_real_zero():
         "real_dollars_avoided_usd": 0.0,
     })
     assert "unknown" not in line.lower()
-    assert "$0.0000" in line
+    assert line == "no bound yet" or "upper bound" in line, line
+    assert "$0.0000" not in line
 
 
 def test_report_propagates_provenance():

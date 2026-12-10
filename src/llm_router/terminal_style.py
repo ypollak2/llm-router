@@ -168,25 +168,6 @@ def format_confidence_bar(confidence: float, width: int = 20) -> str:
     return f"{Color.CONFIDENCE_GREEN(bar)} {int(confidence)}%" if confidence else f"{bar} {confidence}%"
 
 
-def format_savings_bar(saved: float, baseline: float, width: int = 20) -> str:
-    """Create a bar chart for savings percentage.
-
-    Example: Saved $367.20 / $442.20 (83%)
-    """
-    if baseline == 0:
-        return "N/A"
-
-    percentage = (saved / baseline) * 100 if baseline > 0 else 0
-    filled = int((percentage / 100) * width)
-    empty = width - filled
-    bar = "█" * filled + "░" * empty
-
-    savings_pct = min(100, int(percentage))
-    savings_colored = Color.CONFIDENCE_GREEN(f"${saved:.2f}")
-
-    return f"{bar} {savings_colored} saved ({savings_pct}%)"
-
-
 def format_box(
     title: str,
     lines: list[str],
@@ -284,23 +265,29 @@ def format_alert_box(
 
 def format_savings_card(
     session_cost: float,
-    baseline_cost: float,
+    baseline_cost: float = None,
     month_cost: float = None,
     month_savings: float = None,
     annual_projection: float = None,
     width: int = 50,
 ) -> str:
-    """Format beautiful savings proof card for sharing.
+    """Format a session summary card for sharing.
+
+    UX-MONEY-1 (owner decision 2026-12-08): the card shows the real session cost and the ONE
+    savings figure, the router's upper bound (``up to $X (upper bound)``). ``baseline_cost``,
+    ``month_savings`` and ``annual_projection`` are accepted for old callers and never printed:
+    no baseline, saved amount, percentage or per-year projection appears.
 
     Example:
     ╔═════════════════════════════════════════════╗
-    ║  💰 SESSION SUMMARY — May 15 (14:30–15:45) ║
-    ├─────────────────────────────────────────────┤
+    ║  💰 SESSION SUMMARY                         ║
+    ╠═════════════════════════════════════════════╣
     ║  Cost this session:       $0.18             ║
-    ║  Opus baseline:           $2.47             ║
-    ║  Saved:                 $2.29 (93%)         ║
+    ║  up to $2.29 (upper bound) · today          ║
     ╚═════════════════════════════════════════════╝
     """
+    from llm_router import ledger_view as _lv
+
     border_width = width - 2
 
     lines = [
@@ -313,42 +300,21 @@ def format_savings_card(
         Color.ORCHESTRATE_BLUE(f"╠{'═' * border_width}╣"),
     ]
 
-    # Cost breakdown
     lines.append(
         Color.ORCHESTRATE_BLUE("║") +
         f"  Cost this session:       ${session_cost:.2f}".ljust(border_width) +
         Color.ORCHESTRATE_BLUE("║")
     )
+    bound = _lv.upper_bound(window="today") or "no bound yet"
     lines.append(
         Color.ORCHESTRATE_BLUE("║") +
-        f"  Opus baseline:           ${baseline_cost:.2f}".ljust(border_width) +
+        f"  {Color.CONFIDENCE_GREEN(bound)}".ljust(border_width) +
         Color.ORCHESTRATE_BLUE("║")
     )
-
-    # Savings highlight
-    savings = baseline_cost - session_cost
-    savings_pct = (savings / baseline_cost * 100) if baseline_cost > 0 else 0
-    savings_line = f"  {Color.CONFIDENCE_GREEN(f'Saved: ${savings:.2f} ({int(savings_pct)}%)')}"
-    lines.append(
-        Color.ORCHESTRATE_BLUE("║") +
-        savings_line.ljust(border_width) +
-        Color.ORCHESTRATE_BLUE("║")
-    )
-
-    # Monthly summary (if provided)
-    if month_cost and month_savings:
-        lines.append(Color.ORCHESTRATE_BLUE(f"  {'-' * (border_width - 2)}"))
+    if month_cost:
         lines.append(
             Color.ORCHESTRATE_BLUE("║") +
-            f"  This month: ${month_cost:.2f} saved".ljust(border_width) +
-            Color.ORCHESTRATE_BLUE("║")
-        )
-
-    # Annual projection (if provided)
-    if annual_projection:
-        lines.append(
-            Color.ORCHESTRATE_BLUE("║") +
-            f"  {Color.CONFIDENCE_GREEN(f'Yearly: ${annual_projection:.2f} saved')}".ljust(border_width) +
+            f"  This month: ${month_cost:.2f} spent".ljust(border_width) +
             Color.ORCHESTRATE_BLUE("║")
         )
 
@@ -378,7 +344,6 @@ __all__ = [
     "ConfidenceLevel",
     "RoutingDecision",
     "format_confidence_bar",
-    "format_savings_bar",
     "format_box",
     "format_profile_header",
     "format_alert_box",

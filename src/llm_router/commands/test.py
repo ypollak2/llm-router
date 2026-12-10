@@ -78,8 +78,6 @@ def _run_test(prompt: str) -> None:
         out_rate = costs.get("output", 0.0) * 1000
         chosen_cost = (est_in * in_rate + est_out * out_rate) / 1_000_000
         baseline_cost = (est_in * BASELINE_IN + est_out * BASELINE_OUT) / 1_000_000
-        saved = max(0.0, baseline_cost - chosen_cost)
-        savings_pct = round(saved / baseline_cost * 100) if baseline_cost > 0 else 0
 
         W = 56
         HR = "+" + "-" * W + "+"
@@ -107,10 +105,6 @@ def _run_test(prompt: str) -> None:
             est_in=est_in, est_out=est_out)))
         print(row(f"  Chosen cost: ${chosen_cost:.5f}"))
         print(row(f"  Baseline:    ${baseline_cost:.5f}"))
-        if saved > 0:
-            print(row(f"  Saved:       {_green(f'${saved:.5f}  ({savings_pct}% cheaper)')}"))
-        else:
-            print(row("  Saved:       —"))
         print(HR)
         print()
 

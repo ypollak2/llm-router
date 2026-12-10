@@ -72,10 +72,10 @@ def _window(**kw):
     return lv.LedgerWindow(**base)
 
 
-def test_the_kpi_ledger_line_splits_the_subscription_bucket_by_seat_and_labels_its_n():
+def test_the_kpi_ledger_line_splits_the_subscription_bucket_by_seat_and_carries_no_money():
     line = _window(subscription_claude_n=90, subscription_other_n=5).line()
     assert "subscription 95 (Claude seat 90 + other seats 5)" in line, line
-    assert "est. saved $4.92 (n=634 calls)" in line, line
+    assert "saved" not in line and "$" not in line, line      # UX-MONEY-1: counts only
 
 
 def test_a_ledger_window_without_the_split_keeps_the_one_bucket():
@@ -125,9 +125,8 @@ def test_the_status_bar_mix_falls_back_to_the_one_bucket_for_a_package_without_t
     assert hook._calls_str(lv) == "sub:95 free:5 paid:0 n=100 ledger rows, session"
 
 
-def test_the_status_bar_money_says_calls(monkeypatch):
-    from llm_router import ledger_view as lv
-
+def test_the_status_bar_has_no_money_segment(monkeypatch):
+    """UX-MONEY-1: the ``~$0.26 est n=44 calls`` segment is gone; the bar's figures are call counts."""
     hook = _status_bar()
-    assert hook._usd_seg(lv, lv.Figure(0.26, 44, "today", "x", "s", "estimated", None), "est") == "~$0.26 est n=44 calls"
+    assert not hasattr(hook, "_usd_seg") and not hasattr(hook, "_money_part")
 

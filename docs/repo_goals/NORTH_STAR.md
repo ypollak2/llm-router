@@ -30,11 +30,11 @@ savings comes from the 15.2.0 correction (`CHANGELOG.md:45`, `CHANGELOG.md:83-88
 7. **Never trade quality for quota.** Routed answers must be as good as Claude's for the
    task. Quality is measured independently (RouterArena, `docs/BACKEND-QUALITY.md`), and
    a quality regression blocks a release.
-8. **Tell each user what it did for them.** Every savings display shows one figure, labelled
-   as an estimate, with its n: `est. saved $X (n=Y) vs <baseline>` or `~$X est`
-   (`dashboard_data.Summary.display()`/`.compact()`). The verified split is still computed
-   for doctor/debug but is not displayed. (Owner decision 2026-09-27: a structurally-$0
-   verified headline read as "llm-router saved nothing".)
+8. **Tell each user what it did for them.** Every savings display shows one figure, the savings-v2
+   upper bound: `up to $X (upper bound)` (`ledger_view.upper_bound`, used by
+   `dashboard_data.Summary.display()`/`.compact()`). The verified split is still computed
+   for doctor/debug but is not displayed. (Owner decision 2026-12-08: never a floor, an
+   exact, signed, per-year or percentage figure.)
 9. **Fail open to Claude, never to a wrong answer.** If a model is slow, missing or
    unusable, Claude answers. Chronically bad models get demoted. (`README.md:411-413`)
 10. **Stay the right size.** It is built for individual developers and small teams.

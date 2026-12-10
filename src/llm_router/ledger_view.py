@@ -906,18 +906,46 @@ def show(fig: "Figure | None", fmt: str = "{}", *, unit: str | None = None,
 
 
 def money_fragment(measured_usd: float | None, estimated_usd: float | None) -> str:
-    """The saved-money fragment with verified apart from estimated (P35-1, D-220; F103): the
-    estimate first (``~$5.00 est. saved``), then the verified counterfactual savings
-    (``$2.00 verified saved``), joined by `` · ``. Both are SAVINGS against a baseline, never
-    metered spend, so neither is called "measured". A segment without money is dropped; with
-    neither, ``~$0.00 est. saved``. Never one summed figure. (``measured_usd`` is the ledger's
-    ``verified_usd``.)"""
-    parts = []
-    if estimated_usd:
-        parts.append(f"~${estimated_usd:,.2f} est. saved")
-    if measured_usd:
-        parts.append(f"${measured_usd:,.2f} verified saved")
-    return " · ".join(parts) if parts else "~$0.00 est. saved"
+    """The savings fragment every surface prints (UX-MONEY-1, owner decision 2026-12-08): the ONE
+    ``up to $X.XX (upper bound)`` cap, or ``""`` when no bound is known.
+
+    The two figures this used to render (the verified counterfactual and the unverified estimate)
+    are ledger arithmetic, not a saving, and the owner rule forbids them in text: a floor, an exact
+    figure and a "verified saved" label each read as money the user got back. ``savings_stats`` and
+    ``Summary`` keep both numbers in their dicts and in ``--json``; only this text changed.
+    ``measured_usd`` / ``estimated_usd`` are kept so the many callers that pass a cached pair keep
+    working — neither is rendered, because a bound is a property of the window (v2 priced its
+    steps), not of a pair of totals; use :func:`upper_bound` when the window is known."""
+    return ""
+
+
+def upper_bound(*, window: str = "today", now=None, db_path=None, proxy_path=None,
+                rollup_path=None, long: bool = False) -> str:
+    """THE money line of every text surface: ``up to $X.XX (upper bound) · <window>``, or ``""``
+    when no bound exists (v2 priced no step in the window, the proxy rollup is still building, or
+    there is no ledger). The one number is savings_v2's upper bound, read through
+    :func:`honest_footer` / :func:`render_honest` — never a floor, never a sum of the ledger's
+    A+B+C, never a projection. A window that predates W1 (``lifetime``, ``month``, ``week`` …) has
+    no bound of its own; it reports the bound of the window the bound covers (``since MM-DD``,
+    :func:`v2_bound_bounds`) under that window's own label, so the text says what it covers.
+    ``long=True`` returns the long form of the same footer (``Local today: 12 steps served, 9 runs
+    priced · up to $7.77 (upper bound) · helper calls 4 (not savings)``) that ``llm-router savings``
+    prints, so ``status`` and ``savings`` carry the same n and the same bound.
+    Callers that need counts or a quota build them beside this string; nothing else formats money."""
+    kw = dict(db_path=db_path, proxy_path=proxy_path, rollup_path=rollup_path)
+    try:
+        windows = [resolve(window, now=now)] if window not in ("lifetime", "all") else []
+    except ValueError:
+        windows = []
+    windows.append(v2_bound_bounds(now=now))
+    for bounds in windows:
+        try:
+            foot = honest_footer(combined_saved(bounds, **kw)[1])
+        except Exception:  # noqa: BLE001 -- a money line never breaks the surface that carries it
+            continue
+        if foot is not None and foot.get("local_upper_usd") is not None:
+            return render_honest(foot, short=not long)
+    return ""
 
 
 # ── combined saving: usage.db + proxy local net + proxy tier (D-611, D-613, D-614) ──────────────
@@ -1081,11 +1109,6 @@ def _signed(v: float) -> str:
     return f"{'-' if v < 0 else '+'}${abs(v):,.2f}"
 
 
-def footer_legacy() -> bool:
-    """``LLM_ROUTER_FOOTER_LEGACY=1`` restores the old single "saved ~$X est." figure (A + B + C summed)."""
-    return os.environ.get("LLM_ROUTER_FOOTER_LEGACY", "").strip().lower() in ("1", "true", "on", "yes")
-
-
 def honest_footer(parts: dict) -> dict | None:
     """The honest reading of :func:`combined_saved`'s ``parts``, never a sum (owner decision 2026-12-07).
 
@@ -1163,27 +1186,24 @@ def _money_text(v: float) -> str:
 
 
 def render_honest(foot: dict, *, short: bool = False) -> str:
-    """Text of :func:`honest_footer`: ``Local today: 53 steps served, 38 runs priced · ~$1.09 net (est.) · helper
-    calls 4 (not savings)``; ``short`` is ``~$X net est. <window>`` (or ``<window> net n/a``).
+    """Text of :func:`honest_footer`. The only money it ever prints is the v2 upper bound
+    (D-SV2-1; owner decisions 2026-12-08 and UX-MONEY-1): a floor, a validated net, a tier estimate
+    and a signed figure are all gone from the text (``ledger_floor_usd`` / ``local_net_usd`` /
+    ``tier_est_usd`` stay in the dict for every JSON reader).
 
-    A FAIL verdict adds only the v2 upper bound (D-SV2-1; owner decision 2026-12-08: the ledger floor is
-    gone from the text, ``ledger_floor_usd`` stays in the dict) and never a validated figure:
-    ``Local today: 12 steps served, 9 runs priced · up to $7.77 (upper bound)``;
-    ``short`` is ``up to $Y.YY (upper bound) · <window>`` (same label as the long form; the bound is v2
-    over sub-agent conversations only, savings_v2 "Scope"). The short slot
-    may flip between a number and ``net n/a``: no bound is shown when the v2 net is <= 0 or unknown (v2
-    priced no step), only the validated-money / ``net n/a`` forms."""
+    Long: ``Local today: 12 steps served, 9 runs priced · up to $7.77 (upper bound) · helper calls 4
+    (not savings)``; ``short`` is ``up to $Y.YY (upper bound) · <window>`` (the bound is v2 over
+    sub-agent conversations only, savings_v2 "Scope"). With no bound (v2 net <= 0 or unknown, v2
+    priced no step, or the window predates W1) the slot says so (``bound n/a``) and never prints a
+    number."""
     w = foot["window"]
-    v = foot["local_net_usd"]
     ub = foot.get("local_upper_usd")
     if short:
         if ub is not None:
             return f"{_upper_text(float(ub))} (upper bound) · {w}"
         if foot.get("bound_predates_w1"):
             return f"bound n/a (predates W1) · {w}"
-        if foot["local_money"]:
-            return f"~${v:,.2f} net est. {w}" if v >= 0.005 else f"<$0.01 net est. {w}"
-        return f"{w} net n/a" if foot["local_steps"] is not None else f"{w} n/a ({foot['na_reason']})"
+        return f"{w} bound n/a" if foot["local_steps"] is not None else f"{w} n/a ({foot['na_reason']})"
     if foot["local_steps"] is None:
         local = f"Local {w}: n/a ({foot['na_reason']})"
     else:
@@ -1192,53 +1212,39 @@ def render_honest(foot: dict, *, short: bool = False) -> str:
         elif foot.get("bound_predates_w1"):
             money = "bound n/a (window predates W1)"
         else:
-            money = (f"~${v:,.2f} net (est.)" if v >= 0.005 else "<$0.01 net (est.)") if foot["local_money"] else (
-                "net n/a" if foot.get("local_validated", True) else "net n/a (v2 unvalidated)")
+            money = "bound n/a"
         local = f"Local {w}: {foot['local_steps']:,} steps served, {foot['local_runs']:,} runs priced · {money}"
-    out = f"{local} · helper calls {foot['helper_calls']:,} (not savings)"
-    if foot["tier_est_usd"] is not None:
-        out += f" · tier ~${foot['tier_est_usd']:,.2f} est. (counterfactual, n={foot['tier_n']:,})"
-    return out
+    return f"{local} · helper calls {foot['helper_calls']:,} (not savings)"
 
 
 def render_saved(fig: Figure, parts: dict, *, short: bool = False) -> str:
     """The ONE text of a combined figure (the router line and the money segment both call this).
 
-    Default (honest): :func:`render_honest`, local net money only when realized and > 0, helper calls
-    a count labelled not-savings. ``LLM_ROUTER_FOOTER_LEGACY=1`` restores the combined text:
-    positive: ``saved ~$1.09 est. (n=95: 4 hook/MCP · 53 local steps/38 runs · 0 tier, today)``;
-    ``short`` is ``~$X est. 30d``. Net <= 0 (D-613): ``saved n/a (net <= 0: local -$X, other +$Y,
-    <window>)``, never ``~$0`` and never only the positive part. Proxy part not built: ``n/a`` with
-    the reason. No row behind it: ``n/a (n=0, <window>)``."""
-    if not footer_legacy():
-        foot = honest_footer(parts)
-        if foot is not None:
-            return render_honest(foot, short=short)
-    w = parts["window"]
-    a, b, c = parts["A"], parts["B"], parts["C"]
-    if fig.value is None:
-        why = fig.na_reason or "unknown"
-        return f"{w} n/a ({why})" if short else f"saved n/a ({why}, {w})"
-    if fig.n == 0:
-        return f"{w} n/a (n=0)" if short else f"saved n/a (n=0, {w})"
-    if fig.value <= 0:
-        why = f"net <= 0: local {_signed(b['usd'])}, other {_signed(a['usd'] + c['usd'])}"
-        return f"{w} n/a ({why})" if short else f"saved n/a ({why}, {w})"
-    if short:
-        return f"~${fig.value:,.2f} est. {w}"
-    return (f"saved ~${fig.value:,.2f} est. (n={fig.n:,}: {a['n']:,} hook/MCP · {b['n']:,} local steps/"
-            f"{b['runs']:,} runs · {c['n']:,} tier, {w})")
+    UX-MONEY-1 (owner decision 2026-12-08): the text is the v2 upper bound or nothing —
+    ``up to $X.XX (upper bound) · <window>`` (:func:`upper_bound`), or ``<window> n/a`` when there is
+    no bound. The combined figure's own money is ledger arithmetic (A's unverified saving plus B's
+    local net plus C's counterfactual tier estimate), and every form of it this function used to
+    render — ``saved ~$1.09 est. (n=95: …)``, ``~$X est. 30d``, the signed ``net <= 0`` breakdown —
+    is forbidden in text; the figure stays in ``fig`` and in ``--json``.
+
+    ``LLM_ROUTER_FOOTER_LEGACY`` used to restore that combined text. It is gone (UX-MONEY-1): a flag
+    that turns the owner's rule off is not a detail flag, and keeping the branch kept the banned
+    strings in the source. The window choice it also drove (30 days instead of since W1) now always
+    takes the v2 bound's validated population."""
+    foot = honest_footer(parts)
+    if foot is not None:
+        return render_honest(foot, short=short)
+    return f"{parts['window']} n/a"
 
 
 def savings_line(*, now=None, db_path=None, proxy_path=None, rollup_path=None) -> dict:
-    """Today and the window since W1 (``v2_bound_bounds``; 30 calendar days under legacy), each through :func:`combined_saved`, and the one text
-    both status-line surfaces print: ``<today> · <30d short>`` (D-614). JSON-ready."""
+    """Today and the window since W1 (``v2_bound_bounds``; the v2 bound's validated population), each
+    through :func:`combined_saved`, and the one text both status-line surfaces print:
+    ``<today> · <since W1 short>`` (D-614). JSON-ready; the figures keep every raw field."""
     now = _now_ts(now)
     kw = dict(db_path=db_path, proxy_path=proxy_path, rollup_path=rollup_path)
     today, tparts = combined_saved(resolve("today", now=now), **kw)
-    # the second slot: since W1 went live (the v2 bound's validated population), not 30 days; the legacy
-    # combined text keeps its 30d window (it prints no v2 bound)
-    d30, dparts = combined_saved(calendar_bounds(30, now=now) if footer_legacy() else v2_bound_bounds(now=now), **kw)
+    d30, dparts = combined_saved(v2_bound_bounds(now=now), **kw)
     return {"today": today.to_dict(), "today_parts": tparts, "d30": d30.to_dict(), "d30_parts": dparts,
             "text": render_saved(today, tparts) + " · " + render_saved(d30, dparts, short=True)}
 
@@ -1938,26 +1944,6 @@ def window_summary(since: "str | Bounds | float | datetime | None" = "24h",
         scope=bounds.scope, has_data=rows is not None, **(judge_figures(bounds) if judge else {}))
 
 
-def _saved_segments(lw: LedgerWindow) -> str:
-    """D-247: the estimate and the verified saving are two segments, never one sum. An empty
-    segment is dropped; an unknown one (None, e.g. an old cache without the split) is ``n/a``."""
-    est = (lw.unverified_usd, lw.unverified_n)
-    ver = (lw.verified_usd, lw.verified_n)
-    if any(v is None for v in est + ver):
-        known = [(k, v) for k, v in (("est.", est), ("verified", ver)) if None not in v]
-        if not known:
-            return "est. saved n/a"
-        segs = [f"{k} saved ${u:,.2f} (n={n:,} calls)" for k, (u, n) in known if n or u]
-        missing = "est." if None in est else "verified"
-        return " · ".join(segs + [f"{missing} saved n/a"])
-    segs = []
-    if est[1] or est[0]:
-        segs.append(f"est. saved ${est[0]:,.2f} (n={est[1]:,} calls)")
-    if ver[1] or ver[0]:
-        segs.append(f"verified saved ${ver[0]:,.2f} (n={ver[1]:,} calls)")
-    return " · ".join(segs) or "est. saved $0.00 (n=0 calls)"
-
-
 def format_line(lw: LedgerWindow) -> str:
     """The one printed form. Identity tests compare this string across surfaces. Unknown parts
     print ``n/a``; ``unclassified`` appears only when non-zero."""
@@ -1974,5 +1960,6 @@ def format_line(lw: LedgerWindow) -> str:
         subscription = f"subscription {na(lw.subscription_n)}"
     mix = (f"local {na(lw.local_n)} / {subscription} / paid {na(lw.paid_n)}"
            + (f" / unclassified {lw.unclassified_n}" if lw.unclassified_n else ""))
-    saved = _saved_segments(lw)
-    return f"ledger {lw.window}: {na(lw.n)} executed ({by}) · mix {mix} · {saved}"
+    # UX-MONEY-1: no money in the ledger line (the est./verified segments are gone); the one savings
+    # figure is the upper bound, ``upper_bound()``, printed beside it by the surfaces that show money.
+    return f"ledger {lw.window}: {na(lw.n)} executed ({by}) · mix {mix}"

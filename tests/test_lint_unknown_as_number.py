@@ -137,7 +137,7 @@ def test_the_fixed_source_is_clean() -> None:
 # claw-code free panel).
 # 104 -> 103 (F121 / D-247): digest/gain/retrospective/quota_savings/demo/cost keep an unknown cost
 # as None (printed n/a) instead of coercing it to 0.
-BASELINE = 103
+BASELINE = 102
 
 
 def _current_count() -> int:

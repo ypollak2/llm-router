@@ -331,7 +331,7 @@ def test_statusline_reports_today_not_the_session():
 # ── task 33 ────────────────────────────────────────────────────────────────────
 
 
-def test_session_summary_labels_money_as_saved():
+def test_session_summary_money_is_only_the_upper_bound():
     """The most-screenshotted line this product produces must not read as spend.
 
     The condensed summary renders `today ~$X est · lifetime ~$Y est · quota
@@ -372,14 +372,13 @@ def test_session_summary_labels_money_as_saved():
 
     # P3.4-B4: the today fragment comes from the ledger window and is left out (n/a, never $0.00)
     # when this home has no usage database; when present it must be labelled and carry its n.
+    # UX-MONEY-1: the Stop line carries no lifetime total and no est. figure; its only money is the
+    # upper bound ("up to $X (upper bound) · today"), left out when no bound exists.
     assert "today $" not in line, f"the money figure is unlabelled and will be read as spend: {line!r}"
-    assert "today" not in line or re.search(r"today ~\$[\d,.]+ est \(n=", line), (
-        f"the today figure is unlabelled or has no n: {line!r}"
+    assert "$" not in line or re.search(r"up to \$[\d,.]+ \(upper bound\)", line), (
+        f"a dollar figure that is not the upper bound reached the Stop line: {line!r}"
     )
-    assert "est" in line, f"the money figure is unlabelled and will be read as spend: {line!r}"
-    assert "lifetime ~$" in line, (
-        f"the lifetime figure is unlabelled and will be read as spend: {line!r}"
-    )
+    assert "lifetime" not in line and "est" not in line.split("quota")[0].replace("routed", ""), line
     assert "verified" not in line.lower(), (
         f"'verified'/'unverified' must not reach a user-facing surface: {line!r}"
     )

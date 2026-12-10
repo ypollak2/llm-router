@@ -134,7 +134,10 @@ class TestTeamReport:
 
         captured = capsys.readouterr()
         assert "Calls:     100" in captured.out
-        assert "$2.5" in captured.out or "2.5000" in captured.out
+        # UX-MONEY-1: real billed spend stays; the saved_usd figure is never printed, the savings
+        # line is the upper bound (or "no bound yet")
+        assert "$0.5000" in captured.out and "$2.5" not in captured.out and "2.5000" not in captured.out
+        assert "Saved:" not in captured.out and ("no bound yet" in captured.out or "upper bound" in captured.out)
         assert "80%" in captured.out
 
 

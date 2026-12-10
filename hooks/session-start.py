@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# llm_router-hook-version: 48
+# llm_router-hook-version: 49
 """SessionStart hook — inject routing banner, start Ollama, refresh Claude usage.
 
 Fires once when a new Claude Code session begins. Four jobs:
@@ -1562,31 +1562,13 @@ def _weekly_digest() -> str:
         ).fetchall()
         conn.close()
 
-        # Resolve the Opus host baseline from the single source of truth; fall
-        # back to the current rate if cost isn't importable in this hook context.
-        try:
-            from llm_router.cost import (
-                _HOST_INPUT_PER_M as _host_in,
-                _HOST_OUTPUT_PER_M as _host_out,
-            )
-        except Exception:
-            _host_in, _host_out = _HOST_IN_PER_M_FALLBACK, _HOST_OUT_PER_M_FALLBACK
-
         calls = total_in = total_out = 0
-        saved = 0.0
-        for provider, cnt, in_tok, out_tok, cost in rows:
+        for provider, cnt, in_tok, out_tok, _cost in rows:
             if provider == _CACHE_PROVIDER:
                 continue
             calls     += cnt
             total_in  += in_tok
             total_out += out_tok
-            # Same free/subscription logic as cost.get_savings_by_period so the
-            # weekly digest and llm_savings agree for the 7-day window.
-            baseline   = (in_tok * _host_in + out_tok * _host_out) / 1_000_000
-            if provider in _FREE_PROVIDERS:
-                saved += baseline
-            elif provider != "subscription":
-                saved += max(0.0, baseline - cost)
 
         if calls == 0:
             return ""
@@ -1600,10 +1582,17 @@ def _weekly_digest() -> str:
 
         total_tok = total_in + total_out
         tok_str = f"{total_tok / 1000:.1f}k" if total_tok >= 1000 else str(total_tok)
-        yearly = saved / 7 * 365
+        # UX-MONEY-1 (owner decision 2026-12-08): the one savings figure is the v2 upper bound
+        # ("up to $X (upper bound) · 7d"), or none when no bound exists; no per-year projection.
+        try:
+            from llm_router.ledger_view import upper_bound as _upper_bound
+
+            bound = _upper_bound(window="7d")
+        except Exception:
+            bound = ""
         return (
-            f"\n📊 Weekly digest: {calls} calls · {tok_str} tok · ${saved:.2f} saved last 7 days"
-            f"  (≈${yearly:.0f}/yr at this rate)"
+            f"\n📊 Weekly digest: {calls} calls · {tok_str} tok last 7 days"
+            + (f" · {bound}" if bound else "")
         )
     except Exception:
         return ""

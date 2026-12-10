@@ -75,8 +75,9 @@ def test_sessionend_no_alltime_labelled_weekly():
     assert 'd[0] == "all time"' not in txt or "saved this week" not in txt, (
         "session-end must not label an all-time total 'saved this week'"
     )
-    # the weekly fallback reads the weekly bucket (F116: its verified / est. split, never a merged sum)
-    assert '.get("this week")' in txt and "saved this week:" in txt
+    # UX-MONEY-1: the Stop prints no weekly (or any windowed) money split at all, so there is no
+    # "saved this week" string left for an all-time total to be mislabelled into
+    assert "saved this week" not in txt and "saved this month" not in txt
 
 
 def test_sessionstart_digest_uses_opus_not_sonnet_baseline():
@@ -106,7 +107,7 @@ def test_sessionend_free_section_not_mislabeled_sonnet_and_fallback_is_current()
     txt = (_SRC / "hooks" / "session-end.py").read_text()
     # D4: the exact user-visible free-section label (not the unrelated tier-panel comment).
     assert "saved{_RESET} vs Sonnet" not in txt, "free-section savings mislabeled 'vs Sonnet'"
-    assert "saved{_RESET} vs Claude host" in txt
+    assert "gross saved" not in txt, "UX-MONEY-1: the free section prints no saving at all"
     # D8: fallback host price is the current 5/25, not the stale 15/75.
     assert "HOST_INPUT_PER_M  = 15.0" not in txt
     assert "HOST_OUTPUT_PER_M = 75.0" not in txt

@@ -54,12 +54,11 @@ def test_figure_dict_round_trip_keeps_the_second_n_only_when_present():
     assert Figure.from_dict(f.to_dict()) == f
 
 
-def test_money_fragment_never_sums_measured_and_estimated():
-    assert money_fragment(2.0, 5.0) == "~$5.00 est. saved · $2.00 verified saved"
-    assert money_fragment(0.0, 5.0) == "~$5.00 est. saved"
-    assert money_fragment(2.0, 0.0) == "$2.00 verified saved"
-    assert money_fragment(0.0, 0.0) == "~$0.00 est. saved"
-    assert "$7.00" not in money_fragment(2.0, 5.0)
+def test_money_fragment_never_prints_the_measured_or_estimated_totals():
+    # UX-MONEY-1: the two-segment "est. saved · verified saved" fragment is gone; the cached totals are
+    # ledger arithmetic and the only savings figure is the upper bound (ledger_view.upper_bound).
+    for pair in ((2.0, 5.0), (0.0, 5.0), (2.0, 0.0), (0.0, 0.0)):
+        assert money_fragment(*pair) == ""
 
 
 # -- quota rate -----------------------------------------------------------------------------------

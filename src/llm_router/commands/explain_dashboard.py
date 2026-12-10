@@ -211,7 +211,6 @@ def _savings_panel_block() -> list[str]:
         # claude_usage / codex_usage / gemini_usage — same shape
         plat_calls = 0
         plat_tokens = 0
-        plat_saved = 0.0
         for table in ("claude_usage", "codex_usage", "gemini_usage"):
             r = _table_count_and_sum(
                 conn, table, ["tokens_used", "cost_saved_usd"], where
@@ -220,43 +219,30 @@ def _savings_panel_block() -> list[str]:
                 continue
             c, sums = r
             tokens = int(sums[0])
-            saved = sums[1]
             plat_calls += c
             plat_tokens += tokens
-            plat_saved += saved
             if c > 0:
                 out.append(_note(f"{table}:"))
                 out.append(_kv("  rows:", str(c)))
                 out.append(_kv("  tokens_used:", f"{tokens:,}"))
-                out.append(_kv("  cost_saved_usd (est.):", f"est. ${saved:.4f}"))
                 out.append(_blank())
 
         # savings_stats — no token columns
-        from llm_router.savings import UNVERIFIED_SAVED_SQL, VERIFIED_SAVED_SQL
-        ss_result = _table_count_and_sum(
-            conn, "savings_stats", [VERIFIED_SAVED_SQL, UNVERIFIED_SAVED_SQL], where
-        )
+        ss_result = _table_count_and_sum(conn, "savings_stats", ["1"], where)
         ss_calls = 0
-        ss_saved = 0.0
         if ss_result is not None:
-            ss_calls, sums = ss_result
-            ss_saved = sums[0]
+            ss_calls, _sums = ss_result
             if ss_calls > 0:
                 out.append(_note("savings_stats (no token column):"))
                 out.append(_kv("  rows:", str(ss_calls)))
-                out.append(_kv("  verified saved:", f"${ss_saved:.4f} verified"))
-                out.append(_kv("  unverified (est.):", f"est. ${sums[1]:.4f}"))
                 out.append(_blank())
 
         total_calls = usage_calls + plat_calls + ss_calls
         total_tokens = usage_tokens + plat_tokens  # savings_stats has none
-        # F121 / D-247: the per-platform cost_saved_usd (an estimate) and the savings_stats
-        # verified saving are two figures. They are printed apart, never added into one.
-        out.append(_note("TOTAL (the SAVINGS today row shows these two, not their sum):"))
+        # UX-MONEY-1: no per-table dollar savings; the SAVINGS panel shows the one upper bound.
+        out.append(_note("TOTAL (the SAVINGS panel shows the one upper bound, not a sum of these):"))
         out.append(_kv("  calls:", str(total_calls)))
         out.append(_kv("  tokens:", f"{total_tokens:,}"))
-        out.append(_kv("  est. saved (platform tables):", f"est. ${plat_saved:.4f}"))
-        out.append(_kv("  verified saved (savings_stats):", f"${ss_saved:.4f} verified"))
     finally:
         conn.close()
 

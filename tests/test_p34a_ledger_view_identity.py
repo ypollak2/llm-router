@@ -184,21 +184,29 @@ def _saved(window: str) -> tuple[float, int]:
     return usd + 0.5 + 0.2, n
 
 
-#: D-247: the only verified row in the seed is S1 ($0.50); the line prints it apart from the estimate.
+#: D-247 recorded the seed's one verified row (S1, $0.50); it stayed because ``_saved`` adds it. UX-MONEY-1
+#: took both figures out of the line, so no oracle reads them any more.
 _VERIFIED_USD, _VERIFIED_N = 0.5, 1
 
 
 def _expected_line(window: str) -> str:
+    """The ledger line without money: UX-MONEY-1 (owner decision 2026-12-08) took the est./verified
+    savings segments out of it (``ledger_view.format_line``); the one savings figure is the upper bound,
+    which :func:`_expected_bound` oracles separately."""
     ex = EXPECTED_EXEC[window]
     loc, sub, paid = EXPECTED_MIX[window]
     claude, other = EXPECTED_SEATS[window]
     assert claude + other == sub
-    usd, n = _saved(window)
     by = " ".join(f"{p} {c}" for p, c in sorted(ex.items(), key=lambda kv: (-kv[1], kv[0])))
     return (f"ledger {window}: {sum(ex.values())} executed ({by}) · mix local {loc} / "
-            f"subscription {sub} (Claude seat {claude} + other seats {other}) / paid {paid} · "
-            f"est. saved ${usd - _VERIFIED_USD:,.2f} (n={n - _VERIFIED_N:,} calls) · "
-            f"verified saved ${_VERIFIED_USD:,.2f} (n={_VERIFIED_N:,} calls)")
+            f"subscription {sub} (Claude seat {claude} + other seats {other}) / paid {paid}")
+
+
+def _expected_bound() -> str | None:
+    """The one money line (``ledger_view.upper_bound``), by hand over the rollup fixture. The seed's
+    proxy rows carry no size estimate and no served rows before ``V2_BOUND_SINCE`` (2026-12-07; this
+    home's clock is 2026-10-17), so v2 priced no step: there is no bound, and the text says so."""
+    return None
 
 
 def _dashboard_line(window: str, db: Path) -> str:
@@ -220,6 +228,8 @@ def _summary_line(hours: float) -> str:
 
 
 def _kpi_line(days: int) -> str:
+    """The ledger line as ``kpi`` prints it. UX-MONEY-1: it carries no money, so the bound is checked
+    separately (``_expected_bound``); here the line itself is what the three surfaces must agree on."""
     from llm_router.commands import kpi
 
     card = kpi.compute_scorecard(days=days)

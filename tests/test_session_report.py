@@ -6,6 +6,7 @@ filters test/mock data, and uses honest terminology.
 
 from __future__ import annotations
 
+import re
 import importlib.util
 import sqlite3
 import sys
@@ -328,7 +329,8 @@ class TestSavingsMath:
         from llm_router import cost
         expected = (1000 * float(cost._HOST_INPUT_PER_M)
                     + 500 * float(cost._HOST_OUTPUT_PER_M)) / 1_000_000
-        assert f"${expected:.4f}" in text
+        assert f"${expected:.4f}" not in text and "saved" not in text, text   # UX-MONEY-1: tokens, no dollar saving
+        assert "1k↑ 500↓" in text
 
     def test_external_routing_shows_baseline(self):
         """External routing section should show both actual and baseline cost."""
@@ -361,8 +363,9 @@ class TestSavingsMath:
         # Cash rendering — pin the mode rather than inheriting the dev's config.
         lines = se._format_routing_section(tools, subscription=False)
         text = "\n".join(lines)
-        assert "0% saved" not in text, text
-        assert "overspent" in text, text
+        # UX-MONEY-1: the loss is the real billed cost next to the baseline; no saved/overspent figure.
+        assert "saved" not in text and "overspent" not in text, text
+        assert "$10.0000 actual" in text and "baseline" in text, text
 
 
 # ── Issue 6: Free model classification ────────────────────────────────────────
@@ -505,33 +508,26 @@ class TestProductionPolish:
         assert "gpt-4o-mini" in output or "4o-mini" in output
 
     def test_cumulative_savings_readable_format(self, monkeypatch):
-        """F116 / D-247: each period prints the verified and the estimated saving as separate
-        segments, each with its own n, never one merged figure."""
+        """UX-MONEY-1 (F116 / D-247 reversed): each period prints calls and tokens; the ONE money line is
+        the upper bound, and no per-period verified/estimated dollar split or merged sum appears."""
         periods = [
             ("today", 10, 5000, 3000, 0.0234),
             ("this week", 50, 25000, 15000, 0.1234),
             ("this month", 200, 100000, 60000, 1.5678),
             ("all time", 5000, 2500000, 1500000, 45.6789),
         ]
-        split = {
-            "today": [0.0234, 3, 0.5, 7],
-            "this week": [0.1234, 4, 1.0, 9],
-            "this month": [1.5678, 5, 2.0, 11],
-            "all time": [45.6789, 6, 8.0, 13],
-        }
-        monkeypatch.setattr(se, "_ledger_cumulative_split", lambda: split)
-        text = "\n".join(se._format_cumulative_section(periods))
-        assert "$0.02 verified (n=3) · ~$0.50 est. (n=7)" in text
-        assert "$45.68 verified (n=6) · ~$8.00 est. (n=13)" in text
-        assert "$1.57 verified (n=5)" in text
-        # the merged sum (45.68 + 8.00) is never printed, nor a lone saved total
-        assert "53.68" not in text and "lifetime" in text
+        monkeypatch.setattr(se, "_ledger_compact", lambda w: "up to $7.77 (upper bound) \u00b7 today")
+        text = re.sub(r"\x1b\[[0-9;]*m", "", "\n".join(se._format_cumulative_section(periods)))
+        assert "up to $7.77 (upper bound)" in text and "5,000 calls" in text and "4.0M tok" in text
+        for banned in ("verified", "est.", "45.68", "0.02", "/mo", "/yr"):
+            assert banned not in text, (banned, text)
+        assert text.count("$") == 1                          # the bound is the only dollar figure
 
-    def test_cumulative_savings_without_a_split_is_na_not_the_merged_sum(self, monkeypatch):
+    def test_cumulative_savings_without_a_bound_says_so_never_a_figure(self, monkeypatch):
         periods = [("today", 10, 5000, 3000, 0.0234), ("all time", 5000, 2500000, 1500000, 45.6789)]
-        monkeypatch.setattr(se, "_ledger_cumulative_split", lambda: {})
+        monkeypatch.setattr(se, "_ledger_compact", lambda w: None)
         text = "\n".join(se._format_cumulative_section(periods))
-        assert "verified n/a · est. n/a" in text
+        assert "no bound yet" in text and "$" not in text
         assert "45.68" not in text and "0.0234" not in text
 
     def test_consistent_terminology(self, temp_db, session_start):

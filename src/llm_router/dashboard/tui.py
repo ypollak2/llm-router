@@ -196,7 +196,6 @@ class DashboardData:
     daily_labels: list[str] = field(default_factory=list)
     l14_total_calls: int = 0
     l14_total_tokens: int = 0
-    l14_savings: float = 0.0
 
     # Direct Claude Code subscription usage (from ~/.claude/projects/**/*.jsonl)
     cc_usage: CCUsageSummary = field(default_factory=CCUsageSummary)
@@ -339,14 +338,13 @@ def _fetch_data() -> DashboardData:
                 _t = _qw(_window, db_path=_db_path())
                 setattr(d, _saved_attr, _t.saved_usd)
                 setattr(d, _calls_attr, _t.calls)
-            d.l14_savings = _qw("14d", db_path=_db_path()).saved_usd
         except Exception:
             pass
 
         # ── L14 daily series ──────────────────────────────────────────
         # daily_tokens / daily_cost come from the gateway usage table only
         # (free-model throughput + actual API cost paid). daily_cost is the
-        # real cost paid to free APIs — NOT the savings figure (use l14_savings).
+        # real cost paid to free APIs — NOT a savings figure.
         rows = conn.execute(
             "SELECT date(timestamp,'localtime') as day, COUNT(*), "
             "COALESCE(SUM(input_tokens+output_tokens),0), COALESCE(SUM(cost_usd),0) "
@@ -361,7 +359,6 @@ def _fetch_data() -> DashboardData:
 
         d.l14_total_calls = sum(d.daily_calls)
         d.l14_total_tokens = sum(d.daily_tokens)
-        # l14_savings already set above via query_window("14d")
 
     except Exception:
         pass
@@ -666,59 +663,25 @@ class SavingsPanel(Static):
         lines.append(_tc_bold(TN.GREEN, " SAVINGS WALLET"))
         lines.append(_dim("─" * 40))
 
-        def _trend(val: float) -> str:
-            if val > 0:
-                return _tc(TN.GREEN, "\u25b2")
-            elif val < 0:
-                return _tc(TN.RED, "\u25bc")
-            return _tc(TN.FG_DIM, "\u25cf")
-
+        # UX-MONEY-1 (owner decision 2026-12-08): calls per period and the ONE money line, the
+        # upper bound. No per-period "verified saved" dollars, no trend arrows on a dollar sign and no
+        # annualised projection (tokens/cost/savings per year).
         rows = [
-            ("Today", d.today_saved, d.today_saved_calls),
-            ("Week", d.week_saved, d.week_saved_calls),
-            ("Month", d.month_saved, d.month_saved_calls),
-            ("Lifetime", d.lifetime_saved, d.lifetime_saved_calls),
+            ("Today", d.today_saved_calls),
+            ("Week", d.week_saved_calls),
+            ("Month", d.month_saved_calls),
+            ("Lifetime", d.lifetime_saved_calls),
         ]
-        lines.append(
-            f"  {'Period':<10} {'Verified saved':>14} {'Calls':>7} {'Trend':>6}"
-        )
-        lines.append(_dim("  " + "─" * 36))
-        for label, saved, calls in rows:
-            saved_str = f"${saved:.4f}" if saved < 10 else f"${saved:.2f}"
-            color = TN.GREEN if saved > 0 else TN.FG_DIM
-            lines.append(
-                f"  {_tc(TN.CYAN, label):<22} "
-                f"{_tc(color, saved_str):>22} {str(calls):>7}  {_trend(saved)}"
-            )
+        lines.append(f"  {'Period':<10} {'Calls':>7}")
+        lines.append(_dim("  " + "─" * 20))
+        for label, calls in rows:
+            lines.append(f"  {_tc(TN.CYAN, label):<22} {str(calls):>7}")
 
         lines.append("")
-        lines.append(_dim("  " + "─" * 36))
+        lines.append(_dim("  " + "─" * 20))
+        from llm_router import ledger_view as _lv
 
-        # Annualized projections
-        if d.lifetime_saved_calls > 0 and d.lifetime_tokens > 0:
-            # Estimate annual from lifetime data (rough approximation)
-            days_active = max(1, len(d.daily_labels))
-            annual_tokens = int(d.lifetime_tokens / days_active * 365)
-            annual_cost = d.lifetime_cost / days_active * 365
-            annual_saved = d.lifetime_saved / days_active * 365
-
-            def _fmt_tokens(t: int) -> str:
-                if t >= 1_000_000:
-                    return f"{t / 1_000_000:.1f}M"
-                if t >= 1_000:
-                    return f"{t / 1_000:.0f}K"
-                return str(t)
-
-            lines.append(_tc(TN.FG_DIM, "  Annual Projections (est.)"))
-            lines.append(
-                f"  Tokens/yr:    {_tc(TN.CYAN, _fmt_tokens(annual_tokens))}"
-            )
-            lines.append(
-                f"  Cost/yr:      {_tc(TN.YELLOW, f'${annual_cost:.2f}')}"
-            )
-            lines.append(
-                f"  Savings/yr:   {_tc_bold(TN.GREEN, f'${annual_saved:.2f}')} (verified basis)"
-            )
+        lines.append("  " + _tc_bold(TN.GREEN, _lv.upper_bound(window="today", long=True) or "no bound yet"))
 
         # ── Direct Claude Subscription Usage ──────────────────────────────
         cc = d.cc_usage
@@ -791,7 +754,6 @@ class ActivityPanel(Static):
         lines.append(
             f"  {_tc(TN.CYAN, 'Calls')}: {d.l14_total_calls:<6}  "
             f"{_tc(TN.TEAL, 'Tokens')}: {_fmt_tokens(d.l14_total_tokens):<8}  "
-            f"{_tc(TN.GREEN, 'Verified saved')}: ${d.l14_savings:.4f}  "
             f"{_tc(TN.FG_DIM, 'Avg')}: {avg_calls:.0f}/day"
         )
         lines.append("")

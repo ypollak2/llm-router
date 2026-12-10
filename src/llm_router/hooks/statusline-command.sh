@@ -505,9 +505,7 @@ fi
 if [ -n "$s_helper_n" ] && [ "$s_helper_n" -gt 0 ] && [ -n "$s_money_win" ]; then
     parts+=("🔧 ${_DIM}helper calls ${s_helper_n} (not savings)·${s_money_win}${_RESET}")
 fi
-if [ -n "$s_money_m" ] && [ -n "$s_money_m_n" ] && [ -n "$s_money_win" ]; then
-    parts+=("💵 ${_GREEN}${s_money_m}${_RESET}${_DIM}·${s_money_win} n=${s_money_m_n} calls${_RESET}")
-fi
+# UX-MONEY-1: no "verified saved" segment. An old cache may still carry money_m; it is parsed and never printed.
 
 # ⚖ route mix -- this SESSION's executed calls by class (L local / S the Claude seat / C every other
 # seat, Codex among them / P paid, U unclassified only when non-zero), from one ledger_view window_summary

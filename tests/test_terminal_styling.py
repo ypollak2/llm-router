@@ -18,7 +18,6 @@ from llm_router.terminal_style import (
     ConfidenceLevel,
     RoutingDecision,
     format_confidence_bar,
-    format_savings_bar,
     format_box,
     format_profile_header,
     format_savings_card,
@@ -214,16 +213,11 @@ class TestFormatFunctions:
         # Should have roughly half filled
         assert "%" in bar or "50" in bar
 
-    def test_savings_bar_basic(self):
-        """Test savings bar formatting."""
-        bar = format_savings_bar(saved=100, baseline=200)
-        assert "$100.00" in bar or "$100" in bar
-        assert "50%" in bar or "50" in bar
+    def test_savings_bar_is_gone(self):
+        """UX-MONEY-1: the ``$X saved (N%)`` bar was deleted (no percentage-saved or exact figure)."""
+        import llm_router.terminal_style as ts
 
-    def test_savings_bar_zero_baseline(self):
-        """Test savings bar with zero baseline."""
-        bar = format_savings_bar(saved=10, baseline=0)
-        assert bar == "N/A"
+        assert not hasattr(ts, "format_savings_bar") and "format_savings_bar" not in ts.__all__
 
     def test_box_formatting(self):
         """Test box drawing component."""
@@ -255,7 +249,8 @@ class TestFormatFunctions:
         )
         assert Symbol.MONEY.value in card
         assert "$0.18" in card
-        assert "$2.47" in card
+        assert "$2.47" not in card          # UX-MONEY-1: the baseline counterfactual is not shown
+        assert "saved" not in card.lower() and "%" not in card
         assert "╔" in card
         assert "╝" in card
 

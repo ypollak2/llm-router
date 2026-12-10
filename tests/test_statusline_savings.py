@@ -448,8 +448,10 @@ def test_statusline_delegates_rather_than_computing_savings():
     script = ((root / "hooks" / "statusline-command.sh").read_text()
               + (root / "statusline_segments.py").read_text())
 
-    assert "dashboard_data import" in script and "summary" in script, (
-        "statusline no longer delegates to dashboard_data.summary() — it is "
+    # UX-MONEY-1: the statusline's one money figure is ledger_view's upper bound (savings_line /
+    # honest_footer), never a figure it computes itself.
+    assert "ledger_view" in script and "savings_line" in script, (
+        "statusline no longer delegates to ledger_view.savings_line() — it is "
         "computing savings itself again, which under-reports by reading one "
         "table when the value spans five."
     )
@@ -457,52 +459,6 @@ def test_statusline_delegates_rather_than_computing_savings():
         assert not _re.search(
             rf"SUM\s*\(\s*(COALESCE\s*\(\s*)?{column}\b", script, _re.I
         ), f"statusline sums {column} directly again — see INV-COST-004"
-
-
-def test_the_savings_figure_is_labelled():
-    """A bare `$102.31` beside a quota percentage reads as SPEND.
-
-    That ambiguity is what prompted this whole change: the number meant savings,
-    looked like cost, and disagreed with two other surfaces. The label is not
-    decoration.
-
-    2026-09-27: `render_money()` itself is UNCHANGED and still independently
-    tested here, but the live statusline no longer calls it — it calls
-    `dashboard_data.summary(...).compact()` instead (see
-    `test_statusline_delegates_rather_than_computing_savings` and
-    `test_reads_v93_per_platform_tables` for the CURRENT rendered wording).
-    This test still pins `render_money()`'s own contract for whatever else
-    may call it.
-    """
-    from pathlib import Path as _P
-
-    script = (_P(__file__).resolve().parents[1]
-              / "src" / "llm_router" / "hooks" / "statusline-command.sh").read_text()
-    # Match the RENDER line, not the file's header comment — which also contains
-    # 💰 and tripped the first version of this test. Third time today a textual
-    # check confused a mention for a use; the fix is always to anchor on the
-    # construct that does the work, here `parts+=(`.
-    render = [line for line in script.splitlines()
-              if "parts+=(" in line and "💰" in line]
-    assert render, "no 💰 render line found in the statusline script"
-
-    # The label moved INTO render_money(). It used to be appended here by the
-    # shell, which put it after the coverage note — "~$34 saved (33% observed)
-    # today" — reading as though the coverage were today's rather than the
-    # saving. So assert the label on the rendered OUTPUT, which is what a user
-    # sees, rather than on the shell string, which is an implementation detail.
-    from llm_router.dashboard_data import WindowTotals, render_money
-
-    line = render_money(
-        WindowTotals(window="today", calls=1, tokens=1, saved_usd=34.0),
-        session_usd=0.0,
-    )
-    assert "today" in line, f"the 💰 segment carries no period label: {line!r}"
-    assert "saved" in line, f"the 💰 segment does not say what the money is: {line!r}"
-    assert line.index("saved") < line.index("today"), (
-        f"the verb must precede the scope, else the scope modifies the wrong "
-        f"clause: {line!r}"
-    )
 
 
 def test_statusline_never_shows_verified_or_unverified_wording(fake_home):

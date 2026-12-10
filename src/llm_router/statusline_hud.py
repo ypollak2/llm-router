@@ -1,7 +1,7 @@
 """Statusline HUD for live routing visualization.
 
 Renders real-time routing decisions in Claude Code statusline:
-  → haiku [87%] (code/simple) $0.001 saved ⚡
+  → haiku [87%] (code/simple) $0.001 ⚡
 
 This module:
 1. Intercepts routing decisions from router.py
@@ -20,7 +20,6 @@ from dataclasses import dataclass
 from typing import Optional
 
 from llm_router.terminal_style import (
-    Color,
     Symbol,
     RoutingDecision,
 )
@@ -210,7 +209,7 @@ def format_statusline_context(
         Formatted statusline string
 
     Example output (with context):
-        [llm_router] → haiku [87%] (code/simple) $0.001 | 12 calls | $0.18 cost | $2.89 saved
+        [llm_router] → haiku [87%] (code/simple) $0.001 | 12 calls | $0.18 cost
     """
     global _statusline_state
 
@@ -228,8 +227,7 @@ def format_statusline_context(
             f"${_statusline_state.total_cost_session:.2f} cost"
         )
 
-        if _statusline_state.total_saved_session > 0:
-            stats += f" | {Color.CONFIDENCE_GREEN(f'est. ${_statusline_state.total_saved_session:.2f} saved')}"
+        # UX-MONEY-1: no per-session dollar saving here; the one savings figure is the upper bound.
 
         parts.append(f"| {stats}")
 
@@ -260,15 +258,7 @@ def format_replay_summary() -> str:
         f"  {Symbol.MONEY.value} Cost: ${_statusline_state.total_cost_session:.2f}",
     ]
 
-    if _statusline_state.total_saved_session > 0:
-        savings_pct = (
-            (_statusline_state.total_saved_session /
-             (_statusline_state.total_cost_session + _statusline_state.total_saved_session))
-            * 100
-        )
-        summary_lines.append(
-            f"  {Color.CONFIDENCE_GREEN(f'{Symbol.CHECK.value} Savings: est. ${_statusline_state.total_saved_session:.2f} ({int(savings_pct)}%)')}"
-        )
+    # UX-MONEY-1: no saving or percentage line; the one savings figure is ``llm-router savings``'s upper bound.
 
     if _statusline_state.last_decision:
         summary_lines.append(

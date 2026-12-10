@@ -263,14 +263,14 @@ def test_child_writes_the_ledger_cache(big_state, monkeypatch):
     assert d["v"] == hook._LEDGER_CACHE_VERSION == 2 and isinstance(d["ts"], float) and d["day"] == hook._local_day()
     assert len(d["cumulative"]) == 5 and [r[0] for r in d["cumulative"]][0] == "today"
     assert d["cumulative"][-1][1] > 0, "lifetime calls come from the seeded ledger"
-    assert d["today_compact"].startswith("~$") and d["lifetime_compact"].startswith("~$")
-    # P35-1: verified is a separate segment, so the fragment ends "est. saved (n=..)" or "verified saved (n=..)".
-    assert re.search(r" (est\. saved|verified saved) \(n=[\d,]+, today\)$", d["today_compact"]), d["today_compact"]
+    # UX-MONEY-1: the one money fragment is the upper bound or absent (this seeded ledger has no v2-priced
+    # step); the lifetime fragment, the lifetime note and the est./verified pair are gone from the cache.
+    assert "today_compact" not in d or re.fullmatch(r"up to \$[\d,.]+ \(upper bound\) \u00b7 today", d["today_compact"]), d
+    assert "lifetime_compact" not in d and "lifetime_note" not in d, sorted(d)
     from llm_router import ledger_view as lv      # the embedded windows are the ledger's own JSON
     assert lv.LedgerWindow.from_json(d["window_24h"]).window == "24h"
     assert lv.LedgerWindow.from_json(d["window_today"]).window == "today"
     assert d["executed_24h"] == lv.LedgerWindow.from_json(d["window_24h"]).n
-    assert d["lifetime_note"], "every third savings_stats row is unverified: a note exists"
     assert isinstance(d["daily_14d"], list) and d["daily_14d"]
     assert hook._spawned == [], "no live-usage fetch or child was started"
 
@@ -282,11 +282,12 @@ def test_child_computes_each_aggregate_once(big_state, monkeypatch):
     hook._refresh_ledger_cache()
     for window in ("today", "week", "14d", "month", "lifetime"):
         assert rec.count("query_window", window) == 1, (window, rec.calls)
-    # P3.4-B4: only the lifetime fragment still comes from dashboard_data.summary(); the today
+    # UX-MONEY-1: the lifetime fragment, the per-model and per-source dollar splits are gone, so the child
+    # no longer runs the primary-metric, the model-savings or the summary aggregate at all; the today
     # fragment is the ledger window's (ledger_view.window_summary, one call, embedded as JSON).
-    assert rec.count("query_primary_metric") == 1 and rec.count("query_model_savings") == 1, rec.calls
+    assert rec.count("query_primary_metric") == 0 and rec.count("query_model_savings") == 0, rec.calls
     assert rec.count("query_daily") == 1, rec.calls
-    assert rec.count("summary") == 1, rec.calls
+    assert rec.count("summary") == 0, rec.calls
 
 
 # ── S1: the Stop never runs a ledger-wide aggregate ───────────────────────────
@@ -336,14 +337,16 @@ def test_cached_render_is_byte_identical_to_the_live_computation(big_state, monk
     monkeypatch.setattr(hook, "_read_ledger_cache", lambda: hook._LEDGER_LIVE)
     rec = _Recorder(monkeypatch, hook)
     live = _stop(hook, monkeypatch)
-    assert rec.calls, "the reference run did query the ledger (the comparison is not empty)"
+    # UX-MONEY-1: the condensed Stop reads no ledger-wide aggregate even live (its only money is the bound)
+    assert rec.calls or mode == "condensed", "the reference run did query the ledger (the comparison is not empty)"
 
     assert cached == live
     body = json.loads(cached)["systemMessage"]
+    assert "est. saved" not in body and "verified saved" not in body and "~$" not in body, body
     if mode == "condensed":
-        assert "today ~$" in body and "lifetime ~$" in body
+        assert "lifetime" not in body            # UX-MONEY-1: no lifetime total on the Stop line
     else:
-        assert "lifetime" in body and "14-DAY ACTIVITY" in body
+        assert "14-DAY ACTIVITY" in body
 
 
 @pytest.mark.parametrize("table", ["usage", "routing_decisions", "savings_stats", "quota_snapshots",
@@ -367,12 +370,17 @@ def test_seeded_rows_keep_clear_of_every_rolling_window_edge(big_state, table):
         c.close()
 
 
-def test_full_mode_carries_the_lifetime_unverified_note(big_state, monkeypatch):
+def test_full_mode_carries_no_lifetime_note(big_state, monkeypatch):
+    """UX-MONEY-1: the lifetime unverified note ("lifetime ~$X est.") is gone from the cache and from the
+    full Stop message: "lifetime" is not a savings window, and the only money is the upper bound."""
     hook = _isolate(monkeypatch, big_state, "full")
     hook._refresh_ledger_cache()
-    note = json.loads((big_state / _CACHE).read_text())["lifetime_note"]
-    assert note
-    assert f"\n  lifetime {note}\n" in json.loads(_stop(hook, monkeypatch))["systemMessage"]
+    cache = json.loads((big_state / _CACHE).read_text())
+    assert "lifetime_note" not in cache and "lifetime_compact" not in cache, sorted(cache)
+    msg = json.loads(_stop(hook, monkeypatch))["systemMessage"]
+    # the full box still lists lifetime TOKENS (a count); it never puts a dollar figure on any window
+    assert not re.search(r"lifetime\s+(~|up to|\$)", msg), msg
+    assert "est. saved" not in msg and "verified saved" not in msg, msg
 
 
 # ── S1: no cache, stale cache, corrupt cache ──────────────────────────────────
@@ -391,7 +399,7 @@ def test_first_ever_run_renders_a_line_without_ledger_figures(big_state, monkeyp
 def _write_cache(state: Path, **over):
     base = {"v": 2, "ts": time.time(), "day": datetime.now().strftime("%Y-%m-%d"),
             "cumulative": [["today", 1, 2, 0, 0.5]], "daily_14d": [["2026-10-17", 1, 2, 0.5, 3]],
-            "today_compact": "~$0.50 est", "lifetime_compact": "~$9.00 est", "lifetime_note": ""}
+            "today_compact": "up to $0.50 (upper bound) \u00b7 today"}
     base.update(over)
     (state / _CACHE).write_text(json.dumps(base))
 
@@ -420,7 +428,7 @@ def test_unusable_cache_never_raises_and_never_queries(big_state, monkeypatch, n
         rec = _Recorder(monkeypatch, hook)
         line = json.loads(_stop(hook, monkeypatch))["systemMessage"]
         assert rec.calls == [], "an unusable cache is not a reason to scan the ledger (or wait) on the Stop"
-        assert "lifetime" not in line and "today ~$" not in line
+        assert "lifetime" not in line and "up to $" not in line
     finally:
         p = big_state / _CACHE
         if p.is_dir():
@@ -443,7 +451,8 @@ def test_a_fresh_cache_is_shown_one_turn_old(big_state, monkeypatch):
     hook = _isolate(monkeypatch, big_state)
     _write_cache(big_state)
     line = json.loads(_stop(hook, monkeypatch))["systemMessage"]
-    assert "today ~$0.50 est" in line and "lifetime ~$9.00 est" in line
+    assert "up to $0.50 (upper bound) \u00b7 today" in line, line
+    assert "lifetime" not in line and "est. saved" not in line, line
 
 
 def test_helpers_are_live_again_after_the_stop_returns(big_state, monkeypatch):

@@ -217,12 +217,20 @@ def test_render_markdown_has_all_sections(tmp_path):
         assert section in md, f"missing section: {section}"
 
 
-def test_render_markdown_shows_savings(tmp_path):
+def test_render_markdown_has_one_money_line(tmp_path):
+    """UX-MONEY-1: the summary markdown carries the upper bound (or says 'no bound
+    yet') and no percentage-savings figure. The old 'Savings vs always-premium
+    … (N%)' line is gone."""
     store = LineageStore(db_path=tmp_path / "l.db")
     _seed_lineage(store)
     data = collect(lineage_store=store, since_seconds=None)
     md = render_markdown(data)
-    assert "Savings vs always-premium" in md
+    # Banned string gone
+    assert "Savings vs always-premium" not in md
+    assert "Savings vs" not in md
+    # A bound or an explicit "no bound" is present
+    assert "up to $" in md or "no bound yet" in md
+    assert "(upper bound)" in md or "no bound yet" in md
 
 
 # ────────────────────────────────────────────────────────────────────────

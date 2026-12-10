@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# llm_router-hook-version: 5
+# llm_router-hook-version: 6
 """Stop hook (claw-code variant) — session summary: external routing costs + free-model savings.
 
 Identical to session-end.py but omits Claude Code subscription pressure sections
@@ -156,17 +156,11 @@ def _net(baseline_usd: float, actual_usd: float) -> float:
 
 def _format_routing_section(tools: dict[str, dict]) -> list[str]:
     total_calls = sum(t["count"] for t in tools.values())
-    total_in    = sum(t["in"]    for t in tools.values())
-    total_out   = sum(t["out"]   for t in tools.values())
     total_cost  = sum(t["cost"]  for t in tools.values())
-    total_base  = _host_baseline(total_in, total_out)
-    # AUD-06: signed, never clamped. A loss must reach the user — the clamp is exactly what stopped them finding out. This file was outside the CHZ-SS-01 lint's hand-maintained module list until R6 derived that list from `savings.SURFACES`.
-    total_saved = _net(total_base, total_cost)
-    savings_pct = round(total_saved / total_base * 100) if total_base > 0 else 0
-
+    # UX-MONEY-1: calls and real spend only; the one savings figure is ``llm-router savings``'s upper bound.
     lines = [
         f"  External routing  "
-        f"{total_calls} calls  ·  ${total_cost:.4f}  ·  est. {savings_pct}% saved vs Sonnet",
+        f"{total_calls} calls  ·  ${total_cost:.4f}",
         "",
     ]
     for tool, d in sorted(tools.items(), key=lambda x: -x[1]["count"]):
@@ -203,8 +197,6 @@ def _format_free_section(free_rows: list[dict], paid_rows: list[dict]) -> list[s
         by_provider[p]["in"]    += r.get("input_tokens",  0) or 0
         by_provider[p]["out"]   += r.get("output_tokens", 0) or 0
 
-    total_saved = 0.0
-    total_known = 0          # providers with a real token volume (D-247: unknown is n/a, not $0)
     total_calls = len(free_rows)
     body: list[str] = []
     for provider, d in sorted(by_provider.items(), key=lambda x: -x[1]["calls"]):
@@ -213,21 +205,13 @@ def _format_free_section(free_rows: list[dict], paid_rows: list[dict]) -> list[s
             # No reported token volume: no baseline can be defended. This used to invent tokens
             # from the average paid call (500/300 when none) and sum them into the total as a
             # "~est" saving -- a fabricated figure. Unknown now prints n/a and stays out of the sum.
-            body.append(f"  {provider:<10}  {d['calls']:>3}×  —↑ —↓       n/a saved")
+            body.append(f"  {provider:<10}  {d['calls']:>3}×  —↑ —↓")
             continue
-        saved = _host_baseline(in_t, out_t)     # FREE section: cost is zero, so saving = baseline
-        total_saved += saved
-        total_known += 1
         in_k  = f"{in_t  // 1000}k" if in_t  >= 1000 else str(in_t)
         out_k = f"{out_t // 1000}k" if out_t >= 1000 else str(out_t)
-        body.append(
-            f"  {provider:<10}  {d['calls']:>3}×  "
-            f"{in_k}↑ {out_k}↓       est. ${saved:.4f} saved"
-        )
+        body.append(f"  {provider:<10}  {d['calls']:>3}×  {in_k}↑ {out_k}↓")
 
-    saved_txt = f"est. ${total_saved:.4f}" if total_known else "est. n/a"
-    lines = [f"  Free models  {total_calls} calls  ·  {saved_txt} saved vs Sonnet"
-             + "  (Ollama/Codex)", ""]
+    lines = [f"  Free models  {total_calls} calls  (Ollama/Codex)", ""]
     lines += body
     return lines
 

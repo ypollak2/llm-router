@@ -380,9 +380,21 @@ def test_markdown_logo_ascii_is_llm_router_not_chuzom():
     assert "LLM" in collapsed and "ROUTER" in collapsed
 
 
-# ── 5. rendering: no bare-$ headline, and the demoted figure carries n ────
+# ── 5. rendering: ONE money line, and every count keeps its n ─────────────
+#
+# UX-MONEY-1 (owner decision 2026-12-08) supersedes the "verified before
+# unverified, each with its own n" headline this section used to pin: the
+# verified/unverified dollar split ("$X real dollars avoided", "+ $X
+# unverified, n=N") and the lineage-derived "Savings vs always-premium … (N%)"
+# are banned in text. The dollar fields still exist on SessionSummaryData;
+# the text carries only ``up to $X (upper bound)`` plus the counts, which keep
+# the n the MEDIUM finding asked for.
 
-def test_render_markdown_shows_verified_before_unverified(monkeypatch, tmp_path):
+def test_render_markdown_has_one_money_line_and_no_banned_dollar_text(monkeypatch, tmp_path):
+    """The markdown summary must show at most one user-facing dollar figure
+    (``up to $X (upper bound)`` or ``no bound yet``) and must NOT contain
+    the banned strings: 'dollars avoided', 'unverified' next to a dollar
+    sign, or a percentage savings figure."""
     monkeypatch.setenv("LLM_ROUTER_HOME", str(tmp_path))
     db = tmp_path / "usage.db"
     monkeypatch.setenv("LLM_ROUTER_DB_PATH", str(db))
@@ -392,28 +404,31 @@ def test_render_markdown_shows_verified_before_unverified(monkeypatch, tmp_path)
     rows = [_lineage_row(host="ollama", cost_usd=0.0, input_tokens=100, output_tokens=100)]
     data = collect(_FakeLineage(rows), _FakeSessions(), since_seconds=None)
     md = render_markdown(data)
-    assert "Verified savings" in md
-    assert data.verified_usd == 0.0
-    assert data.unverified_n == 1
-    assert "unverified, n=1" in md
-    v_idx = md.index("Verified savings")
-    u_idx = md.index("unverified, n=1")
-    assert v_idx < u_idx, "verified must render before unverified"
+    # Banned strings must not appear
+    assert "dollars avoided" not in md
+    assert "Savings vs always-premium" not in md
+    # No "+ $" pattern (old unverified dollar line)
+    assert "+ $" not in md
+    # The one allowed money line is present (either a bound or "no bound yet")
+    assert "up to $" in md or "no bound yet" in md
+    if "up to $" in md:
+        assert "(upper bound)" in md
 
 
-def test_markdown_demoted_baseline_figure_carries_its_n(monkeypatch, tmp_path):
-    """MEDIUM finding: the lineage-derived '≈$X (Y%) vs always-premium
-    baseline (unverified)' figure had no n. It must now say how many rows it
-    was computed over."""
+def test_render_markdown_counts_still_carry_their_n(monkeypatch, tmp_path):
+    """MEDIUM finding (counts keep their n): even though the dollar figures
+    are removed, the counts must still say how many rows they cover."""
     monkeypatch.setenv("LLM_ROUTER_HOME", str(tmp_path))
     db = tmp_path / "usage.db"
     monkeypatch.setenv("LLM_ROUTER_DB_PATH", str(db))
-    rows = [
-        _lineage_row(host="ollama", cost_usd=0.0, input_tokens=1000, output_tokens=1000),
-        _lineage_row(host="codex", cost_usd=0.0, input_tokens=1000, output_tokens=1000),
-    ]
+    _seed_savings_stats(db, rows=[
+        (_AFTER_GATE.isoformat(), "router", "anthropic/haiku", 5.00, 0.50, 100, 50, None, 0),
+    ])
+    rows = [_lineage_row(host="ollama", cost_usd=0.0, input_tokens=100, output_tokens=100)]
     data = collect(_FakeLineage(rows), _FakeSessions(), since_seconds=None)
-    assert data.total_decisions == 2
     md = render_markdown(data)
-    assert f"n={data.total_decisions}" in md
-    assert "Savings vs always-premium" in md
+    # Counts are still present with their n
+    assert data.unverified_n == 1
+    assert "n=1" in md
+    # No dollar figure next to the unverified count
+    assert "+ $" not in md

@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-# llm_router-hook-version: 1
+# llm_router-hook-version: 2
 """UserPromptSubmit hook (claw-code variant) — compact routing stats status bar.
 
 Identical to status-bar.py but omits the Claude Code subscription usage prefix
 (claw-code has no Anthropic OAuth subscription).
 
-Output: 📊  sub:0 · free:N · paid:N   │   $X.XXX saved (Y%)
+Output: 📊  sub:0 · free:N · paid:N   (no money figure: UX-MONEY-1, the one savings figure is
+`llm-router savings`'s upper bound)
 """
 
 from __future__ import annotations
@@ -121,13 +122,11 @@ def _read_session_stats() -> tuple[int, int, int, float, int]:
 
 
 def _format_status() -> str:
-    sub_calls, free_calls, paid_calls, saved, pct = _read_session_stats()
+    sub_calls, free_calls, paid_calls, _saved, _pct = _read_session_stats()
 
     total_calls = sub_calls + free_calls + paid_calls
     if total_calls > 0:
-        calls_part = f"sub:{sub_calls} · free:{free_calls} · paid:{paid_calls}"
-        savings_part = f"${saved:.3f} saved ({pct}%)" if saved >= 0.001 else "no savings yet"
-        router = f"{calls_part}   │   {savings_part}"
+        router = f"sub:{sub_calls} · free:{free_calls} · paid:{paid_calls}"
     else:
         router = "no calls yet"
 

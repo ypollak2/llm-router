@@ -3,7 +3,7 @@
 Pulls from ~/.llm-router/lineage.db and ~/.llm-router/sessions.db and renders
 a panel-based dashboard with:
 
-    1. HEADLINE   — total cost + savings vs always-premium baseline
+    1. HEADLINE   — the one money line (upper bound) + spend + counts
     2. SPARKLINE  — spend pattern across the session
     3. TIERS      — bar chart of local/cheap/mid/premium distribution
     4. PROVIDERS  — per-provider call counts + cost
@@ -27,18 +27,13 @@ from pathlib import Path
 from llm_router.lineage import Inversion, LineageStore, Tier
 from llm_router.agents import SessionStore
 from llm_router.routing_report import executed_routes, format_executed_routes, format_local_by_cause
-from llm_router.savings import (
-    CanonicalSavings,
-    is_verified_saving,
-    label_money,
-    under_subscription,
-    unverified_note,
-)
+from llm_router.savings import is_verified_saving
 
 
-# Premium baseline pricing — for the "vs always-premium" savings number.
-# Using GPT-4o pricing (mid-tier) so the savings number is realistic, not
-# inflated by comparing to Opus. Update when prices change.
+# Premium baseline pricing — the always-premium counterfactual ``baseline_cost_usd`` /
+# ``savings_usd`` are computed from. Those stay FIELDS (never printed): UX-MONEY-1
+# keeps only the upper bound as text. Using GPT-4o pricing (mid-tier) so the
+# counterfactual is realistic, not inflated by comparing to Opus.
 _BASELINE_PER_1K_INPUT = 0.0025
 _BASELINE_PER_1K_OUTPUT = 0.010
 
@@ -101,13 +96,16 @@ class SessionSummaryData:
     success_count: int = 0
     fail_count: int = 0
 
-    # Point 6/8/12/13 — verified vs unverified savings, shown separately with
-    # their own n. Lineage rows (baseline_cost_usd / savings_usd above) carry
+    # Point 6/8/12/13 — verified vs unverified savings, each with its own n.
+    # UX-MONEY-1: these are FIELDS, never text — no surface prints them as a
+    # dollar figure any more (``bound`` is the one money line). They stay because
+    # the classification is what a JSON reader asks for.
+    #
+    # Lineage rows (baseline_cost_usd / savings_usd above) carry
     # no field recording whether a routed answer actually REPLACED Claude's
     # turn — LineageRecord.outcome and the legacy model_tracking adapter both
     # hardcode "success" regardless (lineage_store.py:359). That estimate is
-    # therefore a baseline-EQUIVALENT counterfactual, not an observed saving,
-    # and this module no longer renders it as a bare headline dollar figure.
+    # therefore a baseline-EQUIVALENT counterfactual, not an observed saving.
     #
     # The verified figure comes from ``savings_stats`` instead (see
     # ``_verified_savings_window``), which DOES carry the realized signal —
@@ -131,6 +129,8 @@ class SessionSummaryData:
     #: P3.4-A: executed-by-provider / local-paid mix / saved / n for the window, from
     #: ``ledger_view`` (never from the capped lineage rows above). ``ledger.line()`` is printed.
     ledger: object | None = None
+    #: UX-MONEY-1: the one money line (``up to $X (upper bound) · <window>``), or "" with no bound.
+    bound: str = ""
 
     @property
     def health(self) -> str:
@@ -251,28 +251,23 @@ def _verified_savings_window(
     return m.verified_usd, m.verified_calls, m.unverified_usd, m.unverified_calls
 
 
-def _verified_and_unverified_strings(data: SessionSummaryData) -> tuple[str, str]:
-    """(verified_label, unverified_note_or_empty) for the headline. Point 2/13:
-    no bare-$ headline, verified first via ``savings.label_money``, unverified
-    shown via ``savings.unverified_note`` (empty string when there is
-    nothing unverified — a surface must never print "+ $0.00 unverified").
-    """
-    from llm_router.pricing import savings_baseline_model
+def _bound_line(since_seconds: float | None) -> str:
+    """THE money line of this surface (UX-MONEY-1): ``up to $X.XX (upper bound) · <window>`` via
+    ``ledger_view.upper_bound`` over the window the panel covers, or ``""`` when the ledger knows
+    no bound for it.
 
-    cs = CanonicalSavings(
-        window="session",
-        baseline_equivalent_avoided_usd=data.verified_usd,
-        routing_overhead_usd=0.0,
-        real_dollars_avoided_usd=data.verified_usd,
-        baseline_model=savings_baseline_model(),
-        n_rows=data.verified_n,
-        provenance_filtered=True,
-        under_subscription=under_subscription(),
-        source="savings_stats (VERIFIED_SAVED_SQL)",
-    )
-    return label_money(data.verified_usd, cs), unverified_note(
-        data.unverified_usd, data.unverified_n
-    )
+    This surface used to print ``$X.XX real dollars avoided … (n=N)``, ``+ $X unverified, n=N``
+    and ``Savings vs always-premium … (N%)`` there. Those are ledger / lineage arithmetic (an
+    avoided-cost counterfactual, its realized/unverified split, a percentage of a baseline); the
+    2026-12-08 owner rule forbids every form of them in text. Counts and real spend stay;
+    ``SessionSummaryData.verified_usd`` / ``unverified_usd`` / ``savings_usd`` stay as fields."""
+    from llm_router import ledger_view as lv
+
+    try:
+        window = "lifetime" if since_seconds is None else lv.rolling(since_seconds / 3600.0).name
+        return lv.upper_bound(window=window, db_path=_usage_db_path()) or ""
+    except Exception:  # noqa: BLE001 -- a money line never breaks the surface that carries it
+        return ""
 
 
 def collect(
@@ -305,6 +300,7 @@ def collect(
     data.ledger = lv.window_summary(
         lv.resolve("lifetime") if since_seconds is None else lv.rolling(data.executed_window_hours),
         db_path=_usage_db_path())
+    data.bound = _bound_line(since_seconds)
     if not rows:
         return data
 
@@ -641,25 +637,23 @@ def render(data: SessionSummaryData, *, console=None) -> None:
         padding=(0, 2),
     )
 
-    # ── HEADLINE — verified savings first, unverified below (point 6/8/13) ──
-    _verified_label, _unverified_str = _verified_and_unverified_strings(data)
-    headline_text = Text.assemble(
-        ("Verified savings  ", "bold"),
-        (_verified_label, "bold green" if data.verified_usd > 0 else "white"),
-    )
+    # ── HEADLINE — the one money line, then spend and counts (UX-MONEY-1) ──
+    # One money figure on this panel, the savings-v2 upper bound; no "verified
+    # savings $X", no "+ $X unverified" and no always-premium baseline dollar
+    # (a routing-decision COUNTERFACTUAL — never money anyone was charged or
+    # credited, and an exact figure reads as money the user got back).
     _win = _window_label(data)
-    headline_lines = [headline_text, Text(f"window {_win}", style="dim")]
-    if _unverified_str:
-        headline_lines.append(Text(f"{_unverified_str}, {_win}", style="dim yellow"))
-    # baseline_cost_usd/savings_usd below are a routing-decision COUNTERFACTUAL
-    # ("what if every prompt had gone to always-premium instead") — never a
-    # dollar figure anyone was actually charged or credited — so it stays out
-    # of the headline and is labelled as vs-baseline, not as "saved".
+    headline_lines = [Text(f"window {_win}", style="dim")]
+    if data.bound:
+        headline_lines.append(Text(data.bound, style="bold green"))
+    else:
+        headline_lines.append(Text("no bound yet", style="dim"))
+    # baseline_cost_usd/savings_usd stay as fields and never reach this text.
     spend_line = Text.assemble(
         ("Spent ", "dim"),
         (_spent_text(data), "bold"),
-        ("  ·  vs always-premium baseline ", "dim"),
-        (f"{_fmt_cost(data.baseline_cost_usd)} (lineage.db estimate, n={data.total_decisions}, {_win})", "dim"),
+        ("  ·  ", "dim"),
+        (f"n={data.total_decisions} classified, {_win} (lineage.db)", "dim"),
     )
     decisions_line = Text.assemble(
         (format_executed_routes(data.executed, data.executed_window_hours), "bold"),
@@ -842,17 +836,10 @@ def render(data: SessionSummaryData, *, console=None) -> None:
         punch_parts.append(
             f"caught {data.pii_catches} PII leak(s) → forced local"
         )
-    if data.savings_usd != 0:     # signed: a negative saving prints as a loss, never dropped
-        # Point 8/12: baseline-equivalent COUNTERFACTUAL, not a verified saving
-        # — see the headline panel above for the actually-observed figure. n
-        # is the row count this estimate was computed over (CLAUDE.md: "a rate
-        # without its denominator is not a measurement" applies to a dollar
-        # estimate the same way).
-        punch_parts.append(
-            f"≈{_fmt_cost(data.savings_usd)} "
-            f"({data.savings_pct * 100:.0f}%) vs always-premium baseline "
-            f"(unverified, n={data.total_decisions}, {_win})"
-        )
+    # UX-MONEY-1: the always-premium line this used to carry ("≈$X (N%) vs
+    # always-premium baseline (unverified, n=…)") is gone — a signed counterfactual
+    # and a percentage of it are both banned in text. The headline carries the
+    # one money line; a copy-pasted summary line carries the counts only.
     punchline = "  ·  ".join(punch_parts) + "."
     punchline_panel = Panel(
         Text(punchline, style="bold bright_white"),
@@ -928,22 +915,14 @@ def render_markdown(data: SessionSummaryData) -> str:
     ]
 
     out.append("## Headline\n")
-    # Point 6/8/13: verified figure first, no bare-$ headline. See
-    # _verified_and_unverified_strings' docstring for what "verified" means
-    # here (savings_stats, not the lineage-derived baseline estimate below).
-    _verified_label, _unverified_str = _verified_and_unverified_strings(data)
+    # UX-MONEY-1: one money figure, the upper bound. The "Verified savings $X … (n=N)",
+    # "+ $X unverified" and "Savings vs always-premium … (N%)" lines this used to
+    # print are gone (see _bound_line). "Spent" stays: it is money actually paid.
     _win = _window_label(data)
-    out.append(f"- **Verified savings:** {_verified_label}, {_win}")
-    if _unverified_str:
-        out.append(f"  {_unverified_str}, {_win}")
-    # P3.4-B5: "Spent" is the ledger's spend (n + window) or n/a; the always-premium figure is the
-    # lineage counterfactual, so it names its source, n and window (it is not a ledger figure).
+    out.append(f"- **Window:** {_win}")
+    out.append(f"- **Savings:** {data.bound or 'no bound yet'}")
     out.append(f"- **Spent:** {_spent_text(data)}")
-    out.append(
-        f"- **Savings vs always-premium (unverified, baseline-equivalent, lineage.db estimate, "
-        f"n={data.total_decisions}, {_win}):** "
-        f"**{_fmt_cost(data.savings_usd)} ({data.savings_pct * 100:.0f}%)**"
-    )
+    out.append(f"- **Classified (n):** {data.total_decisions} (lineage.db, {_win})")
     out.append(f"- **Executed routes:** {format_executed_routes(data.executed, data.executed_window_hours)}")
     if data.ledger is not None:
         out.append(f"- **{data.ledger.line()}**")

@@ -137,52 +137,38 @@ def test_unknown_values_fall_back_instead_of_raising(hook, monkeypatch, value: s
     assert hook._stop_hook_mode() == "condensed"
 
 
-def test_condensed_reports_today_lifetime_and_quota(hook, fixture_home):
-    """The four numbers worth seeing every turn, each labelled.
+_BOUND = "up to $7.77 (upper bound) \u00b7 today"
 
-    Routed count and quota against a CAPTURED box fixture (the invented one
-    had label/money the wrong way round, so these passed while production
-    printed a bare route count). Money against `dashboard_data.summary()` —
-    the ONE canonical figure this line, `llm-router status`,
-    `savings-report`, and `gain` all read (PR #173) — over a fixture DB, so
-    condensed and those other surfaces cannot disagree about the same rows.
 
-    2026-09-27: the money itself is `Summary.compact()` — ONE labelled
-    estimate (realized+unverified merged), not a separate "verified $X" /
-    "est +$Y" pair. See `Summary.estimated_usd`'s docstring for why.
+def test_condensed_reports_the_bound_counts_and_quota(hook, fixture_home, monkeypatch):
+    """The numbers worth seeing every turn, each labelled.
+
+    Routed count and quota against a CAPTURED box fixture. UX-MONEY-1 (owner decision 2026-12-08): the
+    ONE money figure is ``up to $X (upper bound) . today`` (``ledger_view.upper_bound``, via the child's
+    cached fragment); the lifetime total and the est./verified pair are gone from the line.
     """
-    from llm_router import dashboard_data
-
-    today = dashboard_data.summary("today", db_path=fixture_home)
-    lifetime = dashboard_data.summary("lifetime", db_path=fixture_home)
-
+    monkeypatch.setattr(hook, "_ledger_compact", lambda w: _BOUND if w == "today" else None)
     line = hook._condense(_BOXED)
     assert "44 executed (24h)" in line
-    # P3.4-B4: the today fragment carries the ledger's n ("(n=2)"; the label already says today)
-    # F114: each segment carries its own n (the label leads, so the window is not said twice)
-    est, ver = today.compact().split(" · ")
-    assert f"today {est} (n=" in line and f"{ver} (n=" in line
-    assert f"lifetime {lifetime.compact()}" in line
+    assert _BOUND in line and line.count("today") == 1
+    assert "lifetime" not in line, line
     assert "quota used" in line, "quota missing"
     assert chr(10) not in line, "condensed must be ONE line — it prints every turn"
 
 
-def test_money_never_shows_a_bare_unlabelled_figure(hook, fixture_home):
-    """The exact regression this fix closes: a savings figure must never be
-    printed as a bare, unlabelled `lifetime $X` / `today $X` — that reads as
-    realized money rather than an estimate.
-
-    F103: every figure carries the "est. saved" / "verified saved" qualifier and
-    the estimate its "~" (Summary.compact()); never "unverified" or "measured"."""
+def test_money_never_shows_a_bare_unlabelled_figure(hook, fixture_home, monkeypatch):
+    """A savings figure must never be printed bare (``today $X``): the only dollar in the line is the
+    labelled upper bound, and with no bound the line carries no dollar at all."""
+    monkeypatch.setattr(hook, "_ledger_compact", lambda w: _BOUND if w == "today" else None)
     line = hook._condense(_BOXED)
-    assert "lifetime $" not in line
-    assert "today $" not in line
-    # F103: the verified part is "$X verified saved" (savings, never "measured" spend).
+    assert "lifetime $" not in line and "today $" not in line
     assert "unverified" not in line.lower() and "measured" not in line.lower(), (
         f"'unverified'/'measured' must not reach a user-facing surface: {line!r}"
     )
-    assert "lifetime ~$" in line and "est. saved" in line and "verified saved" in line
-    assert "today ~$" in line
+    assert "est. saved" not in line and "verified saved" not in line and "~$" not in line
+    assert line.count("$") == 1 and "(upper bound)" in line
+    monkeypatch.setattr(hook, "_ledger_compact", lambda w: None)
+    assert "$" not in hook._condense(_BOXED)
 
 
 def test_quota_matches_the_status_line_convention(hook, tmp_path, monkeypatch):
@@ -239,24 +225,14 @@ def test_condensed_omits_north_star_when_absent(hook):
     assert "north star" not in line
 
 
-def test_money_comes_from_dashboard_data_not_the_box(hook, fixture_home):
-    """2026-09-27 fix: money is recomputed from `dashboard_data.summary()`,
-    never regex-extracted from the rendered box.
-
-    Before the fix, this file's own `test_condensed_is_derived_from_the_
-    rendered_summary` asserted the OPPOSITE — that editing the box's dollar
-    text changed the line — because that IS how the money used to get there,
-    and how a VERIFIED-only figure ended up mislabelled as "lifetime". Now
-    editing the box's dollar text has NO effect; only the database does.
-    """
-    from llm_router import dashboard_data
-
-    lifetime = dashboard_data.summary("lifetime", db_path=fixture_home)
-
+def test_money_comes_from_the_ledger_bound_not_the_box(hook, fixture_home, monkeypatch):
+    """Money is the ledger's bound (``_ledger_compact``), never regex-extracted from the rendered box:
+    editing the box's dollar text has NO effect on the line."""
+    monkeypatch.setattr(hook, "_ledger_compact", lambda w: _BOUND if w == "today" else None)
     altered = _BOXED.replace("$2299.39", "$9.99").replace("$159.74", "$1.11")
     line = hook._condense(altered)
-    assert "9.99" not in line and "1.11" not in line
-    assert f"lifetime {lifetime.compact()}" in line
+    assert "9.99" not in line and "1.11" not in line and "2299" not in line
+    assert _BOUND in line
 
 
 @pytest.mark.parametrize("execution", [

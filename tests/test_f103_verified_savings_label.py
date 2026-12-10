@@ -22,24 +22,44 @@ def _summary(**kw):
     return Summary(**base)
 
 
-def test_display_never_merges_estimate_and_verified():
+@pytest.fixture
+def bound(monkeypatch):
+    """UX-MONEY-1: the one money text is the v2 upper bound, read through ``ledger_view.upper_bound``."""
+    from llm_router import ledger_view
+
+    monkeypatch.setattr(ledger_view, "upper_bound",
+                        lambda *, window="today", long=False, **_kw: (
+                            f"Local {window}: 3 steps served · up to $5.00 (upper bound) · helper calls 1 (not savings)"
+                            if long else f"up to $5.00 (upper bound) · {window}"))
+
+
+def test_display_prints_the_bound_never_the_estimate_or_verified_totals(bound):
     text = _summary().display()
-    assert text == "est. saved $5.00 (n=4) · $2.00 verified saved (n=3) vs base-x", text
-    assert "$7.00" not in text and "n=7" not in text
+    assert text == "Local today: 3 steps served · up to $5.00 (upper bound) · helper calls 1 (not savings)", text
+    # neither the verified ($2.00) nor the estimate / their sum ($7.00) is printed
+    assert "$2.00" not in text and "$7.00" not in text and "verified" not in text and "est." not in text
 
 
-@pytest.mark.parametrize("kw,expect", [
-    (dict(realized_usd=0.0, realized_n=0), "est. saved $5.00 (n=4) vs base-x"),
-    (dict(unverified_usd=0.0, unverified_n=0), "$2.00 verified saved (n=3) vs base-x"),
-    (dict(realized_usd=0.0, realized_n=0, unverified_usd=0.0, unverified_n=0), "est. saved $0.00 (n=0) vs base-x"),
+@pytest.mark.parametrize("kw", [
+    dict(realized_usd=0.0, realized_n=0),
+    dict(unverified_usd=0.0, unverified_n=0),
+    dict(realized_usd=0.0, realized_n=0, unverified_usd=0.0, unverified_n=0),
 ])
-def test_display_leaves_out_a_segment_with_no_rows(kw, expect):
-    assert _summary(**kw).display() == expect
+def test_display_does_not_depend_on_which_ledger_segments_have_rows(kw, bound):
+    assert "up to $5.00 (upper bound)" in _summary(**kw).display()
 
 
-def test_compact_and_fragment_say_saved_not_measured():
-    assert _summary().compact() == "~$5.00 est. saved · $2.00 verified saved"
-    assert "measured" not in money_fragment(2.0, 5.0)
+def test_display_with_no_bound_says_so_instead_of_printing_zero(monkeypatch):
+    from llm_router import ledger_view
+
+    monkeypatch.setattr(ledger_view, "upper_bound", lambda **_kw: "")
+    assert _summary().display() == "no bound yet (today)"
+    assert _summary().compact() == ""
+
+
+def test_compact_is_the_short_bound_and_the_fragment_is_empty(bound):
+    assert _summary().compact() == "up to $5.00 (upper bound) · today"
+    assert money_fragment(2.0, 5.0) == ""
 
 
 def test_work_hours_without_the_rate_n_is_na_not_a_number():

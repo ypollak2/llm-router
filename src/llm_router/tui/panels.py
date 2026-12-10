@@ -275,25 +275,15 @@ class SparklinePanel(Static):
         """Render sparkline panel."""
         lines = []
 
-        # Sparkline chart
+        # Sparkline chart. UX-MONEY-1: the 14-day shape and the ONE money line (the upper bound);
+        # no per-day / total / peak / low dollar figure.
         if self.daily_costs:
             sparkline = self._generate_sparkline(self.daily_costs)
-            lines.append(f"14-day trend (verified saved/day): {sparkline}")
-
-            # Stats
-            avg_cost = sum(self.daily_costs) / len(self.daily_costs)
-            max_cost = max(self.daily_costs)
-            min_cost = min(self.daily_costs)
-            total_cost = sum(self.daily_costs)
-
+            lines.append(f"14-day trend (per day): {sparkline}")
             lines.append("")
-            lines.append(f"  Total:  ${total_cost:.2f} verified saved")
-            lines.append(f"  Avg:    ${avg_cost:.2f}/day verified saved")
-            lines.append(f"  Peak:   ${max_cost:.2f} verified saved")
-            lines.append(f"  Low:    ${min_cost:.2f} verified saved")
+            from llm_router import ledger_view as _lv
 
-            if self.total_savings > 0:
-                lines.append(f"  Saved:  ${self.total_savings:.2f} verified (week)")
+            lines.append(f"  {_lv.upper_bound(window='week', long=True) or 'no bound yet'}")
         else:
             lines.append("No historical data yet")
 

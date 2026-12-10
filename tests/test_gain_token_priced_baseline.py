@@ -107,13 +107,15 @@ def test_compute_savings_prices_every_free_decision_and_flags_none_as_unpriced(t
     assert by_model["ollama/qwen3.5:latest"]["unpriced"] == 1
 
 
-def test_format_savings_renders_n_a_for_a_fully_unpriced_bucket(tmp_path):
-    """The COST BREAKDOWN table must never print a bucket's Opus/Saved cells
-    as "$0.0000" when every decision inside it was unpriceable -- that reads
-    as a confirmed zero saving instead of "we don't know"."""
+def test_format_savings_prints_no_saving_cell_for_a_fully_unpriced_bucket(tmp_path):
+    """The COST BREAKDOWN table must never print a bucket's saving as "$0.0000" when every decision
+    inside it was unpriceable -- that reads as a confirmed zero saving instead of "we don't know".
+    UX-MONEY-1: the Opus/Saved cells are gone altogether (cost and counts only), so an unpriced bucket
+    cannot print any saving figure, zero or otherwise."""
     db = tmp_path / "usage.db"
     _seed_routing_decisions(db, rows=[("ollama/x", 0.0, 0, 0)])
     analytics = SavingsAnalytics(db_path=db)
     result = analytics.compute_savings(days=1)
     rendered = analytics.format_savings(result, period_days=1)
-    assert "n/a" in rendered
+    assert "Saved" not in rendered and "saved" not in rendered.lower().replace("token savings dashboard", "")
+    assert "ollama/x" in rendered and "%" not in rendered.split("COST BREAKDOWN")[-1].split("BY MODEL")[0]

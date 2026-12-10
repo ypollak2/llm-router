@@ -23,11 +23,14 @@ def test_dashboard_does_not_mislabel_baseline_as_sonnet():
     assert "than using Sonnet for every request" not in txt
 
 
-def test_dashboard_surfaces_both_figures():
+def test_dashboard_surfaces_only_the_upper_bound():
     txt = (_SRC / "tools" / "admin.py").read_text()
-    # Both the baseline-avoided and the honest real-$ figure must be shown.
-    assert "baseline_avoided_usd" in txt
-    assert "real_dollars_avoided_usd" in txt
+    # UX-MONEY-1: the dashboard shows savings only as the v2 upper bound
+    # ("up to $X (upper bound)"); the baseline-avoided / real-avoided dollar
+    # figures are no longer printed.
+    assert "upper_bound(" in txt
+    assert "baseline_avoided_usd" not in txt
+    assert "real_dollars_avoided_usd" not in txt
 
 
 def test_no_stale_15_75_host_rate_literal_in_cost():

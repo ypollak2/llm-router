@@ -299,14 +299,12 @@ def test_status_verified_line_n_is_verified_rows_not_call_volume(
     Console(file=buf, width=120, force_terminal=False).print(group)
     text = buf.getvalue()
 
-    # F103: two segments, each with its own n (10 unverified usage rows, 1 verified savings row).
-    money_lines = [ln for ln in text.splitlines() if "est. saved" in ln]
+    # UX-MONEY-1: no est./verified dollar segment with a row count any more; the panel's only money
+    # text is the upper bound (here: no v2-priced step, so "no bound yet"), and no raw-volume n leaks in.
+    money_lines = [ln for ln in text.splitlines() if "bound" in ln]
     assert money_lines, f"no money line found: {text!r}"
     for ln in money_lines:
-        assert "(n=10)" in ln and "verified saved (n=1)" in ln, (
-            f"the money line must say n=10 and n=1 (the row counts behind the two $ "
-            f"figures): {ln!r}"
-        )
+        assert "saved" not in ln and "$" not in ln, ln
         assert "n=11" not in ln and "n=16" not in ln and "n=15" not in ln, (
             f"a merged or raw-call-volume n reached the money line: {ln!r}"
         )
@@ -384,7 +382,8 @@ def test_status_panel_no_longer_shows_primary_metric(tmp_path, importing_a_submo
     assert "verified share" not in text.lower() and "unverified" not in text.lower(), (
         f"llm-router status must not print the primary-metric line any more (#182): {text!r}"
     )
-    assert "$2.00 verified saved (n=1)" in text, text
+    assert "verified saved" not in text and "$2.00" not in text, text   # UX-MONEY-1: no verified figure
+    assert "no bound yet" in text, text
 
 
 # ── 5. `llm-router status`'s savings panel has no bare `$` ───────────────────
@@ -430,9 +429,9 @@ def test_status_savings_panel_has_no_bare_dollar(tmp_path, importing_a_submodule
     Console(file=buf, width=120, force_terminal=False).print(group)
     text = buf.getvalue()
 
-    assert ("est. saved" in text or "verified saved" in text) and "vs claude-opus" in text, (
-        f"the money figure must carry its 'est. saved'/'verified saved' and baseline qualifier: {text!r}"
-    )
+    # UX-MONEY-1: the panel's only money text is the upper bound (or "no bound yet"); no ledger figure.
+    assert "no bound yet" in text or "upper bound" in text, text
+    assert "$3.50" not in text and "est. saved" not in text and "verified saved" not in text, text
     # The pre-fix line was literally f"${saved:.2f} saved" — a number
     # immediately followed by the bare word "saved" with no qualifier.
     assert not re.search(r"\$\d[\d,]*\.\d{2}\s+saved\b", text), (
@@ -443,7 +442,7 @@ def test_status_savings_panel_has_no_bare_dollar(tmp_path, importing_a_submodule
     # "verified" — as of #182 that line is gone from the panel entirely,
     # see test_status_panel_no_longer_shows_primary_metric, so this scoping
     # is now belt-and-suspenders rather than load-bearing.)
-    money_lines = [ln for ln in text.splitlines() if "saved" in ln]
+    money_lines = [ln for ln in text.splitlines() if "bound" in ln]
     assert money_lines and not any("unverified" in ln.lower() or "measured" in ln.lower()
                                    for ln in money_lines), (
         f"'unverified'/'measured' must not reach the money line: {money_lines!r}"
@@ -476,7 +475,8 @@ def test_status_savings_panel_labels_money_under_subscription_too(
     Console(file=buf, width=120, force_terminal=False).print(group)
     text = buf.getvalue()
 
-    assert "verified saved" in text and "vs claude-opus" in text, text
+    assert "no bound yet" in text or "upper bound" in text, text
+    assert "verified saved" not in text and "$3.50" not in text, text
     assert not re.search(r"\$\d[\d,]*\.\d{2}\s+saved\b", text), (
         f"found a bare-dollar 'saved' line with no qualifier: {text!r}"
     )

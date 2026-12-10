@@ -224,10 +224,11 @@ async def llm_track_usage(
     lines = [f"{icon} Logged **{tokens_used:,} tokens** for **{model}** ({complexity})"]
 
     # Per-call savings
+    # UX-MONEY-1: no per-call dollar saving; the one savings figure is the upper bound (Today's totals).
     cost_s = call_savings["cost_saved_usd"]
     time_s = call_savings["time_saved_sec"]
     if cost_s > 0 or time_s > 0:
-        lines.append(f"\U0001f4b0 **This call saved:** ${cost_s:.4f} and {time_s:.1f}s vs opus")
+        lines.append(f"\u23f1\ufe0f **This call:** {time_s:.1f}s faster than opus")
     elif model == "opus":
         lines.append("\U0001f7e3 Used opus — no savings on this call (max quality)")
 
@@ -245,13 +246,15 @@ async def llm_track_usage(
         lines.append(f"Breakdown: {' | '.join(model_parts)}")
 
     # Cumulative savings
-    total_saved = cumulative["cost_saved_usd"]
     total_time = cumulative["time_saved_sec"]
     total_calls = cumulative["total_calls"]
     if total_calls > 1:
         lines.append("")
         lines.append(f"\U0001f4ca **Today's totals** ({total_calls} calls):")
-        lines.append(f"   \U0001f4b0 Saved: **${total_saved:.4f}** | \u23f1\ufe0f Time saved: **{_state._format_time(total_time)}**")
+        from llm_router import ledger_view as _lv
+
+        # UX-MONEY-1: the one savings figure is the upper bound.
+        lines.append(f"   \U0001f4b0 {_lv.upper_bound(window='today') or 'no bound yet'} | \u23f1\ufe0f Time saved: **{_state._format_time(total_time)}**")
 
     return "\n".join(lines)
 
@@ -639,13 +642,10 @@ async def llm_auto(
     lifetime = await get_lifetime_savings_summary(days=0)
     tasks_routed = lifetime["tasks_routed"]
     if tasks_routed > 0 and tasks_routed % 5 == 0:
-        from llm_router.savings import unverified_note
-        net = lifetime["net_savings"]
-        note = unverified_note(lifetime.get("unverified_saved", 0.0),
-                               lifetime.get("unverified_tasks", 0))
+        from llm_router import ledger_view as _lv
+
         lines.append(
-            f"\n📊 **{tasks_routed} tasks routed** — {'-' if net < 0 else ''}${abs(net):.2f} verified net saved lifetime"
-            f"{' ' + note if note else ''}. "
+            f"\n📊 **{tasks_routed} tasks routed** — {_lv.upper_bound(window='lifetime') or 'no bound yet'}. "
             f"Run `{route_tool('llm_savings')}` for the full breakdown."
         )
 

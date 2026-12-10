@@ -39,7 +39,6 @@ __all__ = [
     "canonical_savings",
     "SURFACES",
     "Surface",
-    "label_money",
     "VERIFIED_HOSTS",
     "VERIFIED_SAVED_SQL",
     "UNVERIFIED_SAVED_SQL",
@@ -48,7 +47,6 @@ __all__ = [
     "REALIZED_MODE",
     "ELIGIBLE_TURN_PRED_SQL",
     "VERIFIED_CALLS_SQL",
-    "unverified_note",
     "savings_split_sql",
     "is_verified_saving",
     "under_subscription",
@@ -196,15 +194,9 @@ def savings_split_sql(columns) -> tuple[str, str, str]:
         return VERIFIED_SAVED_SQL, UNVERIFIED_SAVED_SQL, UNVERIFIED_CALLS_SQL
     return "0", "estimated_claude_cost_saved", "1"
 
-def unverified_note(usd: float, n: int) -> str:
-    """The label every surface prints beside a verified figure. "" when nothing
-    is unverified, so a surface never shows a "+ $0.00" line."""
-    if not usd:
-        return ""
-    amount = f"${usd:.2f}" if abs(usd) >= 0.01 else f"${usd:.4f}"
-    # "unverified" = MCP/gateway/sdk/agentic or pre-gate: nobody observed the
-    # output replace a Claude turn. Short, because it sits inside status panels.
-    return f"+ {amount} unverified, n={n}"
+# ``unverified_note`` ("+ $X unverified, n=N") was here until UX-MONEY-1 (owner
+# decision 2026-12-08): no text surface may print that split as money. The
+# VERIFIED_/UNVERIFIED_ SQL above still classifies rows; only the label is gone.
 
 
 def net_saved(baseline_usd: float, actual_usd: float) -> float:
@@ -361,19 +353,23 @@ class CanonicalSavings:
 
         Never a bare dollar amount. A figure whose meaning has to be looked up
         elsewhere is a figure that will be quoted without its meaning.
+
+        UX-MONEY-1: the only savings figure printed is the upper bound
+        (``ledger_view.upper_bound``), with its baseline model and n. The exact
+        ``real_dollars_avoided_usd`` / ``net_avoided_usd`` stay on the dataclass
+        (and in ``--json``), not in this text.
         """
+        from llm_router import ledger_view as _lv
+
+        bound = _lv.upper_bound(window=self.window) or "no bound yet"
         if self.under_subscription:
-            # $0, and why. Under a subscription the money was spent regardless;
+            # Under a subscription the money was spent regardless;
             # what routing bought was quota headroom, not cash.
             return (
-                f"$0.00 real dollars avoided (subscription: the plan is paid "
-                f"either way) · est. ${self.net_avoided_usd:.2f} baseline-equivalent "
+                f"{bound} (subscription: the plan is paid either way) "
                 f"vs {self.baseline_model}, n={self.n_rows}"
             )
-        return (
-            f"${self.real_dollars_avoided_usd:.2f} real dollars avoided "
-            f"vs {self.baseline_model}, n={self.n_rows}"
-        )
+        return f"{bound} vs {self.baseline_model}, n={self.n_rows}"
 
 
 async def canonical_savings(
@@ -485,8 +481,8 @@ SURFACES: tuple[Surface, ...] = (
             "and the named localtime windows; still not canonical_savings()", ledger_view=True),
     Surface("hook_session_end_headline", "hooks/session-end.py:_net_session_line", False,
             "the session's rows come from ledger_view.session_usage_rows (P3.4-B4b; the session "
-            "id's rows, else since session start), printed with n; 'Net saved' means net "
-            "of SPEND, not of routing overhead; still not canonical_savings()", ledger_view=True),
+            "id's rows, else since session start), printed with n; the spend line is real "
+            "billed SPEND (no saving figure); still not canonical_savings()", ledger_view=True),
     Surface("hook_session_end_cumulative", "hooks/session-end.py:_compute_ledger_aggregates", False,
             "the Stop's cached aggregates: the 24h and today windows embed ledger_view."
             "LedgerWindow (P3.4-B4), lifetime is dashboard_data.query_window -> ledger_view; "
@@ -494,9 +490,9 @@ SURFACES: tuple[Surface, ...] = (
     Surface("hook_session_end_clawcode", "hooks/session-end-clawcode.py:_format_routing_section", False,
             "raw SQL over usage; unfiltered; CLAMPED to >= 0, so it disagrees "
             "with the unclamped headline on the same rows"),
-    Surface("hook_status_bar", "hooks/status-bar.py:_money_part", False,
-            "D:/W:/M: from ledger_view.window_summary (P3.4-B3), local-time windows, each "
-            "with n and window; signed, n/a when unknown; still not canonical_savings()",
+    Surface("hook_status_bar", "hooks/status-bar.py:_calls_str", False,
+            "the session call mix from ledger_view.window_summary (P3.4-B3), each with n and "
+            "window; no money segment since UX-MONEY-1; still not canonical_savings()",
             ledger_view=True),
     Surface("statusline_segments", "statusline_segments.py:_ledger", False,
             "the statusline's mix and money come from ledger_view.window_summary "
@@ -527,34 +523,25 @@ SURFACES: tuple[Surface, ...] = (
             "cost.get_routing_savings_vs_sonnet — named for Sonnet, baselines "
             "against Opus"),
     Surface("mcp_llm_stream_envelope", "tools/routing.py:llm_auto", False,
-            "cost.get_lifetime_savings_summary — labelled 'net saved' but nets "
-            "against spend, not overhead"),
+            "cost.get_lifetime_savings_summary — now prints only the upper bound "
+            "(UX-MONEY-1); the raw figure nets against spend, not overhead"),
     Surface("cli_team", "commands/team.py:_run_team", False,
             "cost.get_team_savings — filtered, gross; broadcast to Slack"),
-    Surface("terminal_session_summary", "observability/summary.py:_verified_and_unverified_strings", False,
+    Surface("terminal_session_summary", "observability/summary.py:_bound_line", False,
             "PR5: does not call canonical_savings() (that reads claude_usage/"
             "codex_usage/gemini_usage, a DIFFERENT table with no realized-vs-"
-            "discarded provenance). P3.4-A: verified/unverified dollars, executed-by-provider "
-            "and the mix come from ledger_view (sync stdlib sqlite3, read-only, no DB-creation "
-            "side effect), the same figures dashboard_data.summary prints for the same window; "
-            "shown beside the lineage-derived baseline-equivalent estimate (a routing-decision "
-            "counterfactual, not a verified saving), never instead of it", ledger_view=True),
+            "discarded provenance). UX-MONEY-1: the only money it prints is "
+            "ledger_view.upper_bound for the panel's window (the verified/unverified dollars and the "
+            "baseline counterfactual stay fields, never text); executed-by-provider and the "
+            "mix come from ledger_view (sync stdlib sqlite3, read-only, no DB-creation side effect)",
+            ledger_view=True),
     Surface("cli_kpi_o1", "commands/kpi.py:_o1_quota_avoided", False,
             "O1's estimate is dashboard_data.summary -> ledger_view (P3.4-A); the "
             "reconciled branch reads the proxy ledger's real per-call usage instead", ledger_view=True),
 )
 
 
-def label_money(amount_usd: float, s: CanonicalSavings) -> str:
-    """R7. A dollar figure with its qualifier, or nothing.
-
-    There is no way to render a bare amount through this module. That is the
-    point: the audit found money strings whose meaning lived only in the head
-    of whoever wrote the surface.
-    """
-    kind = (
-        "real dollars avoided"
-        if not s.under_subscription
-        else "baseline-equivalent avoided (subscription: no cash changed hands)"
-    )
-    return f"${amount_usd:.2f} {kind} vs {s.baseline_model} (n={s.n_rows})"
+# ``label_money`` ("$X.XX real dollars avoided vs <model> (n=N)") was here until
+# UX-MONEY-1 (owner decision 2026-12-08): no text surface may print an avoided
+# dollar figure, however qualified. R7's invariant now lives in one place:
+# ``CanonicalSavings.headline()`` prints the upper bound, or nothing.

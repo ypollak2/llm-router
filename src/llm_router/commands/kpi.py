@@ -1675,8 +1675,9 @@ def _o1_reconciled(days: int, win: "_Window | None" = None) -> dict | None:
     real = sum(x["real_anthropic_usd"] for x in sums)
     avoided = sum(x["est_avoided_usd"] for x in sums)
     legacy = len(rows) - calls
-    value = (f"reconciled: ${avoided:.2f} avoided (counterfactual on the ledger's real usage), "
-             f"real Anthropic spend ${real:.2f} [period={_period_for_days(days)}; {len(good)} session(s), "
+    # UX-MONEY-1: the avoided figure stays in the raw fields (--json); the text carries real spend only.
+    value = (f"reconciled: ${real:.2f} real Anthropic spend "
+             f"[period={_period_for_days(days)}; {len(good)} session(s), "
              f"n={calls} calls; {legacy} ledger call(s) not reconciled, excluded; NOT session-kind filtered]")
     stamps = [r["ts"] for rs in good for r in rs if isinstance(r.get("ts"), (int, float))]
     return _measured(value, calls, newest_ts=max(stamps) if stamps else None, seen=calls,

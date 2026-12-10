@@ -74,7 +74,6 @@ def _run_team(subcmd: str, flags: list[str]) -> None:
         print(f"  Try: {_bold('llm-router team report all')}\n")
         return
 
-    saved = report["saved_usd"]
     actual = report["actual_usd"]
     free_pct = report["free_pct"]
 
@@ -82,7 +81,10 @@ def _run_team(subcmd: str, flags: list[str]) -> None:
     bar = "█" * filled + "░" * (10 - filled)
 
     print(f"  Calls:     {_bold(str(calls))}")
-    print(f"  Saved:     {_green(f'~${saved:.4f}')}  (paid ${actual:.4f})")
+    print(f"  Paid:      ${actual:.4f}")
+    from llm_router import ledger_view as _lv
+
+    print(f"  {_green(_lv.upper_bound(window=period, long=True) or 'no bound yet')}")
     print(f"  Free tier: {free_pct:.0%}  {bar}")
 
     top = report.get("top_models", [])

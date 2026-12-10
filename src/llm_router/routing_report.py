@@ -490,21 +490,21 @@ def generate_report() -> str:
     total_calls = sum(r[2] for r in rows)
     total_in = sum(r[3] or 0 for r in rows)
     total_out = sum(r[4] or 0 for r in rows)
-    total_saved = sum(r[7] or 0 for r in rows)
 
     L = ["# LLM Router routing report", "", "## Summary",
          f"- **Routed calls:** {total_calls:,}",
          f"- **Tokens routed:** {total_in:,} in · {total_out:,} out · {total_in + total_out:,} total",
-         f"- **Estimated saved (vs baseline):** ${total_saved:.4f}",
+         # UX-MONEY-1: the one savings figure is the upper bound (`llm-router savings`).
+         "- **Savings:** `llm-router savings` (up to $X, upper bound)",
          f"- **Latency:** p50 {_pctl(lats, 50)/1000:.1f}s · p95 {_pctl(lats, 95)/1000:.1f}s · "
          f"max {(max(lats) if lats else 0)/1000:.1f}s", ""]
 
     L += ["## By model", "",
-          "| model | provider | calls | tok in | tok out | avg ms | max ms | saved $ |",
-          "|---|---|--:|--:|--:|--:|--:|--:|"]
-    for model, provider, n, tin, tout, avg_ms, max_ms, saved in rows:
+          "| model | provider | calls | tok in | tok out | avg ms | max ms |",
+          "|---|---|--:|--:|--:|--:|--:|"]
+    for model, provider, n, tin, tout, avg_ms, max_ms, _saved in rows:
         L.append(f"| {model} | {provider} | {n} | {tin or 0:,} | {tout or 0:,} | "
-                 f"{int(avg_ms or 0):,} | {int(max_ms or 0):,} | {saved or 0:.5f} |")
+                 f"{int(avg_ms or 0):,} | {int(max_ms or 0):,} |")
     L.append("")
 
     if srcs:

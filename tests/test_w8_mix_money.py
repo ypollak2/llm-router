@@ -362,12 +362,15 @@ def test_a_cache_value_is_data_never_code(tmp_path):
     assert _segments(line)["⚖"] == "⚖ 4L/27S/0P·session ledger rows 29"      # the bad pair hides the split
 
 
-def test_money_says_calls_and_its_window(tmp_path):
-    line = _render(tmp_path, {"money": "~$0.20 est. saved", "money_n": "36", "money_win": "today",
+def test_money_says_steps_and_its_window(tmp_path):
+    """UX-MONEY-1: the one money slot is the upper bound with its unit and window; a stale cache that
+    still carries the old est. / verified pair prints neither."""
+    line = _render(tmp_path, {"money": "up to $0.20 (upper bound)", "money_n": "36", "money_unit": "steps",
+                              "money_win": "today",
                               "money_m": "$0.50 verified saved", "money_m_n": "1"})[0]
-    segs = line.split(" · ")
-    assert "\U0001f4b0 ~$0.20 est. saved·today n=36 calls" in segs
-    assert "\U0001f4b5 $0.50 verified saved·today n=1 calls" in segs
+    segs = line.split(" \u00b7 ")
+    assert "\U0001f4b0 up to $0.20 (upper bound)\u00b7today n=36 steps" in segs, segs
+    assert "verified saved" not in line and "\U0001f4b5" not in line, line
 
 
 def test_the_last_route_segment_labels_its_n_as_ledger_rows(tmp_path):

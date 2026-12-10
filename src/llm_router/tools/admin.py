@@ -25,11 +25,19 @@ from llm_router.cost import (
 from llm_router.forecast import get_burn_forecast
 from llm_router.health import get_tracker
 from llm_router.provider_budget import get_provider_budgets
-from llm_router.types import RoutingProfile, colorize_provider, MODEL_COST_PER_1K
+from llm_router.types import RoutingProfile, colorize_provider
 from llm_router import state as _state
 from llm_router.tool_surface import route_tool  # CHZ-SURF-01
 
 from llm_router import paths
+
+
+def _bound_text(period: str = "today", *, long: bool = False) -> str:
+    """The ONE money line of every MCP view (UX-MONEY-1): ``up to $X.XX (upper bound) · <window>``
+    from ``ledger_view.upper_bound``, or ``no bound yet``. Never a floor, exact or signed figure."""
+    from llm_router import ledger_view as _lv
+
+    return _lv.upper_bound(window=period, long=long) or "no bound yet"
 
 
 async def llm_save_session(ctx: Context) -> str:
@@ -156,7 +164,6 @@ async def llm_usage(period: str = "today") -> str:
     if cache_stats["total_calls_cached"] > 0:
         lines.append(section("💾 PROMPT CACHE SAVINGS ({})".format(period)))
         lines.append(row(f"  Cached calls:  {cache_stats['total_calls_cached']}  ({cache_stats['cache_hit_rate']:.1f}% hit rate)"))
-        lines.append(row(f"  Saved:         est. ${cache_stats['total_savings_usd']:.4f}"))
         lines.append(HR)
 
     # ── Section 5: Routing Savings ──
@@ -175,26 +182,17 @@ async def llm_usage(period: str = "today") -> str:
         tokens_str = f"{s['total_tokens']:,}"
         lines.append(row(f"  Calls: {calls_str}    Tokens: {tokens_str}"))
 
-        cost_str = f"${s['cost_saved_usd']:.4f}"
         time_str = _state._format_time(s["time_saved_sec"])
-        lines.append(row(f"  Saved:  est. {cost_str}  |  Time: {time_str}"))
+        # UX-MONEY-1: the ONE money line, the savings v2 upper bound (no per-model or baseline dollars).
+        lines.append(row(f"  {_bound_text(period)}  |  Time: {time_str}"))
 
         if s["by_model"]:
             lines.append(row(""))
             for model, data in s["by_model"].items():
                 tag = {"haiku": "H", "sonnet": "S", "opus": "O"}.get(model, "?")
                 tok_str = f"{data['tokens']:,}"
-                cell = f"  [{tag}] {model:<8} {data['calls']:>3} calls  {tok_str:>7} tok  est. saved ${data['cost_saved']:.4f}"
+                cell = f"  [{tag}] {model:<8} {data['calls']:>3} calls  {tok_str:>7} tok"
                 lines.append(row(cell))
-
-        total_tokens_k = s["total_tokens"] / 1000
-        opus_would_cost = total_tokens_k * MODEL_COST_PER_1K["opus"]
-        if opus_would_cost > 0:
-            actual_cost = opus_would_cost - s["cost_saved_usd"]
-            pct_saved = (s["cost_saved_usd"] / opus_would_cost) * 100
-            lines.append(row(""))
-            lines.append(row(f"  Opus would cost: ${opus_would_cost:.4f}  ->  Actual: ${actual_cost:.4f}  (est. {pct_saved:.0f}% saved)"))
-        lines.append(row("  Note: estimate vs Opus baseline (equal tokens)"))
         lines.append(HR)
 
     # ── Section 6: Lifetime Savings (from routing_decisions SQLite table) ──
@@ -207,8 +205,7 @@ async def llm_usage(period: str = "today") -> str:
         lines.append(section("LIFETIME SAVINGS (vs Claude host baseline)"))
         tok_str = f"{lt['input_tokens']:,} in + {lt['output_tokens']:,} out"
         lines.append(row(f"  Calls:    {lt['total_calls']}    Tokens: {tok_str}"))
-        lines.append(row(f"  Actual:   ${lt['actual_cost']:.4f}    Baseline: ${lt['baseline_cost']:.4f}"))
-        lines.append(row(f"  Saved:    est. ${lt['saved']:.4f}"))
+        lines.append(row(f"  Actual:   ${lt['actual_cost']:.4f}    {_bound_text('lifetime')}"))
         if lt["by_model"]:
             lines.append(row(""))
             lines.append(row("  Per model:"))
@@ -216,7 +213,7 @@ async def llm_usage(period: str = "today") -> str:
                 short = model.split("/")[-1][:16] if "/" in model else model[:16]
                 lines.append(row(
                     f"    {short:<16}  {md['calls']:>4}x  "
-                    f"${md['actual_cost']:.4f} actual  est. ${md['saved']:.4f} saved"
+                    f"${md['actual_cost']:.4f} actual"
                 ))
         lines.append(HR)
 
@@ -617,17 +614,14 @@ async def llm_dashboard(port: int = 7337) -> str:
 
 
 async def llm_savings() -> str:
-    """Show time-bucketed savings dashboard: today / this week / this month / all-time.
+    """Show the savings dashboard: the ONE upper bound, plus calls and real spend per period.
 
-    Reports TWO figures per the honest-accounting fix (RETROSPECTIVE B-7):
-      - Avoided (Opus-baseline): what the latest Opus host would have cost for the
-        same tokens minus actual spend. This is a quota/token-smoothing figure.
-      - Real $ avoided: dollars the user would ACTUALLY have paid absent routing —
-        ~$0 on a flat-rate Claude Code subscription, the full baseline in metered
-        API mode (LLM_ROUTER_CLAUDE_SUBSCRIPTION).
+    UX-MONEY-1 (owner decision 2026-12-08): savings are printed only as
+    ``up to $X (upper bound)`` (savings v2). The per-period "Avoided" / "Real $" / efficiency
+    multiplier columns are gone; the actual spend (real billed money) and the call counts stay.
 
     Returns:
-        Formatted savings table with both figures and the efficiency multiplier.
+        Formatted table with calls and actual spend per period and the single upper-bound line.
     """
     from llm_router.cost import get_savings_by_period
 
@@ -654,37 +648,16 @@ async def llm_savings() -> str:
         ("all_time", "All time"),
     ]
 
-    lines.append(section("AVOIDED vs OPUS BASELINE"))
-    lines.append(row(f"  {'Period':<10}  {'Avoided':>8}  {'Real $':>7}  {'Actual':>8}  {'Eff':>5}"))
+    lines.append(section("ROUTED CALLS AND REAL SPEND"))
+    lines.append(row(f"  {'Period':<10}  {'Calls':>7}  {'Actual spend':>13}"))
     lines.append(row("  " + "-" * 52))
-
-    best_efficiency = 0.0
     for key, label in period_labels:
         d = data.get(key, {})
-        avoided = d.get("baseline_avoided_usd", d.get("saved_usd", 0.0))
-        real = d.get("real_dollars_avoided_usd", 0.0)
-        actual = d.get("actual_usd", 0.0)
-        eff = d.get("efficiency", 0.0)
-        best_efficiency = max(best_efficiency, eff)
-        eff_str = f"{eff:.1f}x" if eff >= 1.0 else "—"
-        lines.append(row(
-            f"  {label:<10}  ${avoided:>7.2f}  ${real:>6.2f}  ${actual:>7.4f}  {eff_str:>5}"
-        ))
-
+        lines.append(row(f"  {label:<10}  {d.get('calls', 0):>7,}  ${d.get('actual_usd', 0.0):>12.4f}"))
     lines.append(HR)
-
-    from llm_router.cost import _host_is_metered
-    if _host_is_metered():
-        lines.append(row("  Real $ = billed API rate avoided (metered mode)."))
-    else:
-        lines.append(row("  Real $ ≈ $0: flat-rate subscription — 'Avoided' is a"))
-        lines.append(row("  quota/token figure, not cash. See RETROSPECTIVE B-7."))
-
-    # Highlight the "wow" metric — honestly framed
-    if best_efficiency >= 2.0:
-        lines.append(section(f"{best_efficiency:.1f}x FEWER TOKENS BILLED AT OPUS RATES"))
-        lines.append(row("  vs sending every request to Opus."))
-    elif data.get("all_time", {}).get("calls", 0) == 0:
+    lines.append(row(f"  {_bound_text('today', long=True)}"))
+    lines.append(row("  An upper bound, never a measured saving."))
+    if data.get("all_time", {}).get("calls", 0) == 0:
         lines.append(row("  No routed calls yet. Run a few prompts to see savings."))
 
     lines.append(HR)
@@ -731,7 +704,6 @@ async def llm_team_report(period: str = "week") -> str:
     lines.append(HR)
 
     calls = report["total_calls"]
-    saved = report["saved_usd"]
     actual = report["actual_usd"]
     free_pct = report["free_pct"]
 
@@ -739,7 +711,8 @@ async def llm_team_report(period: str = "week") -> str:
         lines.append(row("  No routing data for this period."))
     else:
         lines.append(row(f"  Calls:     {calls:,}"))
-        lines.append(row(f"  Saved:     est. ${saved:.4f}  (paid ${actual:.4f})"))
+        lines.append(row(f"  Paid:      ${actual:.4f}"))
+        lines.append(row(f"  {_bound_text(period)}"))
         lines.append(row(f"  Free tier: {free_pct:.0%}  {bar(free_pct)}"))
 
         top = report.get("top_models", [])
@@ -806,7 +779,7 @@ async def llm_team_push(period: str = "week") -> str:
             f"  Project: {project_id}\n"
             f"  Period:  {period}\n"
             f"  Calls:   {report['total_calls']:,}\n"
-            f"  Saved:   est. ${report['saved_usd']:.4f}\n"
+            f"  Paid:    ${report['actual_usd']:.4f}\n"
             f"  Free:    {report['free_pct']:.0%}\n"
         )
     return f"✗ Push failed: {message}"
@@ -942,8 +915,8 @@ async def llm_session_dashboard() -> str:
 
     v9.3.2 — Equivalent of Claude Code's SessionEnd dashboard, callable on-demand
     from any MCP client (Cursor, Claude Code, Codex, Gemini, etc.). Returns
-    today's gross/realized savings for each platform (Claude, Codex, Gemini)
-    plus a routing overhead column.
+    today's routing overhead for each platform (Claude, Codex, Gemini) and the
+    one savings figure, the upper bound (``up to $X (upper bound)``).
 
     Returns a markdown table with per-platform metrics.
     """
@@ -952,30 +925,17 @@ async def llm_session_dashboard() -> str:
     result = await get_realized_savings(period="today", platform="all")
     bp = result.get("by_platform", {})
 
+    # UX-MONEY-1: the per-platform gross / realized-net dollars are ledger arithmetic, not a saving, and
+    # the owner rule allows one money figure: the upper bound. The routing overhead is real spend.
     lines = ["**LLM Router — today's dashboard**", ""]
-    lines.append("| Platform | Gross saved | Routing overhead | Realized (net) |")
-    lines.append("|---|---:|---:|---:|")
+    lines.append("| Platform | Routing overhead |")
+    lines.append("|---|---:|")
     for name in ("claude", "codex", "gemini"):
-        p = bp.get(name, {"gross_saved_usd": 0.0, "routing_overhead_usd": 0.0, "realized_saved_usd": 0.0})
-        gross = p["gross_saved_usd"]
-        overhead = p["routing_overhead_usd"]
-        realized = p["realized_saved_usd"]
-        lines.append(
-            f"| {name.title()} | ${gross:.4f} | ${overhead:.4f} | ${realized:.4f} |"
-        )
-    lines.append(
-        f"| **Total** | **${result['gross_saved_usd']:.4f}** | "
-        f"**${result['routing_overhead_usd']:.4f}** | "
-        f"**${result['realized_saved_usd']:.4f}** |"
-    )
-
-    if result["realized_saved_usd"] < 0:
-        lines.append("")
-        lines.append(
-            "⚠️ Realized savings are negative today — routing overhead exceeded "
-            "gross savings. Common when prompts are short (classifier cost > "
-            "cheap-model-vs-flagship delta)."
-        )
+        p = bp.get(name, {"routing_overhead_usd": 0.0})
+        lines.append(f"| {name.title()} | ${p['routing_overhead_usd']:.4f} |")
+    lines.append(f"| **Total** | **${result['routing_overhead_usd']:.4f}** |")
+    lines.append("")
+    lines.append(_bound_text("today", long=True))
 
     return "\n".join(lines)
 
@@ -1006,22 +966,15 @@ async def llm_session_spend() -> str:
         "Scope: routed llm_router calls only; native host turns are not visible.",
     ]
 
-    # Honest-savings split: potential is the routing counterfactual; realized
-    # excludes turns the main model overrode (did the work itself). Only shown
-    # once there is at least one routed turn to talk about.
-    _pot = summary.get("potential_savings_usd", 0.0)
-    _real = summary.get("realized_savings_usd", 0.0)
+    # UX-MONEY-1: the one savings figure is the upper bound; the potential / realized dollar split
+    # this view used to print is ledger arithmetic and is not shown.
     _over = summary.get("overridden_turns", 0)
     if summary.get("call_count", 0) > 0:
-        lines += [
-            "",
-            f"Potential saved (routing counterfactual): **${_pot:.4f}**",
-            f"Realized saved (answers actually used):   **${_real:.4f}**",
-        ]
+        lines += ["", _bound_text("today", long=True)]
         if _over > 0:
             lines.append(
                 f"⚠️  {_over} turn(s) overridden — main model did the work itself; "
-                "potential ≠ realized for those."
+                "the bound does not apply to those."
             )
 
     if summary.get("anomaly_flag"):
@@ -1065,7 +1018,7 @@ async def llm_session_spend() -> str:
 
 
 async def llm_session_savings() -> str:
-    """Show tier-grouped routing summary with savings vs Sonnet baseline.
+    """Show tier-grouped routing summary: calls, tokens and actual spend per tier.
 
     Returns a fixed-width table breaking the current session into three tiers:
 
@@ -1073,14 +1026,11 @@ async def llm_session_savings() -> str:
     * **Free subscription** — Codex / Gemini CLI / Claude subscription mode.
     * **Paid API** — OpenAI, Anthropic, OpenRouter, Perplexity, etc.
 
-    Each row shows ``calls / tokens / actual cost / Sonnet-baseline cost /
-    saved``. The totals row sums per-tier savings (not ``baseline - actual``)
-    so an over-spending paid-API tier doesn't erode the savings reported on
-    free tiers.
+    Each row shows ``calls / tokens / actual cost`` (UX-MONEY-1: no baseline or
+    saved dollar column; the one savings figure is the upper bound, ``llm_savings``).
 
-    Use this when you want to know *where the savings actually came from*
-    — ``llm_session_spend`` shows what you paid; this tool shows what you
-    saved by routing.
+    Use this when you want to know *which tier served the calls* —
+    ``llm_session_spend`` shows what you paid per model.
     """
     from llm_router.session_spend import get_session_spend
     from llm_router.tiers import render_tier_table, summarize_tiers

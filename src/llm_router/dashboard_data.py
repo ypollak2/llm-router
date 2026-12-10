@@ -1025,61 +1025,39 @@ class Summary:
         """The one printed ledger line (``ledger_view.format_line``); empty without a ledger."""
         return self.ledger.line() if self.ledger is not None else ""
 
-    def headline(self) -> str:
-        """BOTH figures, side by side, so routing activity is visible instead
-        of buried under a $0.00 verified headline (a window with real routing
-        traffic but zero confirmed-used rows previously rendered as if
-        nothing had happened).
-
-        Internal/debug use only (``doctor``). 2026-09-27 product decision:
-        no user-facing surface prints "verified"/"unverified" any more — see
-        :meth:`display` / :meth:`compact`, which every user-facing surface
-        (status, savings-report, gain, the MCP gain view, the statusline,
-        the Stop line) calls instead. The verified/unverified split is still
-        computed here and stays available to ``doctor`` so nothing is lost,
-        it is just no longer shown to the user by default."""
-        parts = [
-            f"verified ${self.realized_usd:,.2f} (n={self.realized_n})",
-            f"unverified estimate ${self.unverified_usd:,.2f} (n={self.unverified_n})",
-        ]
-        if self.unmeasured_n:
-            parts.append(f"unmeasured n={self.unmeasured_n}")
-        return (
-            " · ".join(parts)
-            + f" · baseline {self.baseline_model} · routed n={self.routed_n}"
-        )
-
     def display(self) -> str:
         """THE single user-facing money string for "longer" surfaces —
         ``llm-router status``, ``savings-report``, ``gain``, and the MCP
         ``llm_router_status`` gain view. One implementation; no surface
-        formats its own money string. F103: the estimate and the verified
-        savings are two segments with their own n, never one merged sum
-        (``est. saved $5.00 (n=4) · $2.00 verified saved (n=1) vs <baseline>``);
-        a segment with no rows is left out."""
-        parts = []
-        if self.unverified_usd or self.unverified_n:
-            parts.append(f"est. saved ${self.unverified_usd:,.2f} (n={self.unverified_n:,})")
-        if self.realized_usd or self.realized_n:
-            parts.append(f"${self.realized_usd:,.2f} verified saved (n={self.realized_n:,})")
-        if not parts:
-            parts.append("est. saved $0.00 (n=0)")
-        return " · ".join(parts) + f" vs {self.baseline_model}"
+        formats its own money string.
+
+        UX-MONEY-1 (owner decision 2026-12-08): the string is the ONE cap in the footer form
+        ``llm-router savings`` prints (``Local today: 12 steps served, 9 runs priced · up to $7.77
+        (upper bound) · helper calls 4 (not savings)``, ``ledger_view.upper_bound(long=True)``), so
+        ``status`` and ``savings`` carry the same n and the same bound (UX-16); ``no bound yet`` when
+        v2 priced nothing in the period. The verified/estimated segments this
+        used to print are ledger arithmetic — ``realized_usd`` / ``unverified_usd`` stay in this
+        dataclass, in ``headline()`` (doctor) and in ``--json``, and are never rendered as money
+        the user got back."""
+        from llm_router import ledger_view as _lv
+
+        bound = _lv.upper_bound(window=self.period, long=True)
+        return bound or f"no bound yet ({self.period})"
 
     def compact(self) -> str:
         """THE single user-facing money FRAGMENT for space-constrained surfaces — the statusline
-        and the Stop line (``session-end.py`` / ``codex-stop.py``). No row count, no baseline name,
-        no trailing punctuation: a caller that needs a period or an emoji prefix adds it at the
-        call site.
+        and the Stop line (``session-end.py`` / ``codex-stop.py``). ``up to $X.XX (upper bound)``,
+        or ``""`` when no bound exists (no bound is never rendered as ``$0.00``). No row count, no
+        window label, no trailing punctuation: a caller that needs a period or an emoji prefix adds
+        it at the call site.
 
-        P35-1 (D-220) reverses the 2026-09-27 merge: verified savings (``realized_usd``) and the
-        estimate (``unverified_usd``) are two segments and are never added —
-        ``~$5.00 est. saved · $2.00 verified saved``. A segment with no money in it is left out;
-        with neither, ``~$0.00 est. saved``. F103: both are counterfactual SAVINGS, so neither
-        is labelled "measured" (that reads as money spent)."""
+        UX-MONEY-1: the two-segment ``~$X est. saved · $Y verified saved`` form is gone — a floor
+        and a "verified saved" figure are both forbidden in text. The window's own bound comes from
+        ``ledger_view.upper_bound``; the cached totals this method used to format are ledger
+        arithmetic and stay in the dataclass and in ``--json``."""
         from llm_router import ledger_view as _lv
 
-        return _lv.money_fragment(self.realized_usd, self.unverified_usd)
+        return _lv.upper_bound(window=self.period)
 
 
 #: CLI/MCP period strings that don't already match a WindowLiteral.
@@ -1203,76 +1181,3 @@ def session_spend_usd(state_dir: Path | None = None) -> float | None:
         return None
     total = data.get("total_usd")
     return float(total) if isinstance(total, (int, float)) else None
-
-
-def render_money(
-    totals: "WindowTotals",
-    session_usd: float | None = None,
-    scope: str = "today",
-    show_spend: bool = True,
-    show_coverage: bool = True,
-) -> str:
-    """The one-line money summary, in the only format any surface should use.
-
-    Two quantities that are NOT the same kind of number, formatted so they
-    cannot be confused:
-
-      * spend is MEASURED -- exact, to the cent, and shown only when it clears
-        SPEND_FLOOR_USD;
-      * savings are MODELLED against a counterfactual baseline -- prefixed with
-        a tilde and rounded to the dollar, because precision is itself a claim
-        and 255 of 382 recent decisions were never observed.
-
-    Both carry a verb. A bare dollar amount beside a quota percentage is read as
-    money spent, which is how this whole line was misread in the first place.
-
-    `show_spend=False` drops the spend clause entirely, for a surface with no
-    room for it. It has to be its own flag: passing session_usd=None does not
-    suppress spend, it falls back to totals.cost_usd, so the only way to hide it
-    without this was to pass a number below the floor and hope.
-
-    `show_coverage=False` drops the "(NN% observed)" note. The tilde still marks
-    the figure as modelled, which is the part that stops it being read as billed
-    spend; the percentage quantifies how modelled, which an ambient one-line
-    surface has no room to act on. Note also that coverage is ROLLING, not
-    window-scoped -- see WindowTotals.observed_n -- so inside a phrase ending
-    "saved today" it invites the reading that the percentage is today's. A
-    caller that keeps it should be somewhere that has room to say otherwise.
-    """
-    parts: list[str] = []
-
-    spend = session_usd if session_usd is not None else totals.cost_usd
-    if show_spend and spend is not None and spend >= SPEND_FLOOR_USD:
-        parts.append(f"${spend:,.2f} spent")
-
-    saved = totals.saved_usd
-    if saved and saved >= 0.01:
-        # Rounding scales with magnitude. Whole dollars suit $34, where the
-        # cents are noise against a counterfactual baseline -- but they overstate
-        # $0.70 as "~$1", a 43% exaggeration in the direction that flatters the
-        # product. Below $10 the cents are the number.
-        amount = f"{saved:,.2f}" if saved < 10 else f"{saved:,.0f}"
-        # Scope belongs INSIDE the phrase. Appended by the caller it landed
-        # after the coverage note -- "~$34 saved (33% observed) today" -- which
-        # reads as though the coverage, not the saving, was today's.
-        chunk = f"~${amount} saved{' ' + scope if scope else ''}"
-        pct = totals.coverage_pct
-        if show_coverage and pct is not None and pct < COVERAGE_CALLOUT_PCT:
-            # Say how much of the estimate is actually observed rather than
-            # asserting a soft number with a hard face.
-            chunk += f" ({pct:.0f}% observed)"
-        parts.append(chunk)
-
-    # North Star point 13: unverified money is shown BELOW/AFTER verified,
-    # not deleted. Before this, a window with real platform-table activity
-    # but zero savings_stats mode='block' rows rendered NOTHING here — which
-    # reads as "no savings happened" when the honest answer is "some
-    # happened, nobody confirmed the draft replaced Claude's turn yet".
-    # Compact by design: this is a one-line ambient surface, not the panel
-    # savings.unverified_note is written for.
-    unverified = totals.unverified_saved_usd
-    if unverified and unverified >= 0.01:
-        u_amount = f"{unverified:,.2f}" if unverified < 10 else f"{unverified:,.0f}"
-        parts.append(f"+${u_amount} unverified")
-
-    return " · ".join(parts)
