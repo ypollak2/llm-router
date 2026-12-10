@@ -162,7 +162,8 @@ def tool_output(payload: dict) -> str:
 # ``{"action": "block", "message": str}`` vetoes a ``pre_tool_call`` (the
 # Claude-Code spelling ``{"decision": "block", "reason": ...}`` is also accepted
 # by Hermes 0.19.0 and v1.0.0, but only the canonical one is written here).
-# Fixtures captured from that source: tests/fixtures/hermes_*.json.
+# Fixtures written from that source (0.19.0 read 2026-12-09/10; 1.0.0 read, not run): tests/fixtures/hermes_*.json.
+# They were not captured from a running Hermes.
 
 DIALECT_HERMES = "hermes"
 _DIALECTS = (DIALECT_HERMES,)

@@ -1,3 +1,10 @@
+**Why one config (expected, not verified):** Hermes Desktop is the official Nous Research Electron app for
+the same agent. Per the `hermes_cli` source of hermes-agent 0.19.0 (read 2026-12-10), `hermes desktop` builds
+and launches it against `hermes serve`, and every Hermes process resolves `get_hermes_home()` and reads
+`load_config()` (`hermes_cli/main.py`, `hermes_constants.py`). Desktop's own code was not read and the app was
+not run, so that it shares this config is an inference. The community app `fathah/hermes-desktop` is a
+different project and was not examined.
+
 # LLM Router — Host Support Matrix
 
 This page documents **exactly which features work where**, without sugar-coating limitations. Pick your editor, know what you get.
@@ -237,14 +244,14 @@ pi mcp list        # llm_router: connected
 > into `~/.hermes/config.yaml` (`$HERMES_HOME` if set), and records the first-use approval Hermes asks for
 > in `~/.hermes/shell-hooks-allowlist.json`. Other keys are kept; the file is rewritten with PyYAML, so
 > its comments are dropped and the first write keeps a copy as `config.yaml.llm-router.bak`. A file that is
-> not a YAML mapping, or is a symlink, is left unchanged. `llm-router uninstall` removes only what the
-> install added. `llm-router install --host all` skips Hermes when neither the `hermes` binary nor
+> not a YAML mapping, or is a symlink, is left unchanged. `llm-router uninstall` removes the `llm_router` entry and the
+> hook commands the install recorded (see Limitations). `llm-router install --host all` skips Hermes when neither the `hermes` binary nor
 > `~/.hermes` exists.
 
 | Host | Install | Hooks | MCP load | Routing |
 |------|---------|-------|----------|---------|
 | Hermes Agent | `llm-router install --host hermes` | `pre_llm_call` adds a route hint; `pre_tool_call` holds `web_search`, `web_extract` and `delegate_task` (`hard`/`strict`: also `terminal`, `execute_code`, `write_file`, `patch`) until a routing door call carries the request | `hermes mcp test llm_router` connected and listed the tools, hermes-agent 0.19.0 (PyPI) in an isolated prefix with a temp HOME, 2026-12-09, one run (`tests/test_hermes_host.py`) | **unmeasured** |
-| Hermes Desktop | same config as Hermes Agent | same hooks | via Hermes Agent config; **unmeasured**, GUI not launched | **unmeasured** |
+| Hermes Desktop | same config as Hermes Agent (expected, not verified) | same hooks | **unmeasured**: GUI not launched, Desktop code not read | **unmeasured** |
 
 **Why one config:** Hermes Desktop is the official Nous Research Electron app for the same agent
 (`hermes desktop` builds and launches it; it talks to `hermes serve`). Both resolve `get_hermes_home()` and
@@ -253,6 +260,18 @@ app `fathah/hermes-desktop` is a different project and was not examined.
 
 **Limitations:**
 - The MCP server needs the `[mcp]` extra of hermes-agent (`pip install "hermes-agent[mcp]"`).
+- The tool hold is only opened when `mcp_servers` in `config.yaml` has an `llm_router` entry that is not
+  `enabled: false` and whose `command` exists on the hook's PATH (otherwise no routing door exists and the
+  hold would strand the session); `pre_tool_call` checks again. It cannot see whether the `[mcp]` extra is
+  installed or whether the server connects: without the extra the entry looks fine, the door never appears,
+  and a held tool stays vetoed until the next prompt or 1 hour. The veto message names the escape
+  (`llm-router set-enforce off`, or `LLM_ROUTER_ENFORCE=off`).
+- `llm-router uninstall` removes the whole `mcp_servers.llm_router` entry by name, also one you wrote by hand
+  (install leaves such an entry as is). It removes only the hook commands recorded under that entry
+  (`llm_router_owned_hooks`), or, for an entry without that record, commands that mention `hermes-hook.py`.
+- Windows is untested: the hook command is quoted with `shlex` (POSIX rules, as Hermes parses it with
+  `shlex.split`); a path with backslashes was not tried.
+- Only hermes-agent 0.19.0 was run; 1.0.0 (latest) was read, not run.
 - Hooks run on hermes-agent 0.19.0 (PyPI) and on v1.0.0 (GitHub, 2026-12-08, `agent/shell_hooks.py`
   read, not run): both accept `{"context": ...}` and `{"action": "block", "message": ...}`. v1.0.0 runs
   were not made.

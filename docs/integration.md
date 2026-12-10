@@ -108,9 +108,11 @@ Agno has a concrete adapter that predates this page: `llm_router.frameworks.agno
 
 ### Hermes-format models
 
-There is no Hermes adapter: "Hermes" names several tool-call formats, not a framework. A Hermes-format
-model behind Ollama or any OpenAI-compatible server is routed like any other model; call the gateway
-with an OpenAI client.
+"Hermes" names two different things. **Hermes Agent** (Nous Research) is an agent host: wire it with
+`llm-router install --host hermes` (aliases `hermes-agent`, `hermes-desktop`), see
+[`guide/HOST_SUPPORT_MATRIX.md`](../guide/HOST_SUPPORT_MATRIX.md). **Hermes-format models** (a tool-call
+format, not a framework) have no adapter: a Hermes-format model behind Ollama or any OpenAI-compatible
+server is routed like any other model; call the gateway with an OpenAI client.
 
 ## SDK
 

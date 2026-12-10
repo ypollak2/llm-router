@@ -11,18 +11,21 @@ entry over :func:`handle`; every rule below is an existing library, none is copi
 * which prompts may hold a tool, which door call releases it: ``hold_policy``.
 
 The hold is smaller than Claude Code's (``enforce-route.py``), on purpose. ``pre_llm_call`` writes a
-pending record for the session when the prompt is a request (``hold_policy.hold_exempt_reason`` is None)
-and the mode holds: ``smart`` for Q&A task types, ``hard`` / ``strict`` for every task type. While it is
-pending, ``pre_tool_call`` vetoes the Hermes tools in :data:`SMART_HELD` (``smart``) or :data:`HARD_HELD`
-(``hard`` / ``strict``). A call to a routing door that restates the owner's prompt clears it; so does the
-next prompt, and the record expires after :data:`PENDING_TTL_S`. Both entry points fail open: any error
-prints nothing and Hermes carries on.
+pending record for the session when the prompt is a request (``hold_policy.hold_exempt_reason`` is None),
+the mode holds (``smart`` for Q&A task types, ``hard`` / ``strict`` for every task type) and the llm-router
+MCP server is configured in this Hermes' ``config.yaml`` (PARITY-HERMES review 1: without it there is no
+routing door, and vetoing would strand the session for up to :data:`PENDING_TTL_S`; ``pre_tool_call`` checks
+it again, so a record written before the entry was removed or disabled vetoes nothing). While it is pending, ``pre_tool_call`` vetoes the Hermes tools in
+:data:`SMART_HELD` (``smart``) or :data:`HARD_HELD` (``hard`` / ``strict``). A call to a routing door that
+restates the owner's prompt clears it; so does the next prompt, and the record expires after
+:data:`PENDING_TTL_S`. Both entry points fail open: any error prints nothing and Hermes carries on.
 """
 from __future__ import annotations
 
 import json
 import os
 import re
+import shutil
 import time
 from pathlib import Path
 
@@ -39,6 +42,42 @@ HARD_HELD = SMART_HELD | {"terminal", "execute_code", "write_file", "patch"}
 _SAFE_ID = re.compile(r"[A-Za-z0-9._-]{1,128}")
 _LOGICAL = {"research": "llm_research", "code": "llm_code", "generate": "llm_generate",
             "query": "llm_query", "analyze": "llm_analyze"}
+#: Substrings that identify the llm-router MCP server entry in a Hermes config.yaml.
+_MCP_MARKER = "llm_router"
+
+
+def _mcp_server_configured() -> bool:
+    """Is a *routable* llm-router MCP server configured for this Hermes?
+
+    PARITY-HERMES review 1: a ``smart``/``hard`` hold is only releasable through a routing door on
+    the router's own MCP server; holding without one strands the session until PENDING_TTL_S. A
+    server entry is routable when ``mcp_servers`` (the key ``hermes_cli/mcp_config.py``
+    ``_get_mcp_servers`` reads) holds an entry whose name says ``llm_router``, is not
+    ``enabled: false``, and whose ``command`` exists -- Hermes raises ImportError for the whole
+    server when the command is missing, so the door could never open (``tools/mcp_tool.py``
+    ``_run_stdio``). That covers the bare case: a plain ``pip install hermes-agent`` has no MCP
+    extra, so the router entry cannot connect either. It does NOT prove a configured extra works
+    (a broken extra is still undetectable from here); that stays a Known limit. Missing file,
+    unreadable file, no mapping or no usable entry: False -- do not hold.
+    """
+    try:
+        from llm_router.hosts import hermes
+
+        cfg, bad = hermes._read_config(hermes.config_path())
+    except Exception:  # noqa: BLE001 -- a broken check must never hold tools
+        return False
+    if bad:
+        return False
+    servers = cfg.get("mcp_servers")
+    if not isinstance(servers, dict):
+        return False
+    for name, entry in servers.items():
+        if _MCP_MARKER not in str(name) or not isinstance(entry, dict) or entry.get("enabled") is False:
+            continue
+        command = entry.get("command")  # as written in config.yaml; the check runs in the child's env
+        if isinstance(command, str) and command.strip() and shutil.which(command.strip()):
+            return True
+    return False
 
 
 def _pending_path(session_id: str) -> Path | None:
@@ -95,6 +134,8 @@ def pre_llm_call(payload: dict) -> dict | None:
     hint = (f"⚡ ROUTE: {task}/{complexity} → call {call} on the llm_router MCP server "
             f"(Hermes lists its tools as mcp__llm_router__<tool>), passing the user's request.")
     holds = mode in HOLD_MODES and (mode != "smart" or task in QA_TASK_TYPES)
+    if holds and not _mcp_server_configured():
+        holds = False  # no routing door available; do not strand the session
     if holds and _pending_path(session_id) is not None:
         _write_pending(session_id, {"ts": time.time(), "prompt": prompt[:4000], "task_type": task})
         held = sorted(HARD_HELD if mode in ("hard", "strict") else SMART_HELD)
@@ -117,12 +158,13 @@ def pre_tool_call(payload: dict) -> dict | None:
     if mode not in HOLD_MODES:
         return None
     held = HARD_HELD if mode in ("hard", "strict") else SMART_HELD
-    if name not in held:
+    if name not in held or not _mcp_server_configured():  # a record from before the door went away must not veto
         return None
     return hook_payload.render(
         "block",
         f"llm-router: route this request first. Call mcp__llm_router__llm (task={pending.get('task_type') or 'query'}) "
-        f"with the user's request, then retry {name}.")
+        f"with the user's request, then retry {name}. "
+        f"To disable enforcement: llm-router set-enforce off  (or LLM_ROUTER_ENFORCE=off).")
 
 
 def handle(event: str, payload: dict) -> dict | None:

@@ -1,8 +1,8 @@
 """PARITY-HERMES: Hermes Agent / Hermes Desktop wiring.
 
-Payload fixtures (tests/fixtures/hermes_*): ``*_0.19.0.json`` are the stdin JSON that hermes-agent 0.19.0's own
-``agent.shell_hooks._serialize_payload`` produced (called from the isolated PyPI install with the kwargs
-``agent/turn_context.py`` and ``hermes_cli/plugins.py`` pass at the two hook sites); ``*_1.0.0.json`` add the two
+Payload fixtures (tests/fixtures/hermes_*): ``*_0.19.0.json`` are written from source -- the shape
+``agent.shell_hooks._serialize_payload`` produces, with the kwargs ``agent/turn_context.py`` and
+``hermes_cli/plugins.py`` pass at the two hook sites (hermes-agent 0.19.0); ``*_1.0.0.json`` add the two
 fields v1.0.0's ``_payload_fields`` adds (``profile``, ``extra.kanban_task_id``), read from the v1.0.0 tag.
 """
 from __future__ import annotations
@@ -84,20 +84,30 @@ def pending_files(env):
     return sorted(d.glob("*.json")) if d.is_dir() else []
 
 
+def wired_mcp(hh, command=sys.executable):
+    """An llm_router MCP entry, as ``install`` writes it, in the HERMES_HOME config.yaml. The command is
+    an absolute path that exists (the hook checks it; the child PATH has no ``llm-router``)."""
+    hh.mkdir(parents=True, exist_ok=True)
+    (hh / "config.yaml").write_text(yaml.safe_dump({"mcp_servers": {"llm_router": {"command": command, "args": []}}}))
+
+
 @pytest.mark.parametrize("version", VERSIONS)
-def test_pre_llm_call_injects_a_route_and_opens_a_hold(env, version):
-    r = run_hook("pre_llm_call", fixture("pre_llm_call", version), env)
+def test_pre_llm_call_injects_a_route_and_opens_a_hold(env, hh, version):
+    wired_mcp(hh)
+    r = run_hook("pre_llm_call", fixture("pre_llm_call", version), env, HERMES_HOME=str(hh))
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout)
     assert set(out) == {"context"} and "ROUTE:" in out["context"] and "web_search" in out["context"]
     assert len(pending_files(env)) == 1
 
 
-def test_tool_hold_blocks_then_a_door_call_that_carries_the_prompt_releases_it(env):
+def test_tool_hold_blocks_then_a_door_call_that_carries_the_prompt_releases_it(env, hh):
+    wired_mcp(hh)
+    env = {**env, "HERMES_HOME": str(hh)}
     run_hook("pre_llm_call", fixture("pre_llm_call", "1.0.0"), env)
     held = run_hook("pre_tool_call", fixture("pre_tool_call", "1.0.0"), env)
     out = json.loads(held.stdout)
-    assert out["action"] == "block" and "mcp__llm_router__llm" in out["message"]
+    assert out["action"] == "block" and "mcp__llm_router__llm" in out["message"] and "llm-router set-enforce off" in out["message"]
     # a probe that does not carry the request leaves the hold in place
     probe = dict(fixture("pre_tool_call", "1.0.0"), tool_name="mcp__llm_router__llm", tool_input={"prompt": "Reply OK"})
     assert run_hook("pre_tool_call", probe, env).stdout == ""
@@ -109,7 +119,9 @@ def test_tool_hold_blocks_then_a_door_call_that_carries_the_prompt_releases_it(e
     assert pending_files(env) == []
 
 
-def test_a_tool_that_is_not_held_passes_and_a_new_prompt_resets(env):
+def test_a_tool_that_is_not_held_passes_and_a_new_prompt_resets(env, hh):
+    wired_mcp(hh)
+    env = {**env, "HERMES_HOME": str(hh)}
     run_hook("pre_llm_call", fixture("pre_llm_call", "0.19.0"), env)
     read = dict(fixture("pre_tool_call", "0.19.0"), tool_name="read_file")
     assert run_hook("pre_tool_call", read, env).stdout == ""
@@ -120,15 +132,45 @@ def test_a_tool_that_is_not_held_passes_and_a_new_prompt_resets(env):
 
 
 @pytest.mark.parametrize("mode,hold", [("off", False), ("soft", False), ("advise", False), ("hard", True)])
-def test_enforce_mode_decides_hold(env, mode, hold):
-    r = run_hook("pre_llm_call", fixture("pre_llm_call", "0.19.0"), env, LLM_ROUTER_ENFORCE=mode)
+def test_enforce_mode_decides_hold(env, hh, mode, hold):
+    wired_mcp(hh)
+    r = run_hook("pre_llm_call", fixture("pre_llm_call", "0.19.0"), env, HERMES_HOME=str(hh), LLM_ROUTER_ENFORCE=mode)
     assert (r.stdout != "") == (mode != "off")
     assert bool(pending_files(env)) == hold
-    tool = run_hook("pre_tool_call", fixture("pre_tool_call", "0.19.0"), env, LLM_ROUTER_ENFORCE=mode)
+    tool = run_hook("pre_tool_call", fixture("pre_tool_call", "0.19.0"), env, HERMES_HOME=str(hh), LLM_ROUTER_ENFORCE=mode)
     assert (tool.stdout != "") == hold
 
 
-def test_hard_mode_holds_the_terminal_and_smart_does_not(env):
+def test_no_mcp_server_configured_no_hold_and_a_stale_record_does_not_veto(env, hh):
+    """PARITY-HERMES review 1: with no router MCP entry there is no routing door, so no hold may open."""
+    hint = json.loads(run_hook("pre_llm_call", fixture("pre_llm_call", "0.19.0"), env).stdout)["context"]
+    assert "ROUTE:" in hint and "held" not in hint          # the hint still comes; the hold does not
+    assert pending_files(env) == []
+    # a record written while the MCP server WAS configured must not veto once it is gone
+    wired_mcp(hh)
+    run_hook("pre_llm_call", fixture("pre_llm_call", "0.19.0"), env, HERMES_HOME=str(hh))
+    assert len(pending_files(env)) == 1
+    (hh / "config.yaml").write_text(yaml.safe_dump({"mcp_servers": {"other": {"command": "x"}}}))
+    blocked = run_hook("pre_tool_call", fixture("pre_tool_call", "0.19.0"), env, HERMES_HOME=str(hh))
+    assert blocked.stdout == ""
+    assert json.loads(run_hook("pre_llm_call", fixture("pre_llm_call", "0.19.0"), env, HERMES_HOME=str(hh)).stdout)["context"]
+    assert pending_files(env) == []
+
+
+@pytest.mark.parametrize("entry", [{"enabled": False}, {"command": "no-such-router-binary"}])
+def test_an_unroutable_llm_router_entry_is_no_door(env, hh, entry):
+    wired_mcp(hh)
+    cfg = yaml.safe_load((hh / "config.yaml").read_text())
+    cfg["mcp_servers"]["llm_router"].update(entry)
+    (hh / "config.yaml").write_text(yaml.safe_dump(cfg))
+    hint = json.loads(run_hook("pre_llm_call", fixture("pre_llm_call", "0.19.0"), env, HERMES_HOME=str(hh)).stdout)["context"]
+    assert "ROUTE:" in hint and "held" not in hint
+    assert pending_files(env) == []
+
+
+def test_hard_mode_holds_the_terminal_and_smart_does_not(env, hh):
+    wired_mcp(hh)
+    env = {**env, "HERMES_HOME": str(hh)}
     term = dict(fixture("pre_tool_call", "0.19.0"), tool_name="terminal", tool_input={"command": "ls"})
     code_ask = fixture("pre_llm_call", "0.19.0")
     code_ask["extra"]["user_message"] = "Refactor the parser module so that every function takes a context argument and add tests"
@@ -212,6 +254,40 @@ def test_install_merges_without_clobbering_backs_up_and_is_idempotent(hh):
     second = hermes.install()
     assert any("not rewritten" in a for a in second)
     assert snapshot == {p.name: (p.read_text(), p.stat().st_mtime_ns) for p in (hh / "config.yaml", hh / "shell-hooks-allowlist.json")}
+    owned = cfg["mcp_servers"]["llm_router"][hermes.OWNED_KEY]
+    assert sorted(owned) == [x["command"] for e in ("pre_llm_call", "pre_tool_call") for x in cfg["hooks"][e] if "hermes-hook.py" in x["command"]]
+
+
+def test_uninstall_keeps_a_foreign_hook_that_names_the_script_and_takes_only_our_entry(hh):
+    """PARITY-HERMES review 5: a hand-written llm_router entry is left as is at install, but uninstall
+    takes the entry (it carries no ownership record); a foreign hook command is removed only when it
+    matches the record in our entry, or mentions the script name when there is no record."""
+    hh.mkdir()
+    foreign = "/usr/bin/env python3 /tmp/hermes-hook.py pre_llm_call"
+    (hh / "config.yaml").write_text(
+        yaml.safe_dump({"mcp_servers": {"llm_router": {"command": "my-own-router"}},
+                        "hooks": {"pre_llm_call": [{"command": foreign, "timeout": 5}]}}))
+    actions = hermes.install()
+    assert any("already configured" in a for a in actions)
+    assert any("Registered hooks.pre_llm_call" in a for a in actions)
+    cfg = load(hh / "config.yaml")
+    assert cfg["mcp_servers"]["llm_router"]["command"] == "my-own-router"
+    assert len(cfg["hooks"]["pre_llm_call"]) == 2
+    actions = hermes.uninstall()
+    cfg = load(hh / "config.yaml")
+    assert "mcp_servers" not in cfg                                # the entry (record or none) went with it
+    assert any(f"Removed the mcp_servers.{hermes.SERVER} entry" in a for a in actions)
+    assert cfg["hooks"]["pre_llm_call"] == [{"command": foreign, "timeout": 5}]  # foreign hook stayed: no record matched it
+    assert not (hh / "hermes-hooks-owned.json").exists()
+
+
+def test_without_the_ownership_record_uninstall_falls_back_to_the_script_name(hh):
+    hermes.install()
+    cfg = load(hh / "config.yaml")
+    del cfg["mcp_servers"]["llm_router"][hermes.OWNED_KEY]          # a hand-written entry: no record
+    (hh / "config.yaml").write_text(yaml.safe_dump(cfg))
+    hermes.uninstall()
+    assert "hooks" not in (load(hh / "config.yaml") or {})
 
 
 def test_uninstall_restores_everything_that_is_not_ours(hh):
@@ -220,12 +296,12 @@ def test_uninstall_restores_everything_that_is_not_ours(hh):
     (hh / "shell-hooks-allowlist.json").write_text(json.dumps({"approvals": [{"event": "pre_tool_call", "command": "/usr/local/bin/mine.sh"}]}))
     hermes.install()
     actions = hermes.uninstall()
-    assert load(hh / "config.yaml") == yaml.safe_load(USER_CFG) and any("Removed llm_router" in a for a in actions)
+    assert load(hh / "config.yaml") == yaml.safe_load(USER_CFG) and any("Removed the mcp_servers.llm_router entry" in a for a in actions)
     assert json.loads((hh / "shell-hooks-allowlist.json").read_text())["approvals"] == [{"event": "pre_tool_call", "command": "/usr/local/bin/mine.sh"}]
     assert hermes.uninstall() == []                      # nothing left to remove
 
 
-def test_uninstall_of_a_fresh_install_leaves_an_empty_mapping(hh):
+def test_uninstall_of_a_fresh_install_leaves_no_mapping_and_no_record(hh):
     hermes.install()
     hermes.uninstall()
     assert (load(hh / "config.yaml") or {}) == {}
@@ -234,7 +310,10 @@ def test_uninstall_of_a_fresh_install_leaves_an_empty_mapping(hh):
 def test_a_stale_hook_command_is_replaced_not_duplicated(hh):
     hermes.install()
     cfg = load(hh / "config.yaml")
-    cfg["hooks"]["pre_llm_call"][0]["command"] = "/old/python /old/hooks/hermes-hook.py pre_llm_call"
+    old_cmd = "/old/python /old/hooks/hermes-hook.py pre_llm_call"   # an earlier install, from another prefix
+    recorded = cfg["mcp_servers"]["llm_router"][hermes.OWNED_KEY]
+    cfg["mcp_servers"]["llm_router"][hermes.OWNED_KEY] = recorded + [old_cmd]
+    cfg["hooks"]["pre_llm_call"][0]["command"] = old_cmd
     (hh / "config.yaml").write_text(yaml.safe_dump(cfg))
     hermes.install()
     assert len(load(hh / "config.yaml")["hooks"]["pre_llm_call"]) == 1
@@ -311,7 +390,7 @@ def test_uninstall_host_integrations_removes_hermes(hh):
 
     hermes.install()
     actions = install.uninstall_host_integrations()
-    assert any("Removed llm_router MCP server and hooks" in a for a in actions)
+    assert any("Removed the mcp_servers.llm_router entry" in a for a in actions) and any("Removed the llm-router pre_llm_call, pre_tool_call" in a for a in actions)
     assert "mcp_servers" not in (load(hh / "config.yaml") or {})
 
 

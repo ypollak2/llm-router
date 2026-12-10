@@ -10,9 +10,11 @@
   skips silently without (``agent/shell_hooks.py: _prompt_and_record``). Running this installer is that
   consent for these two commands only.
 
-Hermes Desktop is the same agent with a window: ``hermes desktop`` builds and launches an Electron app that
-talks to ``hermes serve``, and both read ``get_hermes_home()`` / ``load_config()`` (hermes_cli/main.py
-``cmd_gui``, ``hermes_constants.get_hermes_home``). One config, so one installer.
+Hermes Desktop is expected to share this config. Evidence (hermes_cli source of 0.19.0, read 2026-12-10):
+``hermes desktop`` builds and launches an Electron app against ``hermes serve``, and every Hermes process
+resolves the home through ``get_hermes_home()`` / ``load_config()`` (``hermes_cli/main.py`` ``cmd_gui``,
+``hermes_constants.py``). Desktop's own code has not been read and the app has not been run: expected, not
+measured. One config, so one installer either way.
 
 ``config.yaml`` is round-tripped through PyYAML, which keeps every key and its order but drops comments and
 re-formats the file: the first write copies the original to ``config.yaml.llm-router.bak`` and says so. A file that
@@ -55,8 +57,31 @@ def config_path() -> Path:
     return hermes_home() / "config.yaml"
 
 
-def _is_ours(command: object) -> bool:
-    return isinstance(command, str) and HOOK_SCRIPT in command
+#: The hook entry we write, recorded under ``mcp_servers.llm_router`` of config.yaml (PARITY-HERMES
+#: review 5) so that ``uninstall`` removes exactly that entry and leaves a hand-written entry that
+#: happens to mention the script name alone. The record travels WITH the entry, not in a side file:
+#: a hand-written entry never carries it, so it is never ours.
+OWNED_KEY = "llm_router_owned_hooks"
+
+
+def _owned_commands(server: object) -> frozenset[str] | None:
+    """The hook commands recorded in the ``mcp_servers.llm_router`` entry, or None when absent."""
+    if not isinstance(server, dict):
+        return None
+    owned = server.get(OWNED_KEY)
+    if isinstance(owned, list) and owned and all(isinstance(c, str) for c in owned):
+        return frozenset(owned)
+    return None
+
+
+def _is_ours(command: object, owned: object = None) -> bool:
+    """Is *command* a hook entry llm-router wrote? With an ``owned`` record: exactly the recorded commands;
+    without one (no record in the entry): any command mentioning the hook script name."""
+    if not isinstance(command, str):
+        return False
+    if owned is not None:
+        return command in owned
+    return HOOK_SCRIPT in command
 
 
 def _refusal(path: Path) -> str | None:
@@ -178,11 +203,12 @@ def install() -> list[str]:
             return [f"SKIP {cfg_path}: `{key}` is not a mapping; left unchanged"]
     servers = cfg["mcp_servers"] = servers if isinstance(servers, dict) else {}
     hooks = cfg["hooks"] = hooks if isinstance(hooks, dict) else {}
+    owned = _owned_commands(servers.get(SERVER))  # what uninstall will remove, from the record in the entry
 
     actions: list[str] = []
     changed = False
     if SERVER in servers:
-        actions.append(f"  llm_router already in mcp_servers of {cfg_path} (left as it is)")
+        actions.append(f"  mcp_servers.{SERVER} already configured; left as it is")
     else:
         servers[SERVER] = _mcp_entry()
         changed = True
@@ -204,9 +230,13 @@ def install() -> list[str]:
         want = {"command": commands[event], "timeout": timeout}
         if any(isinstance(e, dict) and e == want for e in entries):
             continue
-        hooks[event] = [e for e in entries if not (isinstance(e, dict) and _is_ours(e.get("command")))] + [want]
+        # replace only what a previous install recorded; with no record nothing is ours to replace
+        hooks[event] = [e for e in entries if not (owned and isinstance(e, dict) and _is_ours(e.get("command"), owned))] + [want]
         changed = True
         actions.append(f"✓ Registered hooks.{event} in {cfg_path}")
+    if changed and isinstance(servers.get(SERVER), dict):
+        servers[SERVER][OWNED_KEY] = sorted(commands.values())  # the uninstall key travels with the entry
+        changed = True
     if changed:
         actions = _save_config(cfg_path, cfg) + actions
     else:
@@ -215,26 +245,34 @@ def install() -> list[str]:
 
 
 def uninstall() -> list[str]:
-    """Remove what :func:`install` wrote from ``config.yaml`` and the allowlist; every other key stays."""
+    """Remove what :func:`install` wrote from ``config.yaml`` and the allowlist; every other key stays.
+    The hooks go only when they match the record ``install`` keeps under ``mcp_servers.llm_router``
+    (the commands that entry lists); when there is no record, only when the command mentions the hook
+    script name. ``mcp_servers.llm_router`` itself goes whenever it is there -- install leaves a
+    pre-existing entry as is, but uninstall takes the whole entry by name."""
     actions: list[str] = []
     cfg_path = config_path()
     cfg, bad = _read_config(cfg_path)
+    owned = _owned_commands((cfg.get("mcp_servers") or {}).get(SERVER) if isinstance(cfg.get("mcp_servers"), dict) else None)
     if cfg_path.exists() and not bad and not _refusal(cfg_path):
         changed = False
+        removed_hooks: list[str] = []
         servers = cfg.get("mcp_servers")
         if isinstance(servers, dict) and SERVER in servers:
             del servers[SERVER]
             changed = True
             if not servers:
                 del cfg["mcp_servers"]
+            actions.append(f"✓ Removed the mcp_servers.{SERVER} entry from {cfg_path} (the whole entry, by name)")
         hooks = cfg.get("hooks")
         if isinstance(hooks, dict):
             for event in EVENTS:
                 entries = hooks.get(event)
                 if isinstance(entries, list):
-                    kept = [e for e in entries if not (isinstance(e, dict) and _is_ours(e.get("command")))]
+                    kept = [e for e in entries if not (isinstance(e, dict) and _is_ours(e.get("command"), owned))]
                     if len(kept) != len(entries):
                         changed = True
+                        removed_hooks.append(event)
                         if kept:
                             hooks[event] = kept
                         else:
@@ -243,7 +281,8 @@ def uninstall() -> list[str]:
                 del cfg["hooks"]
         if changed:
             actions += _save_config(cfg_path, cfg)
-            actions.append(f"✓ Removed llm_router MCP server and hooks from {cfg_path}")
+            what = ", ".join(removed_hooks) if removed_hooks else "hooks (none matched)"
+            actions.append(f"✓ Removed the llm-router {what} from {cfg_path}")
     path = _approvals_path()
     if path.exists():
         try:
