@@ -37,6 +37,51 @@ def _first(payload: dict, keys: tuple[str, ...], default: Any = None) -> Any:
     return default
 
 
+# ── Factory Droid dialect ────────────────────────────────────────────────────
+#
+# Droid's hook stdin is Claude Code's shape (snake_case ``session_id`` / ``prompt``
+# / ``tool_name`` / ``tool_input``), but the tool NAMES are Droid's own. Source:
+# https://docs.factory.com/reference/hooks-reference (fetched 2026-12-09): "Hook
+# input always reports the Droid name, so a script checking for `Bash` will miss
+# `Execute`", and MCP tools are matched as ``<server>___<tool>``. The routing
+# hooks in this tree decide on Claude Code's names, so a Droid payload is
+# rewritten once, here, before they see it.
+_DROID_TOOLS = {
+    "Execute": "Bash",
+    "Create": "Write",
+    "ApplyPatch": "Edit",
+    "Task": "Agent",
+    "FetchUrl": "WebFetch",
+}
+
+
+def droid_tool_name(name: Any) -> Any:
+    """Claude Code's name for a Droid tool name. Names that already agree
+    (Read, Edit, LS, Glob, Grep, WebSearch, ``mcp__s__t``) and non-strings pass
+    through. ``server___tool`` (three underscores) becomes ``mcp__server__tool``."""
+    if not isinstance(name, str):
+        return name
+    if name in _DROID_TOOLS:
+        return _DROID_TOOLS[name]
+    if "___" in name and not name.startswith("mcp__"):
+        server, _, bare = name.partition("___")
+        if server and bare:
+            return "mcp__" + server + "__" + bare
+    return name
+
+
+def normalize(payload: dict, host: str | None = None) -> dict:
+    """A copy of *payload* in Claude Code's vocabulary. Only ``host == "droid"``
+    rewrites anything (the ``tool_name`` key); every other host is returned as is."""
+    if host != "droid" or not isinstance(payload, dict):
+        return payload
+    out = dict(payload)
+    for key in _NAME_KEYS:
+        if key in out:
+            out[key] = droid_tool_name(out[key])
+    return out
+
+
 def tool_name(payload: dict) -> str:
     """Bare tool name, MCP server prefix stripped.
 

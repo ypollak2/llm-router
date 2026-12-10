@@ -214,16 +214,19 @@ def test_trae_install_only_registers_mcp_server(monkeypatch, tmp_path):
 # ── Factory Droid ─────────────────────────────────────────────────────────
 
 
-def test_factory_install_writes_no_config_files_at_all(monkeypatch, tmp_path):
-    """Factory Droid's installer only prints guidance — it must not write
-    anything under the patched HOME (nothing to force a default with)."""
+def test_factory_install_writes_only_droid_config_without_forced_defaults(monkeypatch, tmp_path):
+    """Factory Droid's installer writes ~/.factory/{mcp,hooks}.json plus hook copies
+    under the router state dir, and nothing that forces a default model/provider."""
     from llm_router.commands.install import _install_factory_files
 
     _patch_home(monkeypatch, tmp_path)
+    monkeypatch.setenv("LLM_ROUTER_HOME", str(tmp_path / ".llm-router"))
     actions = _install_factory_files()
 
-    written = list(tmp_path.rglob("*"))
-    assert written == [], f"Factory installer unexpectedly wrote files: {written}"
+    written = {p.relative_to(tmp_path).parts[0] for p in tmp_path.rglob("*") if p.is_file()}
+    assert written <= {".factory", ".llm-router"}, written
+    _assert_json_has_no_forced_default_keys(tmp_path / ".factory" / "mcp.json")
+    assert set(json.loads((tmp_path / ".factory" / "mcp.json").read_text())) == {"mcpServers"}
     assert isinstance(actions, list) and actions
 
 

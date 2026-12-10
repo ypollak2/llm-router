@@ -1,7 +1,7 @@
 {
   "name": "llm-router",
   "version": "16.4.0",
-  "description": "Route every Droid task to the cheapest capable model across 20+ AI providers. Tracks cross-session savings, enforces routing policy, and sends weekly Slack digests.",
+  "description": "Route every Droid task to the cheapest capable model across 20+ AI providers. Tracks cross-session savings, enforces your routing policy, and sends weekly Slack digests.",
   "author": {
     "name": "ypollak2",
     "url": "https://github.com/ypollak2"
