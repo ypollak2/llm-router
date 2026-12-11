@@ -112,12 +112,12 @@ The check now runs two functions with different jobs, in order:
    answers promptly means "proceed" — that is exactly the "idle, not
    contended" case this round's fix exists for.
 
-A failing probe is treated exactly like "unavailable": fail loud unless
-`--skip-quality "<reason>"` is given. Separately, if contention starts AFTER
+A failing probe is treated exactly like "unavailable": fail loud (with
+`--skip-quality "<reason>"` none of these checks run; see below). Separately, if contention starts AFTER
 both checks pass (during the actual bench), each task's answer is inspected:
 an EMPTY answer with no recorded error is classified as a backend failure
 ("no answer"), reported distinctly from a WRONG answer, and handled with the
-same fail-loud/`--skip-quality` semantics rather than folded into "quality
+same fail-loud semantics rather than folded into "quality
 regression" — because it isn't one; nothing was measured.
 
 ## A second Ollama server: check GPU memory BEFORE the probe loads anything
@@ -137,8 +137,8 @@ by-hand probe).
 `GET /api/tags`): if `TARGET_MODEL` is not already resident here and the
 peer servers' resident bytes plus `TARGET_MODEL`'s file size exceed
 `GPU_MEMORY_FRACTION` (0.75, Metal's usual working-set cap) of physical RAM,
-the gate refuses, with the same fail-loud / `--skip-quality` semantics as
-contention, and never sends the probe. Peers: `LLM_ROUTER_LOCAL_MODEL_URL`
+the gate refuses, with the same fail-loud semantics as contention, and never
+sends the probe. Peers: `LLM_ROUTER_LOCAL_MODEL_URL`
 (environment, else the router's state `.env`) plus a comma-separated
 `QUALITY_GATE_PEER_OLLAMA_URLS`. To run the gate, free the peer first
 (`OLLAMA_HOST=<peer> ollama stop <model>`) and reload it afterwards.
@@ -146,8 +146,14 @@ contention, and never sends the probe. Peers: `LLM_ROUTER_LOCAL_MODEL_URL`
 ## Unavailable or contended backend: fail loud, not silent
 
     unavailable/contended, no --skip-quality   -> exit 1, release blocked
-    unavailable/contended, --skip-quality R    -> exit 0, R printed + written to
+    --skip-quality R (any backend state)       -> exit 0, R printed + written to
                                                    dist/QUALITY_SKIPPED.txt
+
+`--skip-quality` is checked FIRST, before any request to Ollama: with it, the
+gate sends nothing, so it can never load a model next to a live local-model job
+(QGATE-SKIP-1: the 16.5.0 release's step 12 loaded qwen3-coder:30b on :11434
+at 01:06:55Z despite the flag, because the probe and the bench ran before the
+skip). Without the flag, behaviour is unchanged.
 
 `--skip-quality` is an explicit, human-typed override — the reason is required
 and is not a free pass to skip silently; it is printed to the terminal the
@@ -443,8 +449,9 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--skip-quality", metavar="REASON", default=None,
-                    help="explicit reason to skip the bench when the local "
-                         "backend is unavailable or contended; printed and "
+                    help="explicit reason to skip the bench (e.g. the local "
+                         "backend is unavailable or contended); no request is "
+                         "sent to Ollama and no model is loaded; printed and "
                          "recorded, not silent")
     args = ap.parse_args(argv)
 
@@ -456,10 +463,14 @@ def main(argv: list[str] | None = None) -> int:
           f"{FRESH_BASELINE_N}/{FRESH_BASELINE_N}-run pass on {FRESH_BASELINE_DATE} "
           "(qwen3-coder:30b; qa-max-value median 6.3s, hd-last-page median 5.2s).")
 
+    # Before ANY request to Ollama: the probe and the bench load TARGET_MODEL,
+    # so a skip decided after them is too late (QGATE-SKIP-1).
+    if args.skip_quality:
+        return _skip(args.skip_quality,
+                     "--skip-quality was given: the local backend was not "
+                     "contacted and no model was loaded.")
+
     if not is_ollama_available():
-        if args.skip_quality:
-            return _skip(args.skip_quality,
-                        "Local backend (Ollama) was unreachable at release-verify time.")
         return _fail_loud([
             "Local backend (Ollama) is unreachable — the answer-quality bench "
             "did not run.",
@@ -469,9 +480,6 @@ def main(argv: list[str] | None = None) -> int:
     # Ollama server" above.
     overload = _peer_memory_conflict()
     if overload:
-        if args.skip_quality:
-            return _skip(args.skip_quality,
-                        f"Local backend would OVERRUN GPU memory, not run: {overload}")
         return _fail_loud([
             "Local backend would OVERRUN GPU memory next to another Ollama "
             "server; the bench was not started:",
@@ -489,9 +497,6 @@ def main(argv: list[str] | None = None) -> int:
     probe_failure = _warm_up_probe()
     if probe_failure:
         contention = probe_failure + (f" ({resident_note})" if resident_note else "")
-        if args.skip_quality:
-            return _skip(args.skip_quality,
-                        f"Local backend is CONTENDED, treated as unavailable: {contention}")
         return _fail_loud([
             "Local backend is reachable but CONTENDED, not just unreachable:",
             f"  {contention}",
@@ -519,14 +524,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if no_answer:
         # Contention that started AFTER the pre-run checks passed. Same
-        # fail-loud/--skip-quality semantics as the pre-run check, framed as
-        # what it is: the bench already spent the time, but this is still not
-        # a quality measurement.
+        # fail-loud semantics as the pre-run check, framed as what it is: the
+        # bench already spent the time, but this is still not a quality
+        # measurement.
         detail = (f"backend returned no answer for: {', '.join(no_answer)} — "
                   "contention or starvation during the run, not caught by "
                   "the pre-run checks.")
-        if args.skip_quality:
-            return _skip(args.skip_quality, detail)
         return _fail_loud([
             "Local backend was CONTENDED during the run (too late for the "
             "pre-run checks to catch):",
