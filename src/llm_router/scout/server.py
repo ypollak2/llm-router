@@ -94,6 +94,9 @@ class Config:
                    delay_s=delay_s, cx_queue=cx_queue)
 
 
+DELAY_MAX_CALLS = 3
+
+
 def inject_draw(run_id: str, call_index: int) -> float:
     """Uniform [0, 1) draw for one scout call: sha256 of ``<run_id>:<call_index>`` (v4.1 item 2 seed)."""
     h = hashlib.sha256(f"{run_id}:{call_index}".encode()).digest()
@@ -186,7 +189,7 @@ class Scout:
             text, row = self._call(t0, kind, question, paths)
         row["call_index"] = idx
         row["work_s"] = row["dur_s"]
-        if self.cfg.delay_s > 0:
+        if self.cfg.delay_s > 0 and idx < DELAY_MAX_CALLS:  # PREREG v4.1 item 25: first 3 calls only
             time.sleep(self.cfg.delay_s)
             row["delay_s"] = self.cfg.delay_s
             t1 = time.time()
