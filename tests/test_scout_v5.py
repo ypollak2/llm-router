@@ -288,7 +288,7 @@ def test_broker_process_and_mcp_queue_round_trip_dry(tmp_path, wd):
         proc.wait(timeout=20)
     rows = _rows(log)
     assert rows[0]["event"] == "start" and rows[-1]["event"] == "stop"
-    assert [r.get("event") for r in rows[1:-1]] == ["ping", "round", "fix"]
+    assert [r.get("event") for r in rows[1:-1]] == ["ping", "job_start", "round", "job_start", "fix"]
 
 
 def test_unclaimed_fix_request_is_withdrawn(tmp_path):
@@ -332,3 +332,15 @@ def test_mcp_server_lists_codex_fix_over_stdio(tmp_path):
     finally:
         proc.kill()
         proc.wait()
+
+
+def test_agent_queue_symlink_or_fifo_request_is_dropped_unread(tmp_path, wd):
+    b, log = _broker(tmp_path, wd, lambda p, c, t: {"text": "x"})
+    secret = tmp_path / "secret.json"
+    secret.write_text(json.dumps({"type": "fix", "instructions": "from a symlink"}))
+    os.symlink(secret, tmp_path / "fixq" / "req-aaa.json")
+    os.mkfifo(tmp_path / "fixq" / "req-bbb.json")
+    assert b._claim(tmp_path / "fixq", "fixq") is False      # both dropped; returns without blocking on the FIFO
+    assert not list((tmp_path / "fixq").glob("resp-*.json"))
+    assert not list((tmp_path / "fixq").glob("work-*.json"))
+    assert secret.exists()

@@ -27,6 +27,7 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import sys
 import time
 import uuid
@@ -302,6 +303,8 @@ class WholeBroker:
 
     def _job(self, kind: str, prompt: str, base: dict) -> dict:
         self.jobs += 1
+        # an open job_start lets the harness credit in-flight Codex seconds to the agent's wall cap
+        self.log({"event": "job_start", "kind": kind, "k": self.k, "id": base.get("id"), "t_start": base["t_start"]})
         claude_now = state(self.claude_work)
         claude_changed = changed_files(self.last_state, claude_now)
         mirror(self.claude_work, self.codex_work)
@@ -343,6 +346,9 @@ class WholeBroker:
             claimed = q / f"work-{rid}.json"
             try:
                 os.replace(req, claimed)
+                if not stat.S_ISREG(os.lstat(claimed).st_mode):   # a symlink / FIFO from the agent queue is dropped
+                    claimed.unlink()
+                    continue
                 data = json.loads(claimed.read_text())
             except (OSError, ValueError):
                 continue
