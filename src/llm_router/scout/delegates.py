@@ -10,6 +10,7 @@ ensure_fits are deliberately not used: they can load or evict models.
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import json
 import os
@@ -22,6 +23,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -38,7 +40,7 @@ HARNESS_LINE = f"harness: {HARNESS}"
 LOCK_PATH = "/tmp/scout-ollama.lock"
 MAX_STEPS = 8
 CALL_TIMEOUT_S = 60
-CODEX_MODEL = "gpt-5.5"
+CODEX_MODEL = "gpt-6.1-sol"   # PREREG-v4.1 item 14: the account default; gpt-5.5/5.4 are rejected for this account
 CODEX_TIMEOUT_S = 270
 CODEX_CALLER = "scout"
 TEST_OUTPUT_HEAD = 4000
@@ -277,7 +279,7 @@ class QwenDelegate:
 
 # --------------------------------------------------------------------------- codex
 
-def codex_exec(prompt: str, cwd: Path, timeout: float) -> dict:
+def codex_exec(prompt: str, cwd: Path, timeout: float, model: str = CODEX_MODEL) -> dict:
     """One read-only ``codex exec --json`` run (argv from ``codex_agent.codex_exec_args``). Returns
     ``{text, usage, thread_id, error, rc, secs}``; the JSONL reading mirrors ``codex_agent.run_codex`` (agent messages,
     error / turn.failed events, turn.completed usage, thread.started id)."""
@@ -290,7 +292,7 @@ def codex_exec(prompt: str, cwd: Path, timeout: float) -> dict:
     # codex_supports_ignore_rules, not unprotected_refusal: same check (BIND-8), but no fail-open row is written
     if not codex_agent.codex_supports_ignore_rules(binary):
         return {"error": "codex CLI cannot ignore execpolicy rules (or its help could not be read)"}
-    args = codex_agent.codex_exec_args(binary, model=CODEX_MODEL, cwd=str(cwd), prompt=prompt, sandbox="read-only")
+    args = codex_agent.codex_exec_args(binary, model=model, cwd=str(cwd), prompt=prompt, sandbox="read-only")
     env = get_safe_env()
     env.setdefault("LLM_ROUTER_API_KEY", "unused-placeholder")  # same reason as run_codex: a stray provider env_key
     t0 = time.monotonic()
@@ -379,8 +381,54 @@ class CodexDelegate:
         u = r.get("usage") or {}
         return DelegateResult(text=r.get("text") or "", error=r.get("error") or "", steps=1,
                               tokens_in=int(u.get("input_tokens") or 0), tokens_out=int(u.get("output_tokens") or 0),
-                              model=CODEX_MODEL, extra={"usage": u, "thread_id": r.get("thread_id") or "",
-                                                         "rc": r.get("rc"), "secs": r.get("secs")})
+                              model=r.get("model") or CODEX_MODEL,
+                              extra={"usage": u, "thread_id": r.get("thread_id") or "", "rc": r.get("rc"),
+                                     "secs": r.get("secs"), "broker_id": r.get("broker_id")})
+
+
+# --------------------------------------------------------------------------- codex via the host-side broker
+
+BROKER_CLAIM_S = 20.0      # the broker must pick a request up within this many seconds
+BROKER_GRACE_S = 30.0      # extra wait past the codex timeout for the broker's own kill + write
+BROKER_POLL_S = 0.25
+
+
+def broker_client(queue_dir: str, claim_s: float = BROKER_CLAIM_S, grace_s: float = BROKER_GRACE_S,
+                  poll_s: float = BROKER_POLL_S) -> Callable[[str, Path, float], dict]:
+    """An ``exec_fn`` for :class:`CodexDelegate` that never runs codex itself: it writes ``req-<id>.json`` into the
+    host-side broker's queue (``llm_router.scout.broker``, started outside the agent sandbox) and polls for
+    ``resp-<id>.json``. codex's own read-only seatbelt cannot start inside sandbox-exec, so it runs on the host."""
+    q = Path(queue_dir) if queue_dir else None
+
+    def exec_fn(prompt: str, cwd: Path, timeout: float) -> dict:
+        if q is None or not q.is_dir():
+            return {"error": "codex broker queue missing"}
+        rid = uuid.uuid4().hex[:16]
+        req = {"id": rid, "prompt": prompt, "cwd": str(cwd), "timeout": float(timeout), "ts": time.time()}
+        tmp = q / f".req-{rid}.tmp"
+        tmp.write_text(json.dumps(req))
+        os.replace(tmp, q / f"req-{rid}.json")
+        t0 = time.monotonic()
+        resp = q / f"resp-{rid}.json"
+        while True:
+            if resp.exists():
+                try:
+                    out = json.loads(resp.read_text())
+                except (OSError, ValueError):
+                    time.sleep(poll_s)
+                    continue
+                out["broker_id"] = rid
+                return out
+            waited = time.monotonic() - t0
+            if waited > claim_s and (q / f"req-{rid}.json").exists():
+                with contextlib.suppress(OSError):
+                    (q / f"req-{rid}.json").unlink()
+                return {"error": "codex broker did not pick up the request", "broker_id": rid}
+            if waited > timeout + grace_s:
+                return {"error": "codex broker timeout", "broker_id": rid}
+            time.sleep(poll_s)
+
+    return exec_fn
 
 
 def ensure_node_on_path() -> None:

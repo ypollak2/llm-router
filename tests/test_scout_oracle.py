@@ -36,8 +36,8 @@ def scout(task, tmp_path):
     for p in [wd, *wd.rglob("*")]:
         p.chmod(p.stat().st_mode | stat.S_IWUSR)
     log = tmp_path / "scout.jsonl"
-    yield Scout(Config(arm="oracle", workdir=wd.resolve(), task_id=TASK_ID, tasks_json=str(TASKS),
-                       test_cmd=TEST_CMD, log_path=str(log))), log
+    yield Scout(Config(arm="oracle", workdir=wd.resolve(), task_id=TASK_ID, test_cmd=TEST_CMD,
+                       log_path=str(log))), log
     shutil.rmtree(base, ignore_errors=True)
 
 
@@ -55,22 +55,25 @@ def test_oracle_run_tests_is_the_real_run(scout, task):
     assert row["delegate"]["tokens_in"] == 0 and row["result_tokens_est"] <= v.MAX_TOKENS
 
 
-def test_oracle_locate_gives_hint_ranges_with_current_lines_and_matches(scout):
+def test_oracle_locate_answers_only_the_question_no_hint(scout, task):
+    """v4.1 item 1: no reference-fix ranges; only case-sensitive literal matches of the question's identifiers."""
     s, _ = scout
+    assert task["oracle_hint"]["solution_hunks_orig_lines"]  # the hint exists in the task bank ...
     out = s.call("locate", "where is the `discount` applied?")
     assert not out.startswith("SCOUT FAILED"), out
-    assert "invkit/pricing.py:5-11" in out
-    assert "invkit/pricing.py:8:     if qty > 10:" in out
+    assert "Reference-fix" not in out and "invkit/pricing.py:5-11" not in out  # ... and is never used
+    assert out.splitlines()[0].startswith("Text matches for 'discount', 'applied':")
+    body = out.split("GROUNDING:\n", 1)[1].splitlines()
+    assert body and all(("discount" in ln.split(": ", 1)[1] or "applied" in ln.split(": ", 1)[1]) for ln in body
+                        if not ln.startswith("("))
     assert v.est_tokens(out) <= v.MAX_TOKENS
-    # new files of the reference fix (0-0 ranges) are not cited
-    assert "reorder_" not in out.split("GROUNDING:")[1]
 
 
 def test_oracle_search_and_list_usages_cap_matches_at_40(scout):
     s, _ = scout
     out = s.call("search", "`def `")
-    body = out.split("GROUNDING:\n", 1)[1].splitlines()
-    assert 1 <= len(body) <= 40 + 30  # <= 40 matches plus the hint lines
+    body = [ln for ln in out.split("GROUNDING:\n", 1)[1].splitlines() if not ln.startswith("(")]
+    assert 1 <= len(body) <= 40 and all("def " in ln for ln in body)
     usages = s.call("list_usages", "where is parse_line used?")
     assert "invkit/parse.py:26:         items.append(parse_line(line))" in usages
 

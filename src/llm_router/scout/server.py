@@ -7,10 +7,14 @@ Env (read once at start):
   LLM_ROUTER_SCOUT=on        the flag
   SCOUT_ARM                  qwen-end | qwen-stream | codex-end | oracle
   SCOUT_WORKDIR              absolute task work copy; every path resolves inside it
-  SCOUT_TASK_ID              task id (oracle_hint lookup)
-  SCOUT_TASKS_JSON           path to tasks.json (oracle_hint)
+  SCOUT_TASK_ID              task id (log label only; the server reads no task metadata file)
   SCOUT_TEST_CMD             the visible test command, run with cwd=SCOUT_WORKDIR, timeout 120 s
-  SCOUT_LOG                  JSONL log path: one row per call and per stream increment
+  SCOUT_LOG                  JSONL log path: one row per call and per stream increment (opened write-only)
+  SCOUT_RUN_ID               run id: seed of the injected failures (v4.1 item 2)
+  SCOUT_INJECT_P             P in [0, 1] (default 1 = never inject): each scout call returns
+                             ``SCOUT FAILED (injected)`` with probability 1-P, decided by sha256(run_id:call_index)
+  SCOUT_DELAY_S              seconds slept before returning each scout result (ORACLE-DELAY arm; default 0)
+  SCOUT_CX_QUEUE             codex-end: the host-side broker's file queue (``broker``); codex never runs in-process
 
 Tools: ``scout(kind, question, paths?)``; ``scout_wait(job_id)`` only for the qwen-stream arm. A result is the answer
 plus a GROUNDING block (``validate``), at most 2,000 tokens, or exactly ``SCOUT FAILED (<reason>). Do this sub-task
@@ -19,6 +23,7 @@ yourself.``. The same (arm, workdir content hash, kind, question, paths) returns
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sys
@@ -53,9 +58,12 @@ class Config:
     arm: str
     workdir: Path
     task_id: str = ""
-    tasks_json: str = ""
     test_cmd: str = ""
     log_path: str = ""
+    run_id: str = ""
+    inject_p: float = 1.0
+    delay_s: float = 0.0
+    cx_queue: str = ""
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -67,10 +75,34 @@ class Config:
         wd = os.environ.get("SCOUT_WORKDIR", "").strip()
         if not wd or not os.path.isabs(wd) or not os.path.isdir(wd):
             raise ConfigError(f"SCOUT_WORKDIR must be an absolute existing directory (got {wd!r})")
+        try:
+            inject_p = float(os.environ.get("SCOUT_INJECT_P", "1") or "1")
+            delay_s = float(os.environ.get("SCOUT_DELAY_S", "0") or "0")
+        except ValueError as exc:
+            raise ConfigError(f"SCOUT_INJECT_P / SCOUT_DELAY_S must be numbers ({exc})") from None
+        if not 0.0 <= inject_p <= 1.0 or delay_s < 0:
+            raise ConfigError(f"SCOUT_INJECT_P must be in [0, 1] and SCOUT_DELAY_S >= 0 (got {inject_p}, {delay_s})")
+        run_id = os.environ.get("SCOUT_RUN_ID", "").strip()
+        if inject_p < 1.0 and not run_id:
+            raise ConfigError("SCOUT_INJECT_P < 1 needs SCOUT_RUN_ID (the injection seed)")
+        cx_queue = os.environ.get("SCOUT_CX_QUEUE", "").strip()
+        if arm == "codex-end" and (not cx_queue or not os.path.isdir(cx_queue)):
+            raise ConfigError(f"codex-end needs SCOUT_CX_QUEUE = the broker queue directory (got {cx_queue!r})")
         return cls(arm=arm, workdir=Path(wd).resolve(), task_id=os.environ.get("SCOUT_TASK_ID", "").strip(),
-                   tasks_json=os.environ.get("SCOUT_TASKS_JSON", "").strip(),
                    test_cmd=os.environ.get("SCOUT_TEST_CMD", "").strip(),
-                   log_path=os.environ.get("SCOUT_LOG", "").strip())
+                   log_path=os.environ.get("SCOUT_LOG", "").strip(), run_id=run_id, inject_p=inject_p,
+                   delay_s=delay_s, cx_queue=cx_queue)
+
+
+def inject_draw(run_id: str, call_index: int) -> float:
+    """Uniform [0, 1) draw for one scout call: sha256 of ``<run_id>:<call_index>`` (v4.1 item 2 seed)."""
+    h = hashlib.sha256(f"{run_id}:{call_index}".encode()).digest()
+    return int.from_bytes(h[:8], "big") / 2.0 ** 64
+
+
+def injected(run_id: str, call_index: int, p: float) -> bool:
+    """True with probability 1-P: the call returns ``SCOUT FAILED (injected)``."""
+    return p < 1.0 and inject_draw(run_id, call_index) >= p
 
 
 def _iso(t: float) -> str:
@@ -103,8 +135,10 @@ class Scout:
                  stream_deadline_s: float = STREAM_DEADLINE_S, end_deadline_s: float = END_DEADLINE_S):
         self.cfg = cfg
         self.qwen = qwen or (delegates.QwenDelegate() if cfg.arm.startswith("qwen") else None)
-        self.codex = codex or (delegates.CodexDelegate() if cfg.arm == "codex-end" else None)
-        self.hint = oracle.load_hint(cfg.tasks_json, cfg.task_id) if cfg.arm == "oracle" else {}
+        self.codex = codex or (delegates.CodexDelegate(exec_fn=delegates.broker_client(cfg.cx_queue))
+                               if cfg.arm == "codex-end" else None)
+        self.n_calls = 0
+        self._count_lock = threading.Lock()
         self.memo: dict[tuple, str] = {}
         self.jobs: dict[str, Job] = {}
         self._log_lock = threading.Lock()
@@ -131,31 +165,50 @@ class Scout:
         row = {"ts_start": _iso(t0), "ts_end": _iso(t1), "dur_s": round(t1 - t0, 3), "arm": self.cfg.arm,
                "task_id": self.cfg.task_id, "tool": tool, "kind": kind, "question": question, "paths": paths,
                "valid": valid, "reason": reason, "result_chars": len(text), "result_tokens_est": est_tokens(text),
-               "delegate": None, "codex": None, "job_id": None, "increment": None, "memo_hit": False}
+               "delegate": None, "codex": None, "job_id": None, "increment": None, "memo_hit": False,
+               "run_id": self.cfg.run_id, "inject_p": self.cfg.inject_p, "injected": False, "call_index": None,
+               "delay_s": 0.0}
         row.update(extra)
         return row
 
     # ------------------------------------------------------------------ scout
     def call(self, kind: str, question: str, paths: list[str] | None = None) -> str:
+        """One scout call: the injected-failure draw (v4.1 item 2), the real work, then the ORACLE-DELAY sleep."""
         t0 = time.time()
+        with self._count_lock:
+            idx = self.n_calls
+            self.n_calls += 1
         paths = [str(p) for p in paths] if paths else None
+        if injected(self.cfg.run_id, idx, self.cfg.inject_p):
+            text = failed("injected")
+            row = self._row("scout", t0, str(kind), question, paths, text, False, "injected", injected=True)
+        else:
+            text, row = self._call(t0, kind, question, paths)
+        row["call_index"] = idx
+        row["work_s"] = row["dur_s"]
+        if self.cfg.delay_s > 0:
+            time.sleep(self.cfg.delay_s)
+            row["delay_s"] = self.cfg.delay_s
+            t1 = time.time()
+            row["ts_end"], row["dur_s"] = _iso(t1), round(t1 - t0, 3)
+        self.log(row)
+        return text
+
+    def _call(self, t0: float, kind: str, question: str, paths: list[str] | None) -> tuple[str, dict]:
         if kind not in KINDS:
             text = failed(f"unknown kind {str(kind)[:40]!r}; use one of {', '.join(KINDS)}")
-            self.log(self._row("scout", t0, str(kind), question, paths, text, False, "unknown kind"))
-            return text
+            return text, self._row("scout", t0, str(kind), question, paths, text, False, "unknown kind")
         try:
             chash = tools.content_hash(self.cfg.workdir)
         except OSError as exc:
             text = failed(f"workdir unreadable ({type(exc).__name__})")
-            self.log(self._row("scout", t0, kind, question, paths, text, False, "workdir unreadable"))
-            return text
+            return text, self._row("scout", t0, kind, question, paths, text, False, "workdir unreadable")
         key = (self.cfg.arm, chash, kind, question, tuple(paths) if paths else None)
         with self._memo_lock:
             hit = self.memo.get(key)
         if hit is not None:
-            self.log(self._row("scout", t0, kind, question, paths, hit, not hit.startswith("SCOUT FAILED"),
-                               "memo", memo_hit=True, content_hash=chash[:16]))
-            return hit
+            return hit, self._row("scout", t0, kind, question, paths, hit, not hit.startswith("SCOUT FAILED"),
+                                  "memo", memo_hit=True, content_hash=chash[:16])
         try:
             text, row = self._dispatch(t0, kind, question, paths)
         except Exception as exc:  # noqa: BLE001 -- a broken call is a failed scout call, never a crash
@@ -164,8 +217,7 @@ class Scout:
         row["content_hash"] = chash[:16]
         with self._memo_lock:
             text = self.memo.setdefault(key, text)
-        self.log(row)
-        return text
+        return text, row
 
     def _tests(self) -> tuple[str, int, str, float] | None:
         if not self.cfg.test_cmd:
@@ -183,7 +235,7 @@ class Scout:
         arm = self.cfg.arm
         root = self.cfg.workdir
         if arm == "oracle":
-            v = oracle.answer(kind, question, paths, root, self.hint, self.cfg.test_cmd)
+            v = oracle.answer(kind, question, paths, root, self.cfg.test_cmd)
             return v.text, self._row("scout", t0, kind, question, paths, v.text, v.valid, v.reason,
                                      delegate={"model": "oracle", "steps": 0, "tokens_in": 0, "tokens_out": 0})
         bad = tools.resolve_paths(paths, root)[1]
@@ -201,10 +253,12 @@ class Scout:
         deadline = time.monotonic() + self.end_deadline_s - (time.time() - t0)
         extra: dict = {}
         if arm == "codex-end":
-            extra["codex"] = {"caller": delegates.CODEX_CALLER, "meter_before": delegates.meter_snapshot()}
+            # the codex meter is read by the harness outside the sandbox (before/after each CX run)
+            extra["codex"] = {"caller": delegates.CODEX_CALLER, "via": "broker"}
             res = self.codex.run(kind, question, paths, root, deadline, test=test and test[:3])
             extra["codex"].update(tokens=res.extra.get("usage"), thread_id=res.extra.get("thread_id"),
-                                  meter_after=delegates.meter_snapshot(), exec_rc=res.extra.get("rc"))
+                                  exec_rc=res.extra.get("rc"), exec_secs=res.extra.get("secs"),
+                                  broker_id=res.extra.get("broker_id"), model=res.model)
         else:
             try:
                 res = self.qwen.run(kind, question, paths, root, deadline, test=test and test[:3])

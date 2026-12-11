@@ -1,86 +1,59 @@
-"""ORACLE arm (PREREG-v4 R5): a perfect, zero-cost scout.
+"""ORACLE arm (PREREG-v4 R5, v4.1 item 1): a perfect, zero-cost scout that answers ONLY the question asked, from the
+current workdir. It has no task metadata: no oracle_hint, no reference-solution content, no future-round content.
 
 * run_tests: the real run (exit code, failing ids, error lines).
-* locate / search / list_usages: the task's ``oracle_hint`` (reference-fix file:line ranges with their CURRENT lines)
-  plus deterministic fixed-string matches (<= 40) of the terms named in the question.
+* search / list_usages: ripgrep-style fixed-string, case-sensitive matches (<= 40) of the literal pattern/symbol: the
+  quoted/backticked spans of the question, else the question itself when it is one token, else the identifier tokens
+  (as for locate).
+* locate: fixed-string, case-sensitive matches (<= 40) of the identifier tokens of the question (every token matching
+  ``[A-Za-z_][A-Za-z0-9_]{2,}``, minus stop words, first occurrence order).
 * read_summarize: the requested lines verbatim with numbers (<= 200 lines).
 
-Results go through the same validator as every delegate, so they validate by construction.
+Results go through the same validator as every delegate; a question with no match fails (s is measured, not assumed).
 """
 
 from __future__ import annotations
 
-import json
 import re
 from pathlib import Path
 
 from llm_router.scout import tools
-from llm_router.write_policy import contain
-from llm_router.scout.validate import (Parsed, Verdict, error_lines, failed, failing_ids, file_lines, rel,
-                                       validate_paths, validate_tests)
+from llm_router.scout.validate import Parsed, Verdict, error_lines, failed, failing_ids, file_lines, rel, \
+    validate_paths, validate_tests
 
 MAX_MATCHES = 40
 MAX_READ_LINES = 200
+MAX_TERMS = 12
 _STOP = frozenset("""a an and are as at be by can code does do file files find for from function functions get how
 in into is it its line lines list method methods of on or show that the there this to use used uses usages usage
-what when where which who why with without implemented defined called calls bug fix test tests module class""".split())
+what when where which who why with without implemented defined called calls bug fix test tests module class
+all any each every some other others same such then than these those them they their our your you we us me my
+has have had was were will would should could may might must not but also only just more most very please
+look locate search searching place places part parts implement implementation logic handled handle handles
+happen happens occur occurs inside within about after before between""".split())
 _SPAN = re.compile(r"`([^`\n]{2,80})`|\"([^\"\n]{2,80})\"|'([^'\n]{2,80})'")
-_IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*(?:\(\))?")
+_TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]{2,}")
 
 
-def terms(question: str) -> list[str]:
-    """Search terms named in a question: quoted/backticked spans, else code-like identifiers, else content words."""
-    spans = [next(g for g in m.groups() if g) for m in _SPAN.finditer(question)]
+def identifier_terms(question: str) -> list[str]:
+    """v4.1 locate rule: tokens matching [A-Za-z_][A-Za-z0-9_]{2,}, minus stop words (case-insensitive), deduplicated in
+    first-occurrence order, at most MAX_TERMS."""
+    out = [t for t in _TOKEN.findall(question or "") if t.lower() not in _STOP]
+    return list(dict.fromkeys(out))[:MAX_TERMS]
+
+
+def literal_terms(question: str) -> list[str]:
+    """v4.1 search/list_usages rule: the literal pattern(s) of the question."""
+    q = (question or "").strip()
+    spans = [next(g for g in m.groups() if g) for m in _SPAN.finditer(q)]
     if spans:
         return list(dict.fromkeys(spans))[:5]
-    idents = []
-    for m in _IDENT.finditer(question):
-        t = m.group(0).removesuffix("()")
-        if len(t) >= 3 and ("_" in t or "." in t or re.search(r"[a-z][A-Z]", t) or m.group(0).endswith("()")):
-            idents.append(t)
-    if idents:
-        return list(dict.fromkeys(idents))[:5]
-    words = [w for w in re.findall(r"[A-Za-z][A-Za-z0-9_\-]*", question) if len(w) >= 4 and w.lower() not in _STOP]
-    return list(dict.fromkeys(words))[:5]
+    if q and not any(c.isspace() for c in q):
+        return [q.removesuffix("()")]
+    return identifier_terms(q)
 
 
-def load_hint(tasks_json: str | None, task_id: str | None) -> dict:
-    if not tasks_json or not task_id:
-        return {}
-    try:
-        data = json.loads(Path(tasks_json).read_text())
-    except (OSError, ValueError):
-        return {}
-    tasks = data.get("tasks", data) if isinstance(data, dict) else data
-    for t in tasks if isinstance(tasks, list) else []:
-        if isinstance(t, dict) and t.get("id") == task_id:
-            return t.get("oracle_hint") or {}
-    return {}
-
-
-def hint_entries(hint: dict, root: Path) -> tuple[list[tuple[str, int, str]], list[str]]:
-    """Current lines of the reference-fix ranges that exist in the workdir (new-file ``0-0`` ranges are skipped)."""
-    entries, labels = [], []
-    for path, ranges in sorted((hint.get("solution_hunks_orig_lines") or {}).items()):
-        f, _why = contain(path, root)
-        if f is None or not f.is_file():
-            continue
-        lines = file_lines(f)
-        for r in ranges:
-            try:
-                a, b = (int(x) for x in str(r).split("-", 1))
-            except ValueError:
-                continue
-            a, b = max(a, 1), min(b, len(lines))
-            if a > b:
-                continue
-            labels.append(f"{path}:{a}-{b}")
-            entries += [(path, i, lines[i - 1]) for i in range(a, b + 1)]
-    return entries, labels
-
-
-def answer(kind: str, question: str, paths: list[str] | None, root: Path, hint: dict,
-           test_cmd: str | None) -> Verdict:
+def answer(kind: str, question: str, paths: list[str] | None, root: Path, test_cmd: str | None) -> Verdict:
     root = root.resolve()
     if kind == "run_tests":
         if not test_cmd:
@@ -118,18 +91,9 @@ def answer(kind: str, question: str, paths: list[str] | None, root: Path, hint: 
     under, why = tools.resolve_paths(paths, root)
     if why:
         return Verdict(False, why, failed(why))
-    ts = terms(question)
-    matches, total = tools.grep(root, ts, under or None, limit=MAX_MATCHES)
-    h_entries, h_labels = hint_entries(hint, root)
-    parts = []
-    if h_labels:
-        parts.append("Reference-fix locations (current lines): " + ", ".join(h_labels) + ".")
+    ts = identifier_terms(question) if kind == "locate" else literal_terms(question)
+    if not ts:
+        return Verdict(False, "no search terms in the question", failed("no search terms in the question"))
+    matches, total = tools.grep(root, ts, under or None, limit=MAX_MATCHES, ignore_case=False)
     shown = f"{len(matches)} shown" + (f" of {total}" if total > len(matches) else "")
-    parts.append(f"Text matches for {', '.join(repr(t) for t in ts) or '(no terms)'}: {shown}.")
-    seen = set()
-    entries = []
-    for e in h_entries + matches:
-        if (e[0], e[1]) not in seen:
-            seen.add((e[0], e[1]))
-            entries.append(e)
-    return validate_paths(" ".join(parts), entries, root)
+    return validate_paths(f"Text matches for {', '.join(repr(t) for t in ts)}: {shown}.", matches, root)

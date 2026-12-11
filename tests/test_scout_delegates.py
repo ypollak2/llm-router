@@ -200,14 +200,74 @@ def test_codex_exec_timeout_kills_and_fails(wd, fake_codex, monkeypatch):
     assert r["error"] == "timeout" and time.monotonic() - t0 < 8
 
 
-def test_codex_arm_end_to_end_with_meter_snapshots(wd, fake_codex, tmp_path):
-    log = tmp_path / "log.jsonl"
-    out = Scout(Config(arm="codex-end", workdir=wd, log_path=str(log))).call("locate", "where is total?")
+def test_codex_arm_end_to_end_through_the_host_broker(wd, fake_codex, tmp_path):
+    """v4.1 item 14: the scout server only writes a request file; the broker (here a thread) runs codex in the workdir
+    with the account model and writes the response; usage and thread id come back to the scout log."""
+    from llm_router.scout.broker import Broker
+
+    q = tmp_path / "cxq"
+    q.mkdir()
+    blog = tmp_path / "broker.jsonl"
+    broker = Broker(q, wd, log_path=str(blog))
+    th = threading.Thread(target=broker.serve, daemon=True)
+    th.start()
+    try:
+        log = tmp_path / "log.jsonl"
+        out = Scout(Config(arm="codex-end", workdir=wd, log_path=str(log), cx_queue=str(q))).call("locate",
+                                                                                                 "where is total?")
+    finally:
+        (q / "STOP").write_text("")
+        th.join(10)
     assert out == "in mod\n\nGROUNDING:\npkg/mod.py:1: def total(x):"
     row = json.loads(log.read_text())
-    assert row["codex"]["caller"] == "scout" and row["codex"]["tokens"]["output_tokens"] == 55
-    assert "meter_before" in row["codex"] and "meter_after" in row["codex"]
-    assert row["codex"]["thread_id"] == "0199a0b1-2c3d-4e5f-8a9b-0c1d2e3f4a5b"
+    assert row["codex"]["caller"] == "scout" and row["codex"]["via"] == "broker"
+    assert row["codex"]["tokens"]["output_tokens"] == 55 and row["codex"]["model"] == "gpt-6.1-sol"
+    assert row["codex"]["thread_id"] == "0199a0b1-2c3d-4e5f-8a9b-0c1d2e3f4a5b" and row["codex"]["broker_id"]
+    argv = fake_codex.read_text().splitlines()
+    assert argv[argv.index("-m") + 1] == "gpt-6.1-sol" and argv[argv.index("-C") + 1] == str(wd)
+    assert argv[argv.index("--sandbox") + 1] == "read-only"
+    brows = [json.loads(x) for x in blog.read_text().splitlines()]
+    req = [r for r in brows if r.get("id")]
+    assert len(req) == 1 and req[0]["usage"]["input_tokens"] == 1200 and req[0]["error"] == ""
+    assert brows[0]["event"] == "start" and brows[-1]["event"] == "stop"
+    assert sorted(x.name for x in q.iterdir()) == ["STOP", f"resp-{req[0]['id']}.json", f"work-{req[0]['id']}.json"]
+
+
+def test_broker_ignores_the_request_cwd_and_caps_the_timeout(wd, tmp_path):
+    from llm_router.scout.broker import Broker
+
+    q = tmp_path / "q"
+    q.mkdir()
+    seen = {}
+
+    def exec_fn(prompt, cwd, timeout):
+        seen.update(prompt=prompt, cwd=cwd, timeout=timeout)
+        return {"text": "ok", "usage": {"input_tokens": 3}, "rc": 0, "secs": 0.1, "error": ""}
+
+    b = Broker(q, wd, timeout=270, exec_fn=exec_fn)
+    client = d.broker_client(str(q), poll_s=0.05)
+    res = {}
+    th = threading.Thread(target=lambda: res.update(client("hi", Path("/etc"), 9999)), daemon=True)
+    th.start()
+    for _ in range(100):
+        if b.poll_once():
+            break
+        time.sleep(0.05)
+    th.join(10)
+    for t in b.threads:
+        t.join(5)
+    assert res["text"] == "ok" and res["model"] == d.CODEX_MODEL and res["broker_id"]
+    assert seen == {"prompt": "hi", "cwd": wd.resolve(), "timeout": 270.0}
+
+
+def test_broker_client_fails_cleanly_without_a_broker(tmp_path):
+    q = tmp_path / "q"
+    q.mkdir()
+    t0 = time.monotonic()
+    r = d.broker_client(str(q), claim_s=0.3, poll_s=0.05)("p", tmp_path, 5)
+    assert r["error"] == "codex broker did not pick up the request" and time.monotonic() - t0 < 3
+    assert list(q.iterdir()) == []
+    assert d.broker_client(str(tmp_path / "missing"))("p", tmp_path, 5) == {"error": "codex broker queue missing"}
 
 
 def test_run_tests_delegate_only_reports_on_the_real_output(wd, tmp_path):
