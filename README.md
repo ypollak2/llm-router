@@ -94,40 +94,40 @@ Python agents route in-process, no server: `from llm_router import Router; r = R
 
 ## Works With
 
-Status per host, one row each, so a later re-measure changes one line. **Measured live** = a real run
-through the host's own agent turn showed llm-router routing: 2026-12-09 host-parity audit, N=12 frozen
-probes per host, one run each (Claude Code 10:50–11:09 UTC, Codex CLI 11:09–11:18 UTC); the audit record is
-`PARITY.md` §2 of that audit, summarised in [guide/HOST_SUPPORT_MATRIX.md](guide/HOST_SUPPORT_MATRIX.md).
-**Built, not measured live** = the install command and adapter exist and are tested, but no live run has
-shown routing in that host. That label is not a claim that it fails.
+Status per host, one row each, so a later re-measure changes one line. Every live number below comes from one source: **re-measure 2026-12-11, llm-router 16.5.0, N=12 per probe set, one run** per host per set (probe sets v1 and v2; the record is kept outside this repo and summarised in [guide/HOST_SUPPORT_MATRIX.md](guide/HOST_SUPPORT_MATRIX.md)). Pass counts on v1/v2 do **not** separate hosts: v2 failed its own acceptance check (with the local model `qwen4:q2kxl`, 16 GB resident (`ollama ps` in every run's `meta.json`), not a small model, as the host model, Pi and OpenCode passed 12/12, the same as real Claude), so the routing and attribution counts are the evidence that matters. No savings figure is claimed for any host. **Measured live** = a real run through the host's own agent turn showed llm-router acting. **Ran live, 0 routed calls** = the host did the probes with llm-router configured, but called it 0 times. **Built, not measured live** = the install command and adapter exist and are tested, but no live run has shown routing in that host. That label is not a claim that it fails.
 
 **Measured live**
 
 | Host | Install | Status |
 |------|---------|--------|
-| **Claude Code** (default) | `llm-router install` | Measured live |
-| **Codex CLI** | `llm-router install --host codex` | Measured live: routing hint + MCP pull (12 routed calls in 11 of the 12 probes); the tool hold is built, not measured live |
+| **Claude Code** (default) | `llm-router install` | Measured live (re-measure 2026-12-11, llm-router 16.5.0, N=12 per probe set, one run; the live install's hooks, with scoped zero-Claude for edit prompts switched on): v1 11/12 passed (5/12 on 16.3.0, 2026-12-09, when the hook blocked turns), the hook answered 5 of 12 v1 turns; v2 12/12 passed, 38 routed llm-router calls in 5 of 12 probes |
+| **Codex CLI** | `llm-router install --host codex` | Measured live (re-measure 2026-12-11, llm-router 16.5.0, N=12 per probe set, one run): routing hint + MCP pull, 12 routed llm-router calls in 11 of 12 probes in each set; all 12 MCP ledger rows per set carry host `codex` (2026-12-09 on 16.3.0: 12 of 12 were `unknown:mcp`); v1 10/12 passed, v2 11/12. The tool hold is built, not measured live |
+
+**Ran live, 0 routed calls** (the host works; llm-router was configured and not used)
+
+| Host | Install | Status |
+|------|---------|--------|
+| **OpenCode** | `llm-router install --host opencode` | Ran live, 0 routed calls (re-measure 2026-12-11, llm-router 16.5.0, N=12 per probe set, one run): ran as a host, v1 11/12 passed, v2 12/12, 0 llm-router calls in 24 probes. The local model (`qwen4:q2kxl`) was the host model, and the config was hand-written, not installer output. Separately, the installer's config was checked with OpenCode 1.19.6 (llm-router 16.5.0, 2026-12-11, isolated prefix): config read; connection failed in the check (llm-router not on the test PATH) |
+| **Pi (pi.dev)** | `llm-router install --host pi` | Ran live, 0 routed calls (re-measure 2026-12-11, llm-router 16.5.0, N=12 per probe set, one run): MCP server only; ran as a host, v1 11/12 passed, v2 12/12, 0 llm-router calls in 24 probes. The local model (`qwen4:q2kxl`) was the host model, and the `mcp.json` was hand-written, not installer output |
+| **Qwen Code** | `llm-router install --host qwen-code` | Ran live, 0 routed calls (re-measure 2026-12-11, llm-router 16.5.0, N=12 per probe set, one run): ran as a host on installer output (Qwen Code 0.29.7, isolated prefix), v1 12/12 passed, v2 11/12, 0 llm-router calls in 24 probes, with the local model (`qwen4:q2kxl`) as the host model; the route hint reached the model's context in 12 of 12 probes per set; no hook ledger rows <!-- provenance: exempt (source: re-measure 2026-12-11 record, llm-router 16.5.0, N=12 per probe set, one run; kept outside this repo) --> |
 
 **Built, not measured live**
 
 | Host | Install | Status |
 |------|---------|--------|
-| **OpenCode** | `llm-router install --host opencode` | Built, not measured live. A live run with a hand-written config made 0 llm-router calls in 12 probes (window 2026-12-09 11:25–11:30 UTC) |
-| **Pi (pi.dev)** | `llm-router install --host pi` | Built, not measured live. MCP server only; a live run with a hand-written `mcp.json` made 0 llm-router calls in 12 probes (window 2026-12-09 11:18–11:23 UTC) |
 | **Gemini CLI** | `llm-router install --host gemini-cli` | Built, not measured live (not in the audit) |
-| **GitHub Copilot CLI** | `llm-router install --host copilot-cli` | Built, not measured live (needs a Copilot login) |
-| **OpenClaw** | `llm-router install --host openclaw` | Built, not measured live |
-| **Qwen Code** | `llm-router install --host qwen-code` | Built, not measured live (hook firing checked with a stub model only) |
+| **GitHub Copilot CLI** | `llm-router install --host copilot-cli` | Built, not measured live (needs a Copilot login). Copilot CLI 1.0.123 reads the installed config and lists `llm_router` (llm-router 16.5.0, 2026-12-11, isolated prefix); connected: not shown |
+| **OpenClaw** | `llm-router install --host openclaw` | Built, not measured live. OpenClaw 2026.12.6 reads the installed config and lists `llm_router` (llm-router 16.5.0, 2026-12-11, isolated prefix); connected: not shown |
 | **Factory Droid** | `llm-router install --host factory` | Built, not measured live (written from Factory's docs; needs a Factory login) |
-| **Hermes Agent** | `llm-router install --host hermes` | Built, not measured live (`hermes mcp test` connected; no routing run) |
-| **Hermes Desktop** | `llm-router install --host hermes` (same config expected) | Built, not checked (same config expected; GUI not launched) |
+| **Hermes Agent** | `llm-router install --host hermes` | Built, not measured live. hermes-agent 0.19.0 connected to llm-router and listed its tools (llm-router 16.5.0, 2026-12-11, isolated prefix); no model turn was run |
+| **Hermes Desktop** (official Nous Research desktop app for Hermes Agent) | `llm-router install --host hermes` (same config expected) | Built, not checked (same config expected; GUI not launched) |
 | **Claude Desktop** (chat app) | plain `llm-router install` (`--host desktop` only prints a snippet) | Built, not measured live. MCP tools only |
 | **Trae IDE** | `llm-router install --host trae` | Built, not measured live (not in the audit) |
 | **VS Code** (native MCP) | `llm-router install --host vscode` | Built, not measured live (not in the audit) |
 | **Cursor** | `llm-router install --host cursor` | Built, not measured live (not in the audit) |
 | **GitHub Copilot in VS Code** (capability extension, no cost-routing) | `llm-router install --host copilot` | Built, not measured live (not in the audit) |
 | **Windsurf / Cascade** | `llm-router install --host windsurf` | Built, not measured live (not in the audit) |
-| **Kimi Code (Moonshot AI)** | planned (16.1); `--host kimi` reports why and exits 2 | Not built |
+| **Kimi Code (Moonshot AI)** | none: was planned (16.1), not in any release up to 16.5.0; `--host kimi` prints "not wired into `llm-router install` yet" and exits 2 | Not built. Separately, Moonshot (Kimi) models are a routing provider when `MOONSHOT_API_KEY` is set |
 
 `llm-router install --host all` installs or prints every host config in one
 pass. Full per-host detail, including what each host genuinely cannot do:
@@ -249,7 +249,8 @@ absent from its context and the indexed repo, falling through to Claude.
 `edit_file` and `run_command` under a confined, allowlisted path, and none of
 that stops targeted deletes, `git push --force`, or exfiltration. Shell
 redirects and copies that write outside the project root are refused by a static
-tripwire, not a sandbox; an OS sandbox is 16.1. A command the tripwire
+tripwire, not a sandbox; these command paths have no OS sandbox (only the separate
+tool layer's shell runs under macOS `sandbox-exec`, `src/llm_router/toolkit/sandbox.py`). A command the tripwire
 cannot judge (an interpreter one-liner, `sudo`, a `$(...)`) returns
 `needs_approval`, but approval is not wired anywhere yet, so both command paths
 treat it as refused and do not run it. Turn it off

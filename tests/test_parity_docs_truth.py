@@ -11,7 +11,7 @@ RULES = ROOT / "src" / "llm_router" / "rules"
 README = (ROOT / "README.md").read_text(encoding="utf-8")
 MATRIX = (ROOT / "guide" / "HOST_SUPPORT_MATRIX.md").read_text(encoding="utf-8")
 
-_STATUS = re.compile(r"^(Measured live|Built, not measured live|Built, not checked|Not built)")
+_STATUS = re.compile(r"^(Measured live|Ran live, 0 routed calls|Built, not measured live|Built, not checked|Not built)")
 
 
 def _works_with_rows() -> list[list[str]]:
