@@ -114,7 +114,8 @@ def test_codex_exec_read_only_mode_is_unchanged(tmp_path, monkeypatch):
 def test_codex_run_collects_commands_and_file_changes(tmp_path):
     events = [
         {"type": "thread.started", "thread_id": "0199a213-81c0-7800-8aa1-bbab2a035a53"},
-        {"type": "item.completed", "item": {"type": "command_execution", "command": "cat a.py", "exit_code": 0}},
+        {"type": "item.completed", "item": {"type": "command_execution", "command": "cat a.py", "exit_code": 0,
+                                            "aggregated_output": "x = 1\n"}},
         {"type": "item.completed", "item": {"type": "file_change", "changes": [{"path": "/w/a.py", "kind": "update"}]}},
         {"type": "item.completed", "item": {"type": "agent_message", "text": "changed a.py"}},
         {"type": "turn.completed", "usage": {"input_tokens": 10, "output_tokens": 3}},
@@ -123,7 +124,8 @@ def test_codex_run_collects_commands_and_file_changes(tmp_path):
     script.write_text("import json\nfor e in %r:\n    print(json.dumps(e))\n" % events)
     out = delegates._codex_run([PY, str(script)], tmp_path, {"PATH": "/usr/bin:/bin"}, 20)
     assert out["text"] == "changed a.py" and out["usage"] == {"input_tokens": 10, "output_tokens": 3}
-    assert out["commands"] == [{"command": "cat a.py", "exit_code": 0}] and out["file_changes"] == ["/w/a.py"]
+    assert out["commands"] == [{"command": "cat a.py", "exit_code": 0, "output": "x = 1\n", "output_chars": 6}]
+    assert out["file_changes"] == ["/w/a.py"]
     assert out["thread_id"] == "0199a213-81c0-7800-8aa1-bbab2a035a53" and out["error"] == ""
 
 
@@ -344,3 +346,16 @@ def test_agent_queue_symlink_or_fifo_request_is_dropped_unread(tmp_path, wd):
     assert not list((tmp_path / "fixq").glob("resp-*.json"))
     assert not list((tmp_path / "fixq").glob("work-*.json"))
     assert secret.exists()
+
+
+def test_codex_run_caps_command_output_but_records_its_length(tmp_path):
+    """REVIEW-PREREG-v5 R2: command output is kept for the harness leak scan, capped at CMD_OUTPUT_MAX chars."""
+    big = "y" * (delegates.CMD_OUTPUT_MAX + 50)
+    events = [{"type": "item.completed", "item": {"type": "command_execution", "command": "ls ~/.codex/sessions",
+                                                  "exit_code": 0, "aggregated_output": big}},
+              {"type": "item.completed", "item": {"type": "agent_message", "text": "ok"}}]
+    script = tmp_path / "fake_codex.py"
+    script.write_text("import json\nfor e in %r:\n    print(json.dumps(e))\n" % events)
+    out = delegates._codex_run([PY, str(script)], tmp_path, {"PATH": "/usr/bin:/bin"}, 20)
+    c = out["commands"][0]
+    assert len(c["output"]) == delegates.CMD_OUTPUT_MAX and c["output_chars"] == len(big)

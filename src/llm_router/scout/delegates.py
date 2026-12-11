@@ -279,11 +279,15 @@ class QwenDelegate:
 
 # --------------------------------------------------------------------------- codex
 
+CMD_OUTPUT_MAX = 100_000   # chars of one command's aggregated_output kept in the job log (leak scan input)
+
+
 def codex_exec(prompt: str, cwd: Path, timeout: float, model: str = CODEX_MODEL, sandbox: str = "read-only") -> dict:
     """One ``codex exec --json`` run (argv from ``codex_agent.codex_exec_args``), read-only by default. Returns
     ``{text, usage, thread_id, error, rc, secs, commands, file_changes}``; the JSONL reading mirrors
     ``codex_agent.run_codex`` (agent messages, error / turn.failed events, turn.completed usage, thread.started id).
-    ``commands`` / ``file_changes`` (command_execution / file_change items) are kept for the leak scan.
+    ``commands`` (command, exit code, aggregated output <= CMD_OUTPUT_MAX chars) / ``file_changes`` (command_execution /
+    file_change items) are kept for the leak scan.
 
     ``sandbox="workspace-write"`` (PREREG-v5 R6 CX-WHOLE / CX-SOLO: Codex edits its own copy of the task): as
     ``run_codex`` does, the child's TMPDIR is a per-run dir inside ``cwd`` (``make_run_tmpdir``; removed afterwards)
@@ -341,8 +345,11 @@ def _codex_run(args: list[str], cwd: Path, env: dict, timeout: float) -> dict:
                 elif item.get("type") == "agent_message" and item.get("text"):
                     st["messages"].append(item["text"])
                 elif item.get("type") == "command_execution":
+                    outp = str(item.get("aggregated_output") or "")
+                    # the output is kept for the harness leak scan (REVIEW-PREREG-v5 R2), capped per command
                     st["commands"].append({"command": str(item.get("command") or "")[:2000],
-                                           "exit_code": item.get("exit_code")})
+                                           "exit_code": item.get("exit_code"), "output": outp[:CMD_OUTPUT_MAX],
+                                           "output_chars": len(outp)})
                 elif item.get("type") == "file_change":
                     st["file_changes"] += [str(c.get("path") or "")[:300] for c in item.get("changes") or []
                                            if isinstance(c, dict)]
