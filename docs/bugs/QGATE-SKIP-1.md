@@ -1,0 +1,10 @@
+---
+id: QGATE-SKIP-1
+status: fixed on `fix/quality-gate-skip-no-model`
+---
+## QGATE-SKIP-1. `quality_gate.py --skip-quality` still loaded the local model
+
+- **Symptom (2026-12-11).** The 16.5.0 release ran `pre-release-verify.sh --skip-quality "<reason>"`. Step 12 (`scripts/release/quality_gate.py --skip-quality <reason>`) loaded `qwen3-coder:30b` on :11434 at 01:06:55Z while a live local-model experiment was running, scored the pinned pair under contention and then reported "SKIPPED". The flag is meant to accept the risk of NOT running the bench, so it must keep the model idle.
+- **Cause.** `main()` read `args.skip_quality` only inside the failure branches. It checked reachability, the peer GPU-memory check, `_warm_up_probe()` (an `/api/generate` call that loads the model) and `_run_bench()`, and fell back to `_skip()` only when one of them failed.
+- **Fix.** `main()` in `scripts/release/quality_gate.py` calls `_skip()` right after the baseline note when `--skip-quality` is given, before any request to Ollama. The skip record (stdout and `dist/QUALITY_SKIPPED.txt`) keeps its format and says the backend was not contacted. The skip branches after the checks were unreachable and are removed. The tag policy (`eval_gate.py skip_quality_decision`, `pre-release-verify.sh` refusing the flag on a tag) is unchanged.
+- **Test.** `tests/test_pr4_release_quality_gates.py::test_quality_gate_skip_flag_never_contacts_the_backend` replaces every Ollama-facing helper, `urllib.request.urlopen` and `subprocess.run` with functions that record and raise, runs `main(["--skip-quality", "r"])`, and asserts rc 0, no call, and the skip record. It fails on origin/main 6d71b6d0 (`is_ollama_available ran under --skip-quality`) and passes on the fix. `::test_quality_gate_without_skip_flag_still_probes_and_benches` guards the no-flag path (reachability, peer check, probe, bench, in order). Three tests that asserted the old order (contention, mid-run no-answer and peer-overload skip records) are removed.

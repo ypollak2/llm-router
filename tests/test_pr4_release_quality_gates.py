@@ -271,32 +271,6 @@ def test_quality_gate_warmup_probe_empty_with_no_resident_note_is_contended(monk
     assert "empty answer" in err
 
 
-def test_quality_gate_contention_with_skip_flag_records_reason_and_exits_clean(
-    monkeypatch, tmp_path, capsys
-):
-    gate = _load("scripts/release/quality_gate.py", "_quality_gate_contention_skip")
-    monkeypatch.setattr(gate, "is_ollama_available", lambda: True)
-    monkeypatch.setattr(gate, "_resident_model_note",
-                        lambda: "Ollama's one model slot is currently held by qwen3.8:latest")
-    monkeypatch.setattr(gate, "_warm_up_probe",
-                        lambda: f"warm-up probe to {gate.TARGET_MODEL} returned an empty answer")
-    _mock_clean_pass(gate, monkeypatch)
-    note_path = tmp_path / "dist" / "QUALITY_SKIPPED.txt"
-    monkeypatch.setattr(gate, "DIST_DIR", tmp_path / "dist")
-    monkeypatch.setattr(gate, "SKIP_NOTE_PATH", note_path)
-
-    reason = "shared machine, another session holds the model slot"
-    rc = gate.main(["--skip-quality", reason])
-    out = capsys.readouterr().out
-
-    assert rc == 0, out
-    assert reason in out
-    assert note_path.exists()
-    note = note_path.read_text()
-    assert reason in note
-    assert "CONTENDED" in note
-
-
 def test_quality_gate_prints_the_dated_baseline_note_on_every_run(monkeypatch, capsys):
     """The baseline provenance must be visible on every run, not only in a
     docstring a releaser may never open -- checked on both the unavailable
@@ -347,28 +321,6 @@ def test_quality_gate_empty_answer_mid_run_is_reported_as_no_answer_not_regressi
     assert "hard/hd-last-page" in out
     assert "CONTENDED" in err
     assert "quality regression" not in (out + err).lower()
-
-
-def test_quality_gate_empty_answer_mid_run_with_skip_flag_exits_clean(
-    monkeypatch, tmp_path, capsys
-):
-    gate = _load("scripts/release/quality_gate.py", "_quality_gate_mid_run_empty_skip")
-    monkeypatch.setattr(gate, "is_ollama_available", lambda: True)
-    monkeypatch.setattr(gate, "_resident_model_note", lambda: None)
-    monkeypatch.setattr(gate, "_warm_up_probe", lambda: None)
-    monkeypatch.setattr(
-        gate, "_run_bench",
-        lambda: (1, 2, ["hard/hd-last-page"], ["hard/hd-last-page"]),
-    )
-    note_path = tmp_path / "dist" / "QUALITY_SKIPPED.txt"
-    monkeypatch.setattr(gate, "DIST_DIR", tmp_path / "dist")
-    monkeypatch.setattr(gate, "SKIP_NOTE_PATH", note_path)
-
-    reason = "contention discovered mid-run, accepting for this release"
-    rc = gate.main(["--skip-quality", reason])
-
-    assert rc == 0
-    assert reason in note_path.read_text()
 
 
 def test_quality_gate_genuine_wrong_answer_still_reports_regression(monkeypatch, capsys):
@@ -488,17 +440,52 @@ def test_quality_gate_peer_overload_fails_loud_before_the_probe(monkeypatch, cap
     assert "unmeasured quality change" in err
 
 
-def test_quality_gate_peer_overload_with_skip_flag_records_reason(monkeypatch, tmp_path, capsys):
-    gate = _load("scripts/release/quality_gate.py", "_qg_peer_skip")
-    monkeypatch.setattr(gate, "DIST_DIR", tmp_path)
+# ── quality_gate.py: --skip-quality never reaches a model (QGATE-SKIP-1) ─────
+#
+# 16.5.0, 2026-12-11 01:06:55Z: PRV step 12 ran `quality_gate.py --skip-quality`
+# and still loaded qwen3-coder:30b on :11434 next to a live local-model job: the
+# probe and the bench ran first and the skip was only taken afterwards.
+
+def test_quality_gate_skip_flag_never_contacts_the_backend(monkeypatch, tmp_path, capsys):
+    gate = _load("scripts/release/quality_gate.py", "_qg_skip_no_model")
+    called: list[str] = []
+
+    def _must_not_run(name):
+        def _f(*_a, **_k):
+            called.append(name)
+            raise AssertionError(f"{name} ran under --skip-quality")
+        return _f
+    for name in ("is_ollama_available", "_peer_memory_conflict", "_resident_model_note",
+                 "_warm_up_probe", "_run_bench", "_run_one", "_get_json"):
+        monkeypatch.setattr(gate, name, _must_not_run(name))
+    monkeypatch.setattr(urllib.request, "urlopen", _must_not_run("urlopen"))
+    monkeypatch.setattr(gate.subprocess, "run", _must_not_run("subprocess.run"))
+    note_path = tmp_path / "dist" / "QUALITY_SKIPPED.txt"
+    monkeypatch.setattr(gate, "DIST_DIR", tmp_path / "dist")
+    monkeypatch.setattr(gate, "SKIP_NOTE_PATH", note_path)
+
+    rc = gate.main(["--skip-quality", "r"])
+    out = capsys.readouterr().out
+
+    assert called == []
+    assert rc == 0, out
+    assert "Quality bench SKIPPED: r" in out
+    note = note_path.read_text()
+    assert note.startswith("Answer-quality bench SKIPPED: r\n")
+    assert "not contacted and no model was loaded" in note
+
+
+def test_quality_gate_without_skip_flag_still_probes_and_benches(monkeypatch, tmp_path):
+    gate = _load("scripts/release/quality_gate.py", "_qg_no_skip_probes")
+    calls: list[str] = []
+    monkeypatch.setattr(gate, "is_ollama_available", lambda: calls.append("avail") or True)
+    monkeypatch.setattr(gate, "_peer_memory_conflict", lambda: calls.append("peer"))
+    monkeypatch.setattr(gate, "_resident_model_note", lambda: None)
+    monkeypatch.setattr(gate, "_warm_up_probe", lambda: calls.append("probe"))
+    monkeypatch.setattr(gate, "_run_bench",
+                        lambda: calls.append("bench") or (gate.N_TASKS, gate.N_TASKS, [], []))
     monkeypatch.setattr(gate, "SKIP_NOTE_PATH", tmp_path / "QUALITY_SKIPPED.txt")
-    monkeypatch.setattr(gate, "is_ollama_available", lambda: True)
-    monkeypatch.setattr(gate, "_peer_memory_conflict", lambda: "needs 41 GB")
-    monkeypatch.setattr(gate, "_warm_up_probe", lambda: pytest.fail("probe must not run"))
-    _mock_clean_pass(gate, monkeypatch)
 
-    rc = gate.main(["--skip-quality", "runner pinned on :11435"])
-
-    assert rc == 0
-    note = (tmp_path / "QUALITY_SKIPPED.txt").read_text()
-    assert "runner pinned on :11435" in note and "OVERRUN GPU memory" in note
+    assert gate.main([]) == 0
+    assert calls == ["avail", "peer", "probe", "bench"]
+    assert not (tmp_path / "QUALITY_SKIPPED.txt").exists()
