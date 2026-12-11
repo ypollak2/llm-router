@@ -22,10 +22,10 @@ The per-fix summaries are `docs/bugs/PARITY-*.md`. No savings figure is claimed 
 |---|---|---|---|---|
 | Claude Code | `llm-router install` | hooks, MCP, statusline | yes | yes (the live install's hooks, with scoped zero-Claude for edit prompts switched on): v1 11/12 passed (16.3.0 on 2026-12-09: 5/12, the hook blocked turns), the hook answered 5 of 12 v1 turns; v2 12/12 passed, 38 routed llm-router calls in 5 of 12 probes |
 | Claude Desktop (chat app) | plain `llm-router install` writes it; `--host desktop` only prints a snippet | MCP server in `claude_desktop_config.json` | not checked (GUI) | **no** (GUI app). MCP tools only; no hooks on the chat surface |
-| Codex CLI | `llm-router install --host codex` | MCP, `UserPromptSubmit` / `PostToolUse` / `Stop` hooks, `PreToolUse` hold, `AGENTS.md` block | yes (hooks trusted; 12 `UserPromptSubmit` + 12 `Stop` hook rows per set, host `codex`) | yes: 12 routed llm-router calls in 11 of 12 probes in each set; all 12 MCP ledger rows per set carry host `codex` (2026-12-09 on 16.3.0: 12 of 12 were `unknown:mcp`); v1 10/12 passed, v2 11/12. Prompt hint + MCP pull; the `PreToolUse` hold is built, not measured live |
-| Pi | `llm-router install --host pi` | MCP server in `~/.pi/agent/mcp.json` | not checked: the installer's own file was not run with Pi (the live run used a hand-written `mcp.json`) | Ran live, 0 routed calls (Pi): ran as a host, llm-router configured, **0 llm-router calls** in 24 probes; v1 11/12 passed, v2 12/12; the local model (`qwen4:q2kxl`) was the host model |
-| OpenCode | `llm-router install --host opencode` | `opencode.json` `mcp.llm_router` (1.x) / `mcp.servers.llm_router` (2.x) + `instructions` | config read, OpenCode 1.19.6; connection failed in the check (llm-router not on the test PATH) (fix: PR #1039) | Ran live, 0 routed calls (OpenCode): ran as a host with a hand-written config, llm-router configured, **0 llm-router calls** in 24 probes; v1 11/12 passed, v2 12/12; the local model (`qwen4:q2kxl`) was the host model |
-| Qwen Code | `llm-router install --host qwen-code` | MCP + `UserPromptSubmit` / `PreToolUse` hooks in `~/.qwen/settings.json` | reads the installed config (listed), Qwen Code 0.29.7; connected: not shown (the check swaps the server for a stub command). Earlier (2026-12-09, stub model) the hooks fired | Ran live, 0 routed calls (Qwen Code): ran as a host on installer output (Qwen Code 0.29.7, isolated prefix), **0 llm-router calls** in 24 probes; v1 12/12 passed, v2 11/12; the route hint reached the model's context in 12 of 12 probes per set; no hook ledger rows (the hook tag has no host field); the local model (`qwen4:q2kxl`) was the host model |
+| Codex CLI | `llm-router install --host codex` | MCP, `UserPromptSubmit` / `PostToolUse` / `Stop` hooks, `PreToolUse` hold, `AGENTS.md` block | yes (hooks trusted; 12 `UserPromptSubmit` + 12 `Stop` hook rows per set, host `codex`) | yes: 12 routed llm-router calls in 11 of 12 probes in each set; all 12 MCP ledger rows per set carry host `codex` (2026-12-09 on 16.3.0: 12 of 12 were `unknown:mcp`); v1 10/12 passed, v2 11/12. Prompt hint + MCP pull. The `PreToolUse` hold ran live in `suggest` mode only, which does not block: the prompt hook set the hold in 12 of 12 probes per set, the `PreToolUse` hook logged 12 llm-router door calls per set (in 11 of 12 probes) and released the hold in 10 of 12 probes (v1) and 9 of 12 (v2); the blocking modes were not exercised live |
+| Pi | `llm-router install --host pi` | MCP server in `~/.pi/agent/mcp.json` | not checked: the installer's own file was not run with Pi (the live run used a hand-written `mcp.json`) | Ran live, 0 routed calls (Pi): ran as a host, llm-router configured, **no llm-router call recorded** in 24 probes (no usage ledger was created in the run, and MCP tool calls do not show in Pi's text output); v1 11/12 passed, v2 12/12; the local model (`qwen4:q2kxl`) was the host model |
+| OpenCode | `llm-router install --host opencode` | `opencode.json` `mcp.llm_router` (1.x) / `mcp.servers.llm_router` (2.x) + `instructions` | config read, OpenCode 1.19.6; connection failed in the check (llm-router not on the test PATH) (fix: PR #1039) | Ran live, 0 routed calls (OpenCode): ran as a host with a hand-written config, llm-router configured, **no llm-router call recorded** in 24 probes (no usage ledger was created in the run, and MCP tool calls do not show in OpenCode's text output); v1 11/12 passed, v2 12/12; the local model (`qwen4:q2kxl`) was the host model |
+| Qwen Code | `llm-router install --host qwen-code` | MCP + `UserPromptSubmit` / `PreToolUse` hooks in `~/.qwen/settings.json` | reads the installed config (listed), Qwen Code 0.29.7; connected: not shown (the check swaps the server for a stub command). Earlier (2026-12-09, stub model) the hooks fired | Ran live, 0 routed calls (Qwen Code): ran as a host on installer output (Qwen Code 0.29.7, isolated prefix); v1 12/12 passed, v2 11/12; the llm-router hooks ran on every prompt: v1 12 `UserPromptSubmit` + 50 `PreToolUse` hook ledger rows, v2 12 + 155 (155 = every tool call in the v2 session transcripts; the v1 transcripts were not kept); the rows carry no host field; the route hint reached the model's context in 12 of 12 probes per set; 0 llm-router MCP calls in the session transcripts, and no llm-router call recorded (the usage query found no usage table); the local model (`qwen4:q2kxl`) was the host model |
 | OpenClaw | `llm-router install --host openclaw` | `mcp.servers.llm_router` in `openclaw.json` + `AGENTS.md` rules | reads the installed config (listed), OpenClaw 2026.12.6; connected: not shown (fix: PR #1039) | **no** (no model turn run) |
 | GitHub Copilot CLI | `llm-router install --host copilot-cli` | `~/.copilot/mcp-config.json`, `copilot-instructions.md`, `hooks/llm-router.json` | reads the installed config (listed), Copilot CLI 1.0.123; connected: not shown | **no** (no model turn run; needs a Copilot login) |
 | Factory Droid | `llm-router install --host factory` (alias `droid`) | `~/.factory/mcp.json` + `hooks.json` | **not checked** (Droid not installed) | **no** (needs a Factory login) |
@@ -39,12 +39,12 @@ Hosts the audit also looked at that have **no** `llm-router install` target: Cli
 
 | Feature | Claude Code | Codex CLI | Gemini CLI | Qwen Code | Pi (pi.dev) | VS Code/Cursor | Terminal dashboard | Local CLI |
 |---------|:-----------:|:---------:|:----------:|:---------:|:-----------:|:--------------:|:-------:|:---------:|
-| **Auto-Routing Hooks** | ✅ Full | ⚠️ Prompt hook + tool hold, hold unmeasured* | ⚠️ Prompt hook only | ⚠️ Prompt + tool hooks; hint delivered, 0 routed calls† | ❌ None (MCP only) | 🔜 Not yet | ❌ No | ✅ Limited |
+| **Auto-Routing Hooks** | ✅ Full | ⚠️ Prompt hook + tool hold; hold measured live in non-blocking mode only* | ⚠️ Prompt hook only | ⚠️ Prompt + tool hooks ran; hint delivered, no routed call recorded† | ❌ None (MCP only) | 🔜 Not yet | ❌ No | ✅ Limited |
 | **Session-End Tracking** | ✅ Yes | ❌ No | ✅ Yes | ❌ No | 🔜 Not yet | ❌ No | ❌ No | ✅ Manual |
 | **Quota Pressure Display** | ✅ Yes | ❌ No | ✅ Yes | ❌ No | ❌ No | ❌ No | ❌ No | ❌ No |
 | **MCP tools (direct)** | ✅ Yes | ✅ Yes | ✅ Yes | ✅ Yes | ✅ Yes | ✅ Yes | ✅ Yes | ✅ Yes |
-| **Cost Optimization** | ✅ — | ⚠️ Opt-in* | ✅ — | ⚠️ 0 routed calls in the live run† | ⚠️ Routed calls only | ⚠️ Partial* | ❌ No | ✅ Manual |
-| **Free-First Routing** | ✅ Yes | ⚠️ Opt-in | ✅ Yes | ⚠️ 0 routed calls in the live run† | ⚠️ Routed calls only | ⚠️ Opt-in | ❌ No | ⚠️ Opt-in |
+| **Cost Optimization** | ✅ — | ⚠️ Opt-in* | ✅ — | ⚠️ No routed call recorded in the live run† | ⚠️ Routed calls only | ⚠️ Partial* | ❌ No | ✅ Manual |
+| **Free-First Routing** | ✅ Yes | ⚠️ Opt-in | ✅ Yes | ⚠️ No routed call recorded in the live run† | ⚠️ Routed calls only | ⚠️ Opt-in | ❌ No | ⚠️ Opt-in |
 | **Saved Usage Analytics** | ✅ Yes | ⚠️ Routed calls only | ✅ Yes | ⚠️ Routed calls only | ⚠️ Routed calls only | ⚠️ Manual** | ❌ No | ✅ Yes |
 | **Decision Replay** | ✅ Yes | ⚠️ Routed calls only | ✅ Yes | ⚠️ Routed calls only | ⚠️ Routed calls only | ❌ No | ❌ No | ✅ Yes |
 
@@ -53,9 +53,9 @@ Hosts the audit also looked at that have **no** `llm-router install` target: Cli
 - ⚠️ **Partial** — Limited or requires configuration
 - 🔜 **Not yet** — *the host supports this; llm-router has not shipped it*
 - ❌ **No** — Not possible on this host
-- *Codex: the prompt-routing hook (`UserPromptSubmit`) is installed and on by default. `llm-router install --host codex` also installs a `PreToolUse` hold (`codex-pre-tool.py`, same `LLM_ROUTER_ENFORCE` policy as Claude Code), tested with Codex-shaped payloads in a subprocess but not yet exercised in a live Codex run; `hosts/events.py:routing_ready("codex")` stays False until the tool-event payload keys are captured from a real run*
+- *Codex: the prompt-routing hook (`UserPromptSubmit`) is installed and on by default. `llm-router install --host codex` also installs a `PreToolUse` hold (`codex-pre-tool.py`, same `LLM_ROUTER_ENFORCE` policy as Claude Code), tested with Codex-shaped payloads in a subprocess. Live (re-measure 2026-12-11, llm-router 16.5.0, N=12 per probe set, one run) it ran in `suggest` mode only, which does not block: the prompt hook set the hold in 12 of 12 probes per set, the `PreToolUse` hook logged 12 llm-router door calls per set (in 11 of 12 probes) and released the hold in 10 of 12 probes (v1) and 9 of 12 (v2); the blocking modes were not exercised live; `hosts/events.py:routing_ready("codex")` stays False until the tool-event payload keys are captured from a real run*
 - *Gemini CLI: the prompt-routing hook (`UserPromptSubmit`) is installed and on by default; tool-call enforcement (`PreToolUse`) is not implemented — `hosts/events.py:routing_ready("gemini-cli")` is False*
-- †*Qwen Code: push + pull (`llm-router install --host qwen-code`). Hook firing verified with a stub model on qwen-code 0.29.7 (prompt hint delivered as `additionalContext`, `PreToolUse` ran). Live run on installer output (re-measure 2026-12-11, llm-router 16.5.0, N=12 per probe set, one run, local `qwen4:q2kxl` as the host model): the route hint reached the model's context in 12 of 12 probes per set, and the model made 0 llm-router calls in 24 probes. There is no PostToolUse/Stop telemetry for it yet*
+- †*Qwen Code: push + pull (`llm-router install --host qwen-code`). Hook firing verified with a stub model on qwen-code 0.29.7 (prompt hint delivered as `additionalContext`, `PreToolUse` ran). Live run on installer output (re-measure 2026-12-11, llm-router 16.5.0, N=12 per probe set, one run, local `qwen4:q2kxl` as the host model): the hooks ran on every prompt (12 `UserPromptSubmit` rows per set) and wrote 50 (v1) and 155 (v2) `PreToolUse` rows (155 = every tool call in the v2 session transcripts), the route hint reached the model's context in 12 of 12 probes per set, and the session transcripts show 0 llm-router MCP calls in 24 probes. There is no PostToolUse/Stop telemetry for it yet*
 - *Factory Droid (`llm-router install --host factory`, alias `droid`): install + hooks shipped from docs; unmeasured (needs Factory login). Writes `~/.factory/mcp.json` and `~/.factory/hooks.json` (`UserPromptSubmit` routing context, `PreToolUse` enforcement via a tool-name adapter); Droid was not run, so no routing or enforcement result inside Droid is claimed*
 - *VS Code/Cursor: Manual routing via MCP tools, no automatic native-turn hooks
 - **Manual analytics requires running `llm-router snapshot` periodically
@@ -70,10 +70,10 @@ it, **🔜** means we haven't built it.
 | Host | Prompt-interception hook | Can it block? | Status here |
 |---|---|:---:|---|
 | Claude Code | `UserPromptSubmit` | yes | shipped |
-| Codex CLI | `UserPromptSubmit`, `PreToolUse` | yes — `{"decision":"block"}`; `PreToolUse` deny | shipped (`llm-router install`; hook trust records written to config.toml); the `PreToolUse` hold is untested in a live Codex run |
+| Codex CLI | `UserPromptSubmit`, `PreToolUse` | yes — `{"decision":"block"}`; `PreToolUse` deny | shipped (`llm-router install`; hook trust records written to config.toml); the `PreToolUse` hold ran live only in `suggest` mode, which does not block (re-measure 2026-12-11, N=12 per probe set); blocking not exercised live |
 | Cursor | `beforeSubmitPrompt` | yes | not yet |
 | Gemini CLI | `UserPromptSubmit` | yes | shipped |
-| Qwen Code | `UserPromptSubmit` (+ `PreToolUse` deny) | yes | shipped (`llm-router install --host qwen-code`); firing verified with a stub model; live run (re-measure 2026-12-11, llm-router 16.5.0, one run, N=12 per probe set): hint in context 12 of 12 probes per set, 0 routed calls |
+| Qwen Code | `UserPromptSubmit` (+ `PreToolUse` deny) | yes | shipped (`llm-router install --host qwen-code`); firing verified with a stub model; live run (re-measure 2026-12-11, llm-router 16.5.0, one run, N=12 per probe set): hooks ran on every prompt, hint in context 12 of 12 probes per set, 0 llm-router MCP calls in the session transcripts |
 | GitHub Copilot CLI | `sessionStart` (context) + `preToolUse` (deny); `userPromptSubmitted` output is dropped by the CLI | `preToolUse` only (`permissionDecision: "deny"`) | hooks shipped (`llm-router install --host copilot-cli` writes `~/.copilot/hooks/llm-router.json`), unmeasured (needs Copilot login); door-call release unmeasured (Copilot's MCP tool-name form is assumed); contract from docs.github.com/en/copilot/reference/hooks-configuration, read 2026-12-10 |
 | Factory Droid | `UserPromptSubmit` | per docs, untested | install + hooks shipped from docs; unmeasured (needs Factory login) |
 
@@ -124,7 +124,7 @@ llm-router install
 
 ---
 
-### 🟡 Codex CLI (prompt-routing hook + tool hold; hold not measured live)
+### 🟡 Codex CLI (prompt-routing hook + tool hold; hold measured live in non-blocking mode only)
 
 **Tier: Automatic Routing (push) + MCP**
 
@@ -158,7 +158,7 @@ and `instructions.md`. Codex reads none of them; install removes ours.
 
 **Limitations:**
 - Requires Codex CLI installed locally
-- The `PreToolUse` hold is written from Codex's source and docs and tested with Codex-shaped payloads; no live Codex run has exercised it yet
+- The `PreToolUse` hold is written from Codex's source and docs and tested with Codex-shaped payloads. In the live re-measure (2026-12-11, llm-router 16.5.0, N=12 per probe set, one run) it ran only in `suggest` mode, which does not block (hold set 12 of 12 probes per set, 12 door calls per set in 11 of 12 probes, released in 10 of 12 probes v1 and 9 of 12 v2); no live run has exercised a blocking mode
 - MCP ledger rows from Codex were `unknown:mcp` in the 2026-12-09 audit (16.3.0); on 16.5.0 all 12 rows per probe set carry host `codex` (re-measure 2026-12-11, N=12 per probe set)
 - No native Codex turn/token metering in `llm_session_spend`
 - Gateway mode (`--mode gateway`) is opt-in: the gateway does not yet speak
@@ -200,7 +200,7 @@ llm-router install --host gemini-cli
 
 ---
 
-### 🟡 Qwen Code (push + pull; ran live, 0 routed calls)
+### 🟡 Qwen Code (push + pull; ran live, hooks ran, no routed call recorded)
 
 **Tier: Automatic Routing (push) + MCP**
 
@@ -231,11 +231,13 @@ Payload keys come from that real run (`tests/fixtures/qwen_code_*.json`).
 
 **Live run (re-measure 2026-12-11, llm-router 16.5.0, qwen-code 0.29.7 on installer output, isolated
 prefix, N=12 per probe set, one run, local `qwen4:q2kxl` as the host model):** v1 12/12 passed, v2 11/12;
-the route hint reached the model's context in 12 of 12 probes per set; 0 llm-router calls in 24 probes; no
-hook ledger rows (the hook tag carries no host field).
+the hooks ran on every prompt: v1 12 `UserPromptSubmit` + 50 `PreToolUse` hook ledger rows, v2 12 + 155 (155 = every
+tool call in the v2 session transcripts; the v1 transcripts were not kept); the rows carry no host field. The route
+hint reached the model's context in 12 of 12 probes per set. The session transcripts show 0 llm-router MCP calls in
+24 probes, and no llm-router call was recorded (the usage query found no usage table).
 
 **Limitations:**
-- In the live run the model never called llm-router (0 calls in 24 probes), so no routing result exists for Qwen.
+- In the live run the session transcripts show no llm-router MCP call (0 in 24 probes), so no routing result exists for Qwen.
 - Not auto-wired by plain `llm-router install`; use `--host qwen-code`.
 - No PostToolUse/Stop telemetry hook yet; `hosts/events.py` has no Qwen row.
 
@@ -470,7 +472,7 @@ Already installed with `pip install llm-routing`
 
 **Supported on:**
 - Claude Code ✅
-- Codex CLI ⚠️ (prompt hook + tool hold; hold not measured live)
+- Codex CLI ⚠️ (prompt hook + tool hold; hold measured live in non-blocking mode only)
 - Gemini CLI ⚠️ (prompt hook only; no tool-call enforcement)
 - Pi (pi.dev) ❌ (MCP only: nothing routes a prompt automatically)
 - Hermes Agent / Hermes Desktop ⚠️ (install + hooks; routing unmeasured)
@@ -499,11 +501,11 @@ Automatic session tracking logs every routing decision for analytics. Manual tra
 
 | Host | Best Case | Typical | Worst Case | Notes |
 |------|-----------|---------|-----------|-------|
-| Claude Code | — | — | — | Hooks catch every decision |
-| Codex CLI | — | — | — | Prompt hook adds the hint; tool hold installed, not measured live |
+| Claude Code | — | — | — | Prompt hook adds the hint; `PreToolUse` hold (what it blocks depends on `LLM_ROUTER_ENFORCE`) |
+| Codex CLI | — | — | — | Prompt hook adds the hint; tool hold measured live in non-blocking `suggest` mode only |
 | Gemini CLI | — | — | — | Prompt hook installed; tool-call enforcement not implemented |
 | Factory Droid | — | — | — | `llm-router install --host factory` writes `~/.factory/mcp.json` + `hooks.json` (prompt hook + `PreToolUse` enforcement); built from Factory's docs, unmeasured (needs Factory login) |
-| Pi (pi.dev) | — | — | — | MCP only; 0 llm-router calls in 24 probes (re-measure 2026-12-11, llm-router 16.5.0, N=12 per probe set, hand-written `mcp.json`) |
+| Pi (pi.dev) | — | — | — | MCP only; no llm-router call recorded in 24 probes (no usage ledger was created; re-measure 2026-12-11, llm-router 16.5.0, N=12 per probe set, hand-written `mcp.json`) |
 | VS Code/Cursor | — | — | — | Only when you invoke tools |
 | Terminal dashboard | — | — | — | Read-only—no active routing |
 | Local CLI | — | — | — | Scripting only—not continuous |

@@ -129,3 +129,15 @@ def test_feature_table_columns_match_their_hosts() -> None:
     assert cells["Gemini CLI"] == "⚠️ Prompt hook only", cells
     assert "†" in cells["Qwen Code"], cells
     assert "tool hold" in cells["Codex CLI"], cells
+
+
+def test_remeasure_corrections_stay_corrected() -> None:
+    """DOCS-REMEASURE-CORRECTIONS: claims the 2026-12-11 run files contradict must not come back."""
+    for name, text in (("README.md", README), ("HOST_SUPPORT_MATRIX.md", MATRIX)):
+        # Qwen Code's hooks wrote 12 + 50 (v1) and 12 + 155 (v2) hook ledger rows.
+        assert "no hook ledger rows" not in text, name
+        # The Codex PreToolUse hold ran live in `suggest` mode (hold, door_call, released events).
+        assert "hold is built, not measured live" not in text, name
+        assert "hold unmeasured" not in text, name
+        assert "configured and not used" not in text, name
+    assert "Hooks catch every decision" not in MATRIX

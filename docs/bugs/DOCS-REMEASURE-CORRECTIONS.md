@@ -1,0 +1,10 @@
+---
+id: DOCS-REMEASURE-CORRECTIONS
+status: fixed on `docs/remeasure-corrections`
+---
+## DOCS-REMEASURE-CORRECTIONS. The re-measure docs (#1065) said Qwen Code wrote no hook rows and the Codex hold was not measured live
+
+- **Symptom (2026-12-11, independent audit of #1065).** README "Works With" and `guide/HOST_SUPPORT_MATRIX.md` said Qwen Code wrote "no hook ledger rows" and listed it under a caption saying llm-router "was configured and not used". They said the Codex `PreToolUse` hold was "built, not measured live". They gave "0 llm-router calls" for Pi, OpenCode and Qwen Code as if it were a count. The matrix said Claude Code "Hooks catch every decision" with no source.
+- **Cause.** The run files (re-measure 2026-12-11, llm-router 16.5.0, N=12 per probe set, one run, `v1|v2/<host>/<Pxx>/ledger.json`, kept outside this repo) were summarised by host field, and the Qwen hook rows have no host field, so they were missed. The Codex `hold_events` rows were not read. The Pi and OpenCode runs created no usage ledger, the Qwen usage query found no usage table, and these hosts' text output does not show MCP tool calls, so "0 calls" is an absence of records, not a count.
+- **Fix.** Corrects PR #1065. Qwen Code: v1 12 `UserPromptSubmit` + 50 `PreToolUse` hook rows, v2 12 + 155 (155 = every tool call in the v2 session transcripts), rows with no host field; hint in context 12 of 12 per set; 0 llm-router MCP calls in the transcripts. Codex: the hold ran live in `suggest` mode only (does not block): set in 12 of 12 probes per set, 12 door calls per set in 11 of 12 probes, released in 10 of 12 probes (v1) and 9 of 12 (v2); blocking modes not exercised. Pi/OpenCode: "no llm-router call recorded (no usage ledger was created)". The Claude Code cost-quality note no longer says hooks catch every decision.
+- **Test.** `tests/test_parity_docs_truth.py::test_remeasure_corrections_stay_corrected` fails if any of the corrected phrases comes back in README or the matrix; the existing `test_every_works_with_row_has_a_status` keeps the `Ran live, 0 routed calls` status label pinned.
