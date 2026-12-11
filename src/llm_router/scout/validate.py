@@ -34,7 +34,8 @@ from pathlib import Path
 from llm_router.proxy import summary_gate
 from llm_router.write_policy import contain
 
-KINDS = ("locate", "search", "list_usages", "run_tests", "read_summarize")
+KINDS = ("locate", "search", "list_usages", "run_tests", "read_summarize", "list_files")
+DETERMINISTIC_KINDS = ("list_files",)   # PREREG-v5 R7: answered by the server itself in every arm (no delegate)
 NONE_VALUES = ("none", "(none)", "-", "n/a", "none.")
 MAX_TOKENS = 2000
 MAX_CHARS = MAX_TOKENS * 4
@@ -243,6 +244,41 @@ def validate_paths(answer: str, entries: list[tuple[str, int, str]], root: Path)
     if why:
         return Verdict(False, why, failed(why))
     return Verdict(True, "", render_paths(answer, checked))
+
+
+def render_listing(answer: str, rows: list[tuple[str, int]]) -> str:
+    """Render a list_files result: answer + ``FILES:`` block of ``<path> (<n> lines)``, capped at ``MAX_CHARS``."""
+    out = _cap_answer(answer) + "\n\nFILES:\n"
+    shown = 0
+    for path, n in rows:
+        row = f"{path} ({n} lines)\n"
+        if len(out) + len(row) > MAX_CHARS - 80:
+            break
+        out += row
+        shown += 1
+    if shown < len(rows):
+        out += f"(+{len(rows) - shown} more files not shown: {MAX_TOKENS}-token cap)\n"
+    return out.rstrip("\n")
+
+
+def validate_listing(answer: str, rows: list[tuple[str, int]], root: Path) -> Verdict:
+    """list_files: every listed path is a contained file with exactly the stated line count; at least one row."""
+    if not rows:
+        return Verdict(False, "no files found", failed("no files found"))
+    for path, n in rows:
+        resolved, why = contain(path, root)
+        if resolved is None or not resolved.is_file():
+            why = f"no such file: {path[:80]}"
+            return Verdict(False, why, failed(why))
+        try:
+            real = len(file_lines(resolved))
+        except OSError as exc:
+            why = f"unreadable file: {path[:80]} ({type(exc).__name__})"
+            return Verdict(False, why, failed(why))
+        if real != n:
+            why = f"line count mismatch for {path[:80]}"
+            return Verdict(False, why, failed(why))
+    return Verdict(True, "", render_listing(answer, rows))
 
 
 def validate_tests(p: Parsed, real_rc: int, real_out: str) -> Verdict:

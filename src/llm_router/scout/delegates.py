@@ -279,26 +279,49 @@ class QwenDelegate:
 
 # --------------------------------------------------------------------------- codex
 
-def codex_exec(prompt: str, cwd: Path, timeout: float, model: str = CODEX_MODEL) -> dict:
-    """One read-only ``codex exec --json`` run (argv from ``codex_agent.codex_exec_args``). Returns
-    ``{text, usage, thread_id, error, rc, secs}``; the JSONL reading mirrors ``codex_agent.run_codex`` (agent messages,
-    error / turn.failed events, turn.completed usage, thread.started id)."""
+def codex_exec(prompt: str, cwd: Path, timeout: float, model: str = CODEX_MODEL, sandbox: str = "read-only") -> dict:
+    """One ``codex exec --json`` run (argv from ``codex_agent.codex_exec_args``), read-only by default. Returns
+    ``{text, usage, thread_id, error, rc, secs, commands, file_changes}``; the JSONL reading mirrors
+    ``codex_agent.run_codex`` (agent messages, error / turn.failed events, turn.completed usage, thread.started id).
+    ``commands`` / ``file_changes`` (command_execution / file_change items) are kept for the leak scan.
+
+    ``sandbox="workspace-write"`` (PREREG-v5 R6 CX-WHOLE / CX-SOLO: Codex edits its own copy of the task): as
+    ``run_codex`` does, the child's TMPDIR is a per-run dir inside ``cwd`` (``make_run_tmpdir``; removed afterwards)
+    and PYTHONPATH is dropped so the harness's own source tree never reaches the task's code or tests."""
     from llm_router import codex_agent
     from llm_router.safe_subprocess import get_safe_env
 
+    if sandbox not in ("read-only", "workspace-write"):
+        return {"error": f"unsupported sandbox {sandbox!r}"}
     binary = codex_agent.find_codex_binary()
     if not binary:
         return {"error": "codex CLI not found"}
     # codex_supports_ignore_rules, not unprotected_refusal: same check (BIND-8), but no fail-open row is written
     if not codex_agent.codex_supports_ignore_rules(binary):
         return {"error": "codex CLI cannot ignore execpolicy rules (or its help could not be read)"}
-    args = codex_agent.codex_exec_args(binary, model=model, cwd=str(cwd), prompt=prompt, sandbox="read-only")
+    args = codex_agent.codex_exec_args(binary, model=model, cwd=str(cwd), prompt=prompt, sandbox=sandbox)
     env = get_safe_env()
     env.setdefault("LLM_ROUTER_API_KEY", "unused-placeholder")  # same reason as run_codex: a stray provider env_key
+    run_tmp = None
+    if sandbox == "workspace-write":
+        env.pop("PYTHONPATH", None)
+        run_tmp = codex_agent.make_run_tmpdir(str(cwd))
+        if run_tmp:
+            env["TMPDIR"] = run_tmp
+    try:
+        return _codex_run(args, cwd, env, timeout)
+    finally:
+        if run_tmp:
+            shutil.rmtree(run_tmp, ignore_errors=True)
+
+
+def _codex_run(args: list[str], cwd: Path, env: dict, timeout: float) -> dict:
+    from llm_router import codex_agent
+
     t0 = time.monotonic()
     proc = subprocess.Popen(args, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, start_new_session=True)
-    st = {"messages": [], "errors": [], "usage": {}, "thread_id": ""}
+    st = {"messages": [], "errors": [], "usage": {}, "thread_id": "", "commands": [], "file_changes": []}
 
     def _read() -> None:
         assert proc.stdout is not None
@@ -317,6 +340,12 @@ def codex_exec(prompt: str, cwd: Path, timeout: float, model: str = CODEX_MODEL)
                     st["errors"].append(str(item.get("message", "")).strip())
                 elif item.get("type") == "agent_message" and item.get("text"):
                     st["messages"].append(item["text"])
+                elif item.get("type") == "command_execution":
+                    st["commands"].append({"command": str(item.get("command") or "")[:2000],
+                                           "exit_code": item.get("exit_code")})
+                elif item.get("type") == "file_change":
+                    st["file_changes"] += [str(c.get("path") or "")[:300] for c in item.get("changes") or []
+                                           if isinstance(c, dict)]
             elif t == "turn.completed":
                 u = ev.get("usage") or {}
                 for k, v in u.items():
@@ -354,7 +383,8 @@ def codex_exec(prompt: str, cwd: Path, timeout: float, model: str = CODEX_MODEL)
         rc = None
     reader.join(5)
     out = {"text": st["messages"][-1] if st["messages"] else "", "usage": st["usage"], "thread_id": st["thread_id"],
-           "rc": rc, "secs": round(time.monotonic() - t0, 2), "error": ""}
+           "rc": rc, "secs": round(time.monotonic() - t0, 2), "error": "", "commands": st["commands"],
+           "file_changes": st["file_changes"]}
     if timed_out:
         out["error"] = "timeout"
     elif not out["text"]:

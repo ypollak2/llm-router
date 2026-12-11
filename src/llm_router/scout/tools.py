@@ -156,6 +156,28 @@ def tool_grep(root: Path, pattern: str, path: str | None = None, limit: int = 60
     return "\n".join(f"{r}:{i}: {ln}" for r, i, ln in rows) + more
 
 
+LIST_FILES_MAX = 300
+
+
+def list_files(root: Path, paths: list[str] | None = None, limit: int = LIST_FILES_MAX
+               ) -> tuple[list[tuple[str, int]], int, str]:
+    """PREREG-v5 R7 ``list_files``: ``(relpath, line count)`` of the text files under the given contained paths (files,
+    dirs; default the whole workdir), sorted by path, hidden and vendored dirs skipped (``iter_files``). Returns
+    (rows <= limit, total, reason) -- reason is non-empty when a path is not usable."""
+    root = root.resolve()
+    under, why = resolve_paths([split_range(x)[0] for x in paths or []], root)
+    if why:
+        return [], 0, why
+    files = iter_files(root, under or None)
+    rows = []
+    for f in files[:limit]:
+        try:
+            rows.append((rel(f, root), len(file_lines(f))))
+        except OSError:
+            continue
+    return rows, len(files), ""
+
+
 def content_hash(root: Path) -> str:
     """sha256 over (relative path, bytes) of every file in the workdir (vendored/cache dirs skipped)."""
     h = hashlib.sha256()

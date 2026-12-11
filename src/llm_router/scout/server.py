@@ -36,7 +36,7 @@ from pathlib import Path
 
 from llm_router.scout import delegates, oracle, tools
 from llm_router.scout.validate import KINDS, Verdict, check_entries, est_tokens, failed, parse, render_paths, \
-    validate_paths, validate_tests
+    validate_listing, validate_paths, validate_tests
 
 ARMS = ("qwen-end", "qwen-stream", "codex-end", "oracle")
 END_DEADLINE_S = 270
@@ -44,8 +44,9 @@ STREAM_RETURN_S = 240
 STREAM_DEADLINE_S = delegates.MAX_STEPS * delegates.CALL_TIMEOUT_S
 PROGRESS_MAX_ROWS = 40
 TOOL_DESCRIPTION = ("Delegate a bounded read-only sub-task on the working directory. kind: locate, search, "
-                    "list_usages, run_tests or read_summarize; paths optional (files, dirs or path:start-end). Returns "
-                    "a short answer with grounding (path:line quotes, or exit code and failing tests).")
+                    "list_usages, run_tests, read_summarize or list_files; paths optional (files, dirs or "
+                    "path:start-end). Returns a short answer with grounding (path:line quotes, file line "
+                    "counts, or exit code and failing tests).")
 WAIT_DESCRIPTION = "Get the next increment of a running scout job."
 
 
@@ -95,6 +96,16 @@ class Config:
 
 
 DELAY_MAX_CALLS = 3
+
+
+def list_files_answer(paths: list[str] | None, root: Path) -> Verdict:
+    """The ``list_files`` kind (PREREG-v5 R7): text files under ``paths`` (default the workdir) with line counts."""
+    rows, total, why = tools.list_files(root, paths)
+    if why:
+        return Verdict(False, why, failed(why))
+    where = ", ".join(paths) if paths else "the working directory"
+    shown = f"{len(rows)} shown of {total}" if total > len(rows) else f"{total}"
+    return validate_listing(f"Text files under {where}: {shown}.", rows, root.resolve())
 
 
 def inject_draw(run_id: str, call_index: int) -> float:
@@ -237,6 +248,10 @@ class Scout:
     def _dispatch(self, t0: float, kind: str, question: str, paths) -> tuple[str, dict]:
         arm = self.cfg.arm
         root = self.cfg.workdir
+        if kind == "list_files":   # PREREG-v5 R7: deterministic in every arm, no delegate call
+            v = list_files_answer(paths, root)
+            return v.text, self._row("scout", t0, kind, question, paths, v.text, v.valid, v.reason,
+                                     delegate={"model": "deterministic", "steps": 0, "tokens_in": 0, "tokens_out": 0})
         if arm == "oracle":
             v = oracle.answer(kind, question, paths, root, self.cfg.test_cmd)
             return v.text, self._row("scout", t0, kind, question, paths, v.text, v.valid, v.reason,
