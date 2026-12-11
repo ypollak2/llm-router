@@ -9,7 +9,7 @@ Each row is one line, so a later live measurement changes one row. Evidence, bot
 - **Live column:** re-measure 2026-12-11, llm-router 16.5.0, N=12 per probe set, one run per host per set
   (probe sets v1 and v2). The "before" figures are the 2026-12-09 host-parity audit on 16.3.0 (`PARITY.md` §2).
   Pass counts do **not** separate hosts: probe set v2 failed its pre-registered acceptance check (with the local
-  model `qwen4:q2kxl`, 27 GB on disk and not a small model, as the host model, Pi and OpenCode passed 12/12, the
+  model `qwen4:q2kxl`, 16 GB resident (`ollama ps` in every run's `meta.json`), not a small model, as the host model, Pi and OpenCode passed 12/12, the
   same as real Claude). The routed-call and attribution counts are the evidence that separates hosts.
 - **Config column:** real-binary install checks, llm-router 16.5.0, 2026-12-11 04:29–04:33 UTC, isolated prefixes
   with temp HOMEs, no model calls. "Reads the installed config (listed)" means the host's own `mcp list` (or
@@ -23,9 +23,9 @@ The per-fix summaries are `docs/bugs/PARITY-*.md`. No savings figure is claimed 
 | Claude Code | `llm-router install` | hooks, MCP, statusline | yes | yes (the live install's hooks, with scoped zero-Claude for edit prompts switched on): v1 11/12 passed (16.3.0 on 2026-12-09: 5/12, the hook blocked turns), the hook answered 5 of 12 v1 turns; v2 12/12 passed, 38 routed llm-router calls in 5 of 12 probes |
 | Claude Desktop (chat app) | plain `llm-router install` writes it; `--host desktop` only prints a snippet | MCP server in `claude_desktop_config.json` | not checked (GUI) | **no** (GUI app). MCP tools only; no hooks on the chat surface |
 | Codex CLI | `llm-router install --host codex` | MCP, `UserPromptSubmit` / `PostToolUse` / `Stop` hooks, `PreToolUse` hold, `AGENTS.md` block | yes (hooks trusted; 12 `UserPromptSubmit` + 12 `Stop` hook rows per set, host `codex`) | yes: 12 routed llm-router calls in 11 of 12 probes in each set; all 12 MCP ledger rows per set carry host `codex` (2026-12-09 on 16.3.0: 12 of 12 were `unknown:mcp`); v1 10/12 passed, v2 11/12. Prompt hint + MCP pull; the `PreToolUse` hold is built, not measured live |
-| Pi | `llm-router install --host pi` | MCP server in `~/.pi/agent/mcp.json` | not checked: the installer's own file was not run with Pi (the live run used a hand-written `mcp.json`) | ran as a host, llm-router configured, **0 llm-router calls** in 24 probes; v1 11/12 passed, v2 12/12; the local model (`qwen4:q2kxl`) was the host model |
-| OpenCode | `llm-router install --host opencode` | `opencode.json` `mcp.llm_router` (1.x) / `mcp.servers.llm_router` (2.x) + `instructions` | reads the installed config (listed), OpenCode 1.19.6; connected: not shown (fix: PR #1039) | ran as a host with a hand-written config, llm-router configured, **0 llm-router calls** in 24 probes; v1 11/12 passed, v2 12/12; the local model (`qwen4:q2kxl`) was the host model |
-| Qwen Code | `llm-router install --host qwen-code` | MCP + `UserPromptSubmit` / `PreToolUse` hooks in `~/.qwen/settings.json` | reads the installed config (listed), Qwen Code 0.29.7; connected: not shown (the check swaps the server for a stub command). Earlier (2026-12-09, stub model) the hooks fired | ran as a host on installer output (Qwen Code 0.29.7, isolated prefix), **0 llm-router calls** in 24 probes; v1 12/12 passed, v2 11/12; the route hint reached the model's context in 12 of 12 probes per set; no hook ledger rows (the hook tag has no host field); the local model (`qwen4:q2kxl`) was the host model |
+| Pi | `llm-router install --host pi` | MCP server in `~/.pi/agent/mcp.json` | not checked: the installer's own file was not run with Pi (the live run used a hand-written `mcp.json`) | Ran live, 0 routed calls (Pi): ran as a host, llm-router configured, **0 llm-router calls** in 24 probes; v1 11/12 passed, v2 12/12; the local model (`qwen4:q2kxl`) was the host model |
+| OpenCode | `llm-router install --host opencode` | `opencode.json` `mcp.llm_router` (1.x) / `mcp.servers.llm_router` (2.x) + `instructions` | config read, OpenCode 1.19.6; connection failed in the check (llm-router not on the test PATH) (fix: PR #1039) | Ran live, 0 routed calls (OpenCode): ran as a host with a hand-written config, llm-router configured, **0 llm-router calls** in 24 probes; v1 11/12 passed, v2 12/12; the local model (`qwen4:q2kxl`) was the host model |
+| Qwen Code | `llm-router install --host qwen-code` | MCP + `UserPromptSubmit` / `PreToolUse` hooks in `~/.qwen/settings.json` | reads the installed config (listed), Qwen Code 0.29.7; connected: not shown (the check swaps the server for a stub command). Earlier (2026-12-09, stub model) the hooks fired | Ran live, 0 routed calls (Qwen Code): ran as a host on installer output (Qwen Code 0.29.7, isolated prefix), **0 llm-router calls** in 24 probes; v1 12/12 passed, v2 11/12; the route hint reached the model's context in 12 of 12 probes per set; no hook ledger rows (the hook tag has no host field); the local model (`qwen4:q2kxl`) was the host model |
 | OpenClaw | `llm-router install --host openclaw` | `mcp.servers.llm_router` in `openclaw.json` + `AGENTS.md` rules | reads the installed config (listed), OpenClaw 2026.12.6; connected: not shown (fix: PR #1039) | **no** (no model turn run) |
 | GitHub Copilot CLI | `llm-router install --host copilot-cli` | `~/.copilot/mcp-config.json`, `copilot-instructions.md`, `hooks/llm-router.json` | reads the installed config (listed), Copilot CLI 1.0.123; connected: not shown | **no** (no model turn run; needs a Copilot login) |
 | Factory Droid | `llm-router install --host factory` (alias `droid`) | `~/.factory/mcp.json` + `hooks.json` | **not checked** (Droid not installed) | **no** (needs a Factory login) |
@@ -40,7 +40,7 @@ Hosts the audit also looked at that have **no** `llm-router install` target: Cli
 | Feature | Claude Code | Codex CLI | Gemini CLI | Qwen Code | Pi (pi.dev) | VS Code/Cursor | Terminal dashboard | Local CLI |
 |---------|:-----------:|:---------:|:----------:|:---------:|:-----------:|:--------------:|:-------:|:---------:|
 | **Auto-Routing Hooks** | ✅ Full | ⚠️ Prompt hook + tool hold, hold unmeasured* | ⚠️ Prompt hook only | ⚠️ Prompt + tool hooks; hint delivered, 0 routed calls† | ❌ None (MCP only) | 🔜 Not yet | ❌ No | ✅ Limited |
-| **Session-End Tracking** | ✅ Yes | ❌ No | ✅ Yes | ❌ No | 🔜 Not yet (16.1) | ❌ No | ❌ No | ✅ Manual |
+| **Session-End Tracking** | ✅ Yes | ❌ No | ✅ Yes | ❌ No | 🔜 Not yet | ❌ No | ❌ No | ✅ Manual |
 | **Quota Pressure Display** | ✅ Yes | ❌ No | ✅ Yes | ❌ No | ❌ No | ❌ No | ❌ No | ❌ No |
 | **MCP tools (direct)** | ✅ Yes | ✅ Yes | ✅ Yes | ✅ Yes | ✅ Yes | ✅ Yes | ✅ Yes | ✅ Yes |
 | **Cost Optimization** | ✅ — | ⚠️ Opt-in* | ✅ — | ⚠️ 0 routed calls in the live run† | ⚠️ Routed calls only | ⚠️ Partial* | ❌ No | ✅ Manual |
@@ -73,7 +73,7 @@ it, **🔜** means we haven't built it.
 | Codex CLI | `UserPromptSubmit`, `PreToolUse` | yes — `{"decision":"block"}`; `PreToolUse` deny | shipped (`llm-router install`; hook trust records written to config.toml); the `PreToolUse` hold is untested in a live Codex run |
 | Cursor | `beforeSubmitPrompt` | yes | not yet |
 | Gemini CLI | `UserPromptSubmit` | yes | shipped |
-| Qwen Code | `UserPromptSubmit` (+ `PreToolUse` deny) | yes | shipped (`llm-router install --host qwen-code`); firing verified with a stub model; live run (re-measure 2026-12-11, N=12 per probe set): hint in context 12 of 12 probes per set, 0 routed calls |
+| Qwen Code | `UserPromptSubmit` (+ `PreToolUse` deny) | yes | shipped (`llm-router install --host qwen-code`); firing verified with a stub model; live run (re-measure 2026-12-11, llm-router 16.5.0, one run, N=12 per probe set): hint in context 12 of 12 probes per set, 0 routed calls |
 | GitHub Copilot CLI | `sessionStart` (context) + `preToolUse` (deny); `userPromptSubmitted` output is dropped by the CLI | `preToolUse` only (`permissionDecision: "deny"`) | hooks shipped (`llm-router install --host copilot-cli` writes `~/.copilot/hooks/llm-router.json`), unmeasured (needs Copilot login); door-call release unmeasured (Copilot's MCP tool-name form is assumed); contract from docs.github.com/en/copilot/reference/hooks-configuration, read 2026-12-10 |
 | Factory Droid | `UserPromptSubmit` | per docs, untested | install + hooks shipped from docs; unmeasured (needs Factory login) |
 
@@ -250,12 +250,12 @@ hook ledger rows (the hook tag carries no host field).
 > binary is on PATH both commands run `pi mcp list --json` (it starts every enabled server in the
 > file) and print the result; `--host pi` exits 1 on a refusal or a failed check, and a plain or
 > `--auto` install also records it in the install receipt (`skipped` without the binary). No hooks
-> and no end-of-turn line: the Pi end-of-turn line is planned in 16.1.
+> and no end-of-turn line: the Pi end-of-turn line is not built.
 
 **Activation:**
 ```bash
 llm-router install --host pi
-pi mcp list        # llm_router: connected
+pi mcp list        # lists llm_router when the install is loaded (not checked on 16.5.0)
 ```
 
 **What works:** the llm-router MCP tools, reached as `mcp__llm_router__<tool>` (through Pi's
@@ -263,7 +263,7 @@ pi mcp list        # llm_router: connected
 
 **Limitations:**
 - No hooks: nothing routes a prompt automatically; the model has to call the tools.
-- No end-of-turn line yet (16.1).
+- No end-of-turn line yet.
 - Pi's native model isn't tracked by llm-router (only routed calls).
 - `llm-router uninstall` removes the `llm_router` entry and nothing else.
 
@@ -345,10 +345,10 @@ llm-router install --host vscode  # or --host cursor
 - No auto-routing (you manually invoke `llm_route`)
 - No session tracking unless you run `llm-router snapshot` manually
 - Higher cognitive load (you pick tools, not automatic)
-- Lower savings than Claude Code (not measured)
+- Savings compared with Claude Code: not measured
 
 **Recommendation:**
-If you're already in VS Code/Cursor and want to try llm-router: use it. But for maximum cost savings, switch to Claude Code.
+If you're already in VS Code/Cursor and want to try llm-router: use it. Savings on any host are not measured.
 
 ---
 
