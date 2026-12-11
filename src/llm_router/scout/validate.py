@@ -35,6 +35,7 @@ from llm_router.proxy import summary_gate
 from llm_router.write_policy import contain
 
 KINDS = ("locate", "search", "list_usages", "run_tests", "read_summarize")
+NONE_VALUES = ("none", "(none)", "-", "n/a", "none.")
 MAX_TOKENS = 2000
 MAX_CHARS = MAX_TOKENS * 4
 MAX_ANSWER_CHARS = 2000
@@ -140,11 +141,11 @@ def parse(text: str, kind: str) -> Parsed:
                     p.exit_code = int(m.group(0))
             elif low.startswith("failing:"):
                 v = ln.split(":", 1)[1].strip().strip("`")
-                if v and v.lower() not in ("none", "(none)", "-"):
+                if v and v.lower() not in NONE_VALUES:
                     p.failing.append(v)
             elif low.startswith("error:"):
                 v = ln.split(":", 1)[1].strip().strip("`")
-                if v:
+                if v and v.lower() not in NONE_VALUES:   # "error: none" = no error lines, not a quote (v5 fix)
                     p.errors.append(v)
             continue
         m = _ENTRY.match(ln)
