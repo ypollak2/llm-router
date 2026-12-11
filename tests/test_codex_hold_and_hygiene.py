@@ -106,7 +106,7 @@ def test_install_over_a_messy_live_codex_dir(home):
     route = f"{py} {home}/.llm-router/hooks/codex-auto-route.py"
     stop = f"{py} {home}/.llm-router/hooks/codex-stop.py"
     pre = f"{py} {home}/.llm-router/hooks/codex-pre-tool.py"
-    post = f"{home}/.llm-router/hooks/codex-post-tool.py"
+    post = f"{py} {home}/.llm-router/hooks/codex-post-tool.py"
     expected = {
         f"{hooks_json}:user_prompt_submit:0:0": _hash("UserPromptSubmit", route),
         f"{hooks_json}:stop:0:0": _hash("Stop", stop),
@@ -122,6 +122,7 @@ def test_install_over_a_messy_live_codex_dir(home):
     assert doc["hooks"]["UserPromptSubmit"] == [{"hooks": [{"type": "command", "command": route}]}]
     assert doc["hooks"]["Stop"] == [{"hooks": [{"type": "command", "command": stop}]}]
     assert doc["hooks"]["PreToolUse"] == [{"hooks": [{"type": "command", "command": pre, "timeout": 30}]}]
+    assert doc["hooks"]["PostToolUse"] == [{"matcher": "Bash", "hooks": [{"type": "command", "command": post}]}]
     assert "wt-p20-run" not in hooks_json.read_text() and ".rsi" not in hooks_json.read_text()
 
     # backups: one timestamped .bak per rewritten file, holding the ORIGINAL content
@@ -143,7 +144,7 @@ def test_no_stable_python_installs_no_python_hook(home, monkeypatch):
     actions = install._install_codex_files()
     assert any("No stable Python" in a for a in actions)
     hooks = json.loads((home / ".codex" / "hooks.json").read_text())["hooks"]
-    assert set(hooks) == {"PostToolUse"}
+    assert set(hooks) == set(), "PostToolUse is a python hook too (CODEX-POSTTOOL-INTERP-1)"
     assert VOLATILE_PY not in (home / ".codex" / "hooks.json").read_text()
 
 

@@ -1,0 +1,10 @@
+---
+id: CODEX-POSTTOOL-INTERP-1
+status: fixed on `fix/codex-post-tool-interpreter` (deploy: next release; re-run `llm-router install --host codex` to rewrite an existing ~/.codex/hooks.json)
+---
+## CODEX-POSTTOOL-INTERP-1. The Codex PostToolUse hook ran on whatever `python3` was first on PATH and silently did nothing
+
+- **Symptom (2026-12-10, independent audit of the live 16.5.0 install).** After `llm-router install --host codex`, `~/.codex/hooks.json` ran UserPromptSubmit, Stop and PreToolUse as `<llm-router's python> <script>`, but PostToolUse as the bare path `~/.llm-router/hooks/codex-post-tool.py`. Its `#!/usr/bin/env python3` shebang resolved to the system `/usr/bin/python3` 3.9.6, which has no `llm_router`; the hook catches the ImportError, so the Bash telemetry hook did nothing and reported nothing.
+- **Cause.** `_install_codex_files` in `src/llm_router/commands/install.py` built the commands for the other three hooks with `_codex_hook_command(script, py)` (PARITY item 4, stable interpreter), but registered PostToolUse with `_ensure("PostToolUse", "Bash", str(post_dst))` and trusted that bare path.
+- **Fix.** PostToolUse joins the `py_hooks` list, so it gets the same `<py> <script>` command, the same "no stable python, no hook" rule, and its trust record from the same `our_commands` set. A re-install rewrites an existing bare entry in place (same index, so its trust record is rewritten, not doubled) instead of adding a second entry.
+- **Test.** `tests/test_codex_install.py::test_every_codex_hook_runs_on_the_stable_interpreter` (every hook command in hooks.json, all four events, starts with the stable interpreter) and `::test_reinstall_rewrites_an_old_bare_post_tool_entry_in_place` (old bare entry plus its old trust record: one entry, rewritten at its index, one trust record per hook, second run changes nothing); `::test_hooks_are_registered_and_trusted` now expects the interpreter on PostToolUse. On origin/main 39325f0c all three fail; on the fix all 28 tests in the file pass.
