@@ -55,6 +55,10 @@ ALLOWLIST: dict[str, str] = {
         "already chosen, never selects a model",
     "src/llm_router/toolkit/adapters/ollama.py":
         "_KV_REGISTRY: memory-guard KV size keyed by model tag; a lookup for a model already chosen",
+    "src/llm_router/scout/delegates.py":
+        "PREREG-v4 R5 experiment pin, not a routing default: the scout server (off unless LLM_ROUTER_SCOUT=on, "
+        "never installed or registered) only uses this model when `ollama ps` shows it already resident on :11435 "
+        "at the pinned context, and refuses otherwise",
 }
 
 # Files that used to pick a model by name. They may not carry ANY family string literal.
