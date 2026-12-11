@@ -1729,7 +1729,6 @@ def _install_codex_files(mode: str = "mcp") -> list[str]:
         _shutil.copy2(post_src, post_dst)
         post_dst.chmod(0o755)
         install_manifest.record("file", post_dst)
-        our_commands.add(str(post_dst))
         actions.append(f"✓ Installed telemetry hook to {post_dst}")
 
     stop_dst = hooks_dir / "codex-stop.py"
@@ -1752,7 +1751,8 @@ def _install_codex_files(mode: str = "mcp") -> list[str]:
     py_hooks = [(route_dst, "UserPromptSubmit", None, None) if route_src.exists() else None,
                 (stop_dst, "Stop", None, None) if stop_src.exists() else None,
                 # No matcher: the hold must also see the routing door's own MCP call to release.
-                (pre_dst, "PreToolUse", None, 30) if pre_src.exists() else None]
+                (pre_dst, "PreToolUse", None, 30) if pre_src.exists() else None,
+                (post_dst, "PostToolUse", "Bash", None) if post_src.exists() else None]
     py_hooks = [h for h in py_hooks if h is not None] if py is not None else []
     for script, _event, _matcher, _timeout in py_hooks:
         our_commands.add(_codex_hook_command(script, py))
@@ -1778,6 +1778,13 @@ def _install_codex_files(mode: str = "mcp") -> list[str]:
                 for g in groups if isinstance(groups, list) else []:
                     for h in (g.get("hooks") or []) if isinstance(g, dict) else []:
                         cmd = h.get("command") if isinstance(h, dict) else None
+                        # Installs up to 16.5.0 wrote PostToolUse as the bare script path; its
+                        # `env python3` shebang can resolve to a python without llm_router.
+                        if cmd == str(post_dst) and post_src.exists():
+                            h["command"] = _codex_hook_command(post_dst, py)
+                            changed = True
+                            actions.append(f"✓ Re-pointed hook {post_dst} to {py}")
+                            continue
                         if not isinstance(cmd, str) or " " not in cmd:
                             continue
                         interp, script = cmd.split(" ", 1)
@@ -1803,8 +1810,6 @@ def _install_codex_files(mode: str = "mcp") -> list[str]:
 
         for script, event, matcher, timeout in py_hooks:
             _ensure(event, matcher, _codex_hook_command(script, py), timeout)
-        if post_src.exists():
-            _ensure("PostToolUse", "Bash", str(post_dst))
         if changed or not hooks_json.exists():
             bak = _backup_with_timestamp(hooks_json)
             if bak:

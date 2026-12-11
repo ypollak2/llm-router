@@ -94,7 +94,7 @@ def test_hooks_are_registered_and_trusted(home):
     install._install_codex_files()
     doc = _hooks(home)
     route_cmd = f"/opt/py/bin/python3 {home}/.llm-router/hooks/codex-auto-route.py"
-    post_cmd = f"{home}/.llm-router/hooks/codex-post-tool.py"
+    post_cmd = f"/opt/py/bin/python3 {home}/.llm-router/hooks/codex-post-tool.py"
     stop_cmd = f"/opt/py/bin/python3 {home}/.llm-router/hooks/codex-stop.py"
     assert doc["hooks"]["UserPromptSubmit"] == [{"hooks": [{"type": "command", "command": route_cmd}]}]
     assert doc["hooks"]["PostToolUse"] == [{"matcher": "Bash", "hooks": [{"type": "command", "command": post_cmd}]}]
@@ -150,6 +150,53 @@ def test_moved_python_updates_the_trust_record(home, monkeypatch):
     assert len(cmds) == 2, "a new interpreter path is a new hook entry, the old one is left for the user"
     new = codex_host.read_trust_records(_toml(home))
     assert set(old) < set(new)
+
+
+def _all_hook_commands(doc):
+    return [(event, h["command"]) for event, groups in doc["hooks"].items()
+            for g in groups for h in g["hooks"]]
+
+
+def test_every_codex_hook_runs_on_the_stable_interpreter(home):
+    """CODEX-POSTTOOL-INTERP-1: PostToolUse was written as the bare script path; its
+    `env python3` shebang resolved to a python without llm_router and the hook did nothing."""
+    install._install_codex_files()
+    cmds = _all_hook_commands(_hooks(home))
+    assert {e for e, _ in cmds} == {"UserPromptSubmit", "Stop", "PreToolUse", "PostToolUse"}
+    hooks_dir = f"{home}/.llm-router/hooks/"
+    for event, cmd in cmds:
+        interp, _, script = cmd.partition(" ")
+        assert interp == "/opt/py/bin/python3", f"{event} hook does not run on the stable interpreter: {cmd!r}"
+        assert script.startswith(hooks_dir) and script.endswith(".py"), (event, cmd)
+
+
+def test_reinstall_rewrites_an_old_bare_post_tool_entry_in_place(home):
+    post = f"{home}/.llm-router/hooks/codex-post-tool.py"
+    (home / ".codex").mkdir()
+    (home / ".codex" / "hooks.json").write_text(json.dumps({"hooks": {
+        "PostToolUse": [{"matcher": "Write", "hooks": [{"type": "command", "command": "/theirs.sh"}]},
+                        {"matcher": "Bash", "hooks": [{"type": "command", "command": post}]}],
+    }}))
+    hooks_json = home / ".codex" / "hooks.json"
+    (home / ".codex" / "config.toml").write_text(codex_host.upsert_toml_table(
+        "", codex_host.hook_state_table(f"{hooks_json}:post_tool_use:1:0"), 'trusted_hash = "sha256:old"'))
+    install._install_codex_files()
+    doc = _hooks(home)
+    assert doc["hooks"]["PostToolUse"] == [
+        {"matcher": "Write", "hooks": [{"type": "command", "command": "/theirs.sh"}]},
+        {"matcher": "Bash", "hooks": [{"type": "command", "command": f"/opt/py/bin/python3 {post}"}]},
+    ], "the old entry is rewritten at its index, not duplicated"
+    records = codex_host.read_trust_records(_toml(home))
+    assert records == codex_host.trust_records(
+        hooks_json, doc, only_commands={c for _, c in _all_hook_commands(doc) if c != "/theirs.sh"})
+    assert len(records) == 4, "one trust record per hook of ours"
+    assert records[f"{hooks_json}:post_tool_use:1:0"] == codex_host.hook_trust_hash(
+        "PostToolUse", {"type": "command", "command": f"/opt/py/bin/python3 {post}"}, "Bash")
+    assert f"{hooks_json}:post_tool_use:0:0" not in records
+    header = codex_host.hook_state_table(f"{hooks_json}:post_tool_use:1:0")
+    assert _toml(home).count(header) == 1, "the old entry's trust record is rewritten, not doubled"
+    install._install_codex_files()
+    assert _hooks(home) == doc, "a second run changes nothing"
 
 
 def test_corrupt_hooks_json_is_left_alone(home):
