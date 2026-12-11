@@ -268,7 +268,12 @@ ENV_REGISTRY: dict[str, tuple[str, str, int]] = {
     "SCOUT_ARM": ("llm_router", "scout/server.py", 1),
     "SCOUT_WORKDIR": ("llm_router", "scout/server.py", 1),
     "SCOUT_TASK_ID": ("llm_router", "scout/server.py", 1),
-    "SCOUT_TASKS_JSON": ("llm_router", "scout/server.py", 1),
+    "SCOUT_RUN_ID": ("llm_router", "scout/server.py", 1),
+    "SCOUT_INJECT_P": ("llm_router", "scout/server.py", 1),
+    "SCOUT_DELAY_S": ("llm_router", "scout/server.py", 1),
+    "SCOUT_CX_QUEUE": ("llm_router", "scout/server.py", 1),
+    # PREREG-v5 R6 CX-WHOLE MCP server (codex_fix): the broker's agent-side fix queue
+    "CXW_FIXQ": ("llm_router", "scout/cxwhole.py", 1),
     "SCOUT_TEST_CMD": ("llm_router", "scout/server.py", 1),
     "SCOUT_LOG": ("llm_router", "scout/server.py", 1),
     "LLM_ROUTER_MR_CHUNK_TARGET": ("llm_router", "proxy/mr_summary.py", 1),
