@@ -15,6 +15,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._child_ollama_guard import guard_pythonpath
+
 ROOT = Path(__file__).parent.parent
 HOOKS = ROOT / "src" / "llm_router" / "hooks"
 
@@ -78,7 +80,7 @@ def test_session_context_diet_without_usage_line(monkeypatch, tmp_path):
 
 def _run_hook(script: str, payload: dict, tmp_path: Path, **env_extra) -> tuple[int, str]:
     env = {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path), "LLM_ROUTER_HOME": str(tmp_path / ".llm-router"),
-           "PYTHONPATH": str(ROOT / "src"), **env_extra}
+           "PYTHONPATH": guard_pythonpath(str(ROOT / "src")), **env_extra}
     (tmp_path / ".llm-router").mkdir(exist_ok=True)
     (tmp_path / ".llm-router" / "usage.json").write_text(json.dumps({"session_pct": 10.0, "sonnet_pct": 10.0, "weekly_pct": 10.0}))
     r = subprocess.run([sys.executable, str(HOOKS / script)], input=json.dumps(payload), capture_output=True, text=True, env=env)
@@ -102,7 +104,10 @@ _CTX_PROMPT = "explain how the retry logic in my repo src/foo/client.py works an
 
 def _route_ctx(tmp_path, **env) -> str:
     code, out = _run_hook("auto-route.py", {"hook_event_name": "UserPromptSubmit", "session_id": "t1", "prompt": _CTX_PROMPT, "cwd": "/tmp"},
-                          tmp_path, LLM_ROUTER_QA_ROUTING="on", **env)
+                          tmp_path, LLM_ROUTER_QA_ROUTING="on",
+                          # Hermetic: pin the enforce mode and give the F6 availability check a provider key, else a CI
+                          # runner with no keys/map resolves the turn to the quiet "[no-provider]" observation.
+                          LLM_ROUTER_ENFORCE="smart", OPENAI_API_KEY="test-not-real", **env)
     assert code == 0
     return json.loads(out)["hookSpecificOutput"]["additionalContext"]
 
