@@ -93,8 +93,13 @@ async def run_whole_task(task: str, *, codex: CodexRunner, reviewer: Reviewer,
 
 
 async def _default_codex(prompt: str, cwd: str | None = None) -> str:
+    from llm_router import local_privacy
     from llm_router.codex_agent import run_codex
 
+    try:
+        prompt = local_privacy.guard_cloud_cli(prompt, what="codex_whole_task")
+    except local_privacy.SecretLocalOnlyRefused as refusal:
+        return str(refusal)  # returned, not raised: the reviewer sees it and nothing is approved without passing tests
     res = await run_codex(prompt, working_dir=cwd, sandbox="workspace-write", caller="codex_whole_task")
     return res.content
 

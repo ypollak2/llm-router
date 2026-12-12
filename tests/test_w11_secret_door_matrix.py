@@ -222,6 +222,7 @@ SINK_FUNCS: dict[tuple[str, str, str], tuple[int, str, str]] = {
     ('proxy/runner_recover.py', '_run', 'create_subprocess_exec'): (1, 'probe', 'D-601: fixed argv lsof/pgrep/ps (read-only), no prompt or request text'),
     ('proxy/runner_recover.py', '_reload', 'AsyncClient'): (1, 'probe', 'D-601: empty-prompt model reload POST to the configured local runner, no request text'),
     ('tools/codex.py', 'llm_codex', 'run_codex'): (1, 'guarded', 'secret door present (#772 UN-04b): local_privacy.guard_cloud_cli before run_codex'),
+    ('codex_whole_task.py', '_default_codex', 'run_codex'): (1, 'guarded', 'secret door present: local_privacy.guard_cloud_cli before run_codex (as llm_codex)'),
     ('tools/gemini_cli.py', 'llm_gemini', 'run_gemini_cli'): (1, 'guarded', 'secret door present (#772 UN-04b): local_privacy.guard_cloud_cli before run_gemini_cli'),
     ('hooks/agent-route.py', '_try_direct_subagent', 'execute_agent'): (1, 'guarded', 'secret door present (#772 UN-04b): main() _secret_door runs before the direct, NS3 and CLI paths'),
     ('hooks/agent-route.py', '_try_direct_subagent', 'execute_chain'): (1, 'guarded', 'secret door present (#772 UN-04b): main() _secret_door (the executor itself is still unguarded, see call_gemini / call_openai)'),
