@@ -12,6 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `LLM_ROUTER_HOOK_DIET=1` (opt-in, default off) shortens what the hooks inject into every session: the SessionStart context becomes the title line plus the `Usage:` line, the SubagentStart hook injects nothing, and the route hint for repo-dependent prompts drops the CONTEXT PROMPT paragraph (the `ROUTE:` line stays). Measured effect is stated in the PR; unset it to restore the previous text.
+
 ## [16.5.0] - 2026-12-11
 
 Minor release: new install support for Qwen Code, Factory Droid and Hermes, Copilot CLI hooks, a tool hold for Codex, per-host attribution of MCP calls, and install fixes for OpenCode, OpenClaw and Copilot CLI. Only Claude Code and Codex CLI have been measured live; see Known issues.
