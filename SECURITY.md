@@ -118,6 +118,7 @@ the matrix (`NOT enforced` rows are disclosed on purpose, not fixed):
 | `judge_cascade.py::judge_inline` | NOT enforced: unreachable | Would send prompt and response to a Haiku judge with no check. No entry point reaches it (`test_judge_cascade_is_not_reachable`), so it is latent, not live. |
 | `ensemble.py::local_llm_classify` | local by construction | The classifier model is the discovered local Ollama model; `LLM_ROUTER_ENSEMBLE_PRIMARY` can name a cloud model, and then a secret prompt goes where you pointed it. |
 | `classifier.py::classify_complexity` | enforced: own check |  |
+| `codex_whole_task.py::_default_codex` | enforced: own check |  |
 | `hooks/agent-route.py::_run_codex_agent_inner` | enforced: own check |  |
 | `hooks/agent-route.py::_try_cli_delegation` | enforced: own check |  |
 | `hooks/agent-route.py::_try_direct_subagent` | enforced: own check |  |
