@@ -534,6 +534,18 @@ def _zero_claude_enabled() -> bool:
     return bool(bool_match and bool_match.group(1).lower() in ("1", "true", "yes", "on"))
 
 
+def _diet_session_context(banner: str, hints: str) -> str:
+    """LLM_ROUTER_HOOK_DIET=1: the session context shrinks to the banner's title line plus the
+    ``Usage:`` pressure line (about 150-250 chars instead of ~650-1400). The chains, enforce
+    sentence, seats and latency lines stay in the rules file / ``llm-router status``; the model
+    does not need them re-injected on every session start. Default off: ``banner + hints``."""
+    if os.environ.get("LLM_ROUTER_HOOK_DIET", "").strip().lower() not in ("1", "on", "true", "yes"):
+        return banner + hints
+    title = next((ln.strip() for ln in banner.splitlines() if ln.strip()), "")
+    usage = [ln.strip() for ln in hints.splitlines() if "Usage:" in ln]
+    return "\n".join(([title] if title else []) + usage[:1])
+
+
 def _select_banner(is_subscription: bool) -> str:
     if _zero_claude_enabled():
         return _localize_banner(BANNER_ZERO_CLAUDE)
@@ -2530,7 +2542,7 @@ def main() -> None:
     print(json.dumps({
         "hookSpecificOutput": {
             "hookEventName": "SessionStart",
-            "additionalContext": banner + hints,
+            "additionalContext": _diet_session_context(banner, hints),
         }
     }))
 

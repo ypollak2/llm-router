@@ -330,6 +330,11 @@ def main() -> None:
     if agent_type == "Explore":
         sys.exit(0)
 
+    # LLM_ROUTER_HOOK_DIET=1: no routing context for any agent (the rules file and the
+    # PreToolUse gate already carry it; this block was re-injected on every spawn). Default off.
+    if os.environ.get("LLM_ROUTER_HOOK_DIET", "").strip().lower() in ("1", "on", "true", "yes"):
+        sys.exit(0)
+
     p = _read_pressure()
     status = _pressure_status(p)
 
