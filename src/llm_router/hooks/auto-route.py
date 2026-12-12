@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# llm_router-hook-version: 84
+# llm_router-hook-version: 85
 """UserPromptSubmit hook — scoring classifier with Ollama + API fallback chain.
 
 Classification chain (stops at first success):
@@ -247,7 +247,7 @@ def route_call(logical: str, *args: str) -> str:
 # Cursor/Windsurf/Codex never start the MCP server so check_and_update_hooks()
 # never fires. This check emits a stderr warning when the installed hook is
 # older than the bundled one. The user sees it in their IDE's output panel.
-_THIS_VERSION_LINE = "# llm_router-hook-version: 84"
+_THIS_VERSION_LINE = "# llm_router-hook-version: 85"
 try:
     _PKG_HOOK = Path(__file__).resolve()
     _INSTALLED_HOOK = Path.home() / ".claude" / "hooks" / "llm_router-auto-route.py"
@@ -6899,14 +6899,21 @@ def main() -> None:
         # excerpts. LLM_ROUTER_ENFORCE_CONTEXT=off restores the exemption.
         if os.environ.get("LLM_ROUTER_ENFORCE_CONTEXT", "on").strip().lower() not in (
                 "0", "off", "false", "no"):
-            directive = (
-                "🧠 CONTEXT PROMPT — this refers to your repo / session. Gather the few "
-                "files or excerpts it needs, then route WITH them: "
-                f"{_ctx_call} (OKF, semantic and session context are added "
-                "automatically). Use the answer after checking its key claim; do the "
-                "work yourself only if it needs edits or commands in the repo.\n\n"
-                f"⚡ ROUTE: {task_type}/{complexity} → {_ctx_disp} [via {method}]"
-            )
+            if os.environ.get("LLM_ROUTER_HOOK_DIET", "").strip().lower() in ("1", "on", "true", "yes"):
+                # Diet: the route line only, plus a 7-word pointer; the long nudge is dropped.
+                directive = (
+                    f"⚡ ROUTE: {task_type}/{complexity} → {_ctx_disp} [via {method}] "
+                    "(repo-dependent: route WITH context)"
+                )
+            else:
+                directive = (
+                    "🧠 CONTEXT PROMPT — this refers to your repo / session. Gather the few "
+                    "files or excerpts it needs, then route WITH them: "
+                    f"{_ctx_call} (OKF, semantic and session context are added "
+                    "automatically). Use the answer after checking its key claim; do the "
+                    "work yourself only if it needs edits or commands in the repo.\n\n"
+                    f"⚡ ROUTE: {task_type}/{complexity} → {_ctx_disp} [via {method}]"
+                )
         else:
             write_pending = False
             directive = _context_note + (

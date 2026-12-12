@@ -1,5 +1,5 @@
 """SubagentStart hook — inject routing context into every new agent's initial messages.
-# llm_router-hook-version: 10
+# llm_router-hook-version: 11
 
 Fires once when Claude spawns an agent (Agent tool call completes the PreToolUse
 gate and runAgent() starts). The hook's additionalContext is prepended to the
@@ -328,6 +328,11 @@ def main() -> None:
 
     # Explore agents are pure retrieval — routing context adds noise, not value.
     if agent_type == "Explore":
+        sys.exit(0)
+
+    # LLM_ROUTER_HOOK_DIET=1: no routing context for any agent (the rules file and the
+    # PreToolUse gate already carry it; this block was re-injected on every spawn). Default off.
+    if os.environ.get("LLM_ROUTER_HOOK_DIET", "").strip().lower() in ("1", "on", "true", "yes"):
         sys.exit(0)
 
     p = _read_pressure()

@@ -174,6 +174,9 @@ ENV_REGISTRY: dict[str, tuple[str, str, int]] = {
     "LLM_ROUTER_DRAFT_REVERT_AFTER": ("llm_router", "hooks/draft_usage.py", 1),
     "LLM_ROUTER_DRAFT_TASKS": ("llm_router", "hooks/auto-route.py", 1),
     "LLM_ROUTER_ENFORCE_CONTEXT": ("llm_router", "hooks/auto-route.py", 1),
+    # D1 context diet (2026-12-12): opt-in, default off. Shrinks the SessionStart context, drops the SubagentStart
+    # block and the CONTEXT PROMPT paragraph of the route hint.
+    "LLM_ROUTER_HOOK_DIET": ("llm_router", "hooks/session-start.py", 3),
     "LLM_ROUTER_QA_ROUTING": ("llm_router", "hooks/auto-route.py", 1),
     "LLM_ROUTER_DISABLE_CONTINUATION_BYPASS": ("llm_router", "hooks/auto-route.py", 1),
     "LLM_ROUTER_DISABLE_SUBPROCESS_BACKENDS": ("llm_router", "router.py", 1),
