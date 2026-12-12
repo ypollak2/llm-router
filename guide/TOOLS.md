@@ -814,3 +814,7 @@ llm_orchestrate(
 - [README.md](../README.md) — Overview and quick start
 - [Documentation index](./README.md) — Every guide page
 - [Router Architecture](./ARCHITECTURE.md) — How routing works internally
+
+## Opt-in: whole task to Codex (`LLM_ROUTER_CODEX_WHOLE_TASK=1`)
+
+Off by default. When set, `llm_router.codex_whole_task.maybe_run_whole_task` hands the whole task to Codex and a Claude reviewer then judges it; up to 2 FIX rounds go back to Codex. The review fails closed: an approval counts only with a recorded, passing run of the visible tests (no test run, or a failing run, means not approved). Measured in the CONDENSE study of 2026-12-12 (REPORT.md): Claude $ -58%, pass rate -6.9 pts [95% CI -17.2, 0], n=30 tasks x 1 repeat, 3.4x wall time, and the Codex 5-hour quota binds. That study's reviewer rarely ran tests (27 of 30 runs); the fail-closed rule is the fix and has not been re-measured. It is a Python entry point that takes your reviewer callable, not a CLI switch.
