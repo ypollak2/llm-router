@@ -177,8 +177,10 @@ ENV_REGISTRY: dict[str, tuple[str, str, int]] = {
     # D1 context diet (2026-12-12): opt-in, default off. Shrinks the SessionStart context, drops the SubagentStart
     # block and the CONTEXT PROMPT paragraph of the route hint.
     "LLM_ROUTER_HOOK_DIET": ("llm_router", "hooks/session-start.py", 3),
-    # Whole task to Codex (2026-12-12): opt-in, default off; see codex_whole_task.py.
-    "LLM_ROUTER_CODEX_WHOLE_TASK": ("llm_router", "codex_whole_task.py", 1),
+    # Whole-task delegation (owner decision 2026-12-13): on|off|auto, default auto (ON with a connected, healthy,
+    # within-quota subscription delegate); see whole_task.py. The Codex-only flag is its back-compat alias.
+    "LLM_ROUTER_WHOLE_TASK": ("llm_router", "whole_task.py", 1),
+    "LLM_ROUTER_CODEX_WHOLE_TASK": ("llm_router", "whole_task.py", 1),
     "LLM_ROUTER_QA_ROUTING": ("llm_router", "hooks/auto-route.py", 1),
     "LLM_ROUTER_DISABLE_CONTINUATION_BYPASS": ("llm_router", "hooks/auto-route.py", 1),
     "LLM_ROUTER_DISABLE_SUBPROCESS_BACKENDS": ("llm_router", "router.py", 1),

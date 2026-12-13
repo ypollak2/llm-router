@@ -224,6 +224,8 @@ SINK_FUNCS: dict[tuple[str, str, str], tuple[int, str, str]] = {
     ('tools/codex.py', 'llm_codex', 'run_codex'): (1, 'guarded', 'secret door present (#772 UN-04b): local_privacy.guard_cloud_cli before run_codex'),
     ('codex_whole_task.py', 'make_subprocess_test_runner.run', 'create_subprocess_exec'): (1, 'probe', 'opt-in LLM_ROUTER_CODEX_WHOLE_TASK: runs the caller-supplied visible test command as shlex argv in the task cwd, output tail returned to the caller; no prompt or request text is passed'),
     ('codex_whole_task.py', '_default_codex', 'run_codex'): (1, 'guarded', 'secret door present: local_privacy.guard_cloud_cli before run_codex (as llm_codex)'),
+    ('whole_task.py', '_codex_run', 'run_codex'): (1, 'guarded', 'llm_whole_task Codex delegate: local_privacy.guard_cloud_cli before run_codex (as llm_codex)'),
+    ('whole_task.py', '_gemini_run', 'run_gemini_cli'): (1, 'guarded', 'llm_whole_task Gemini delegate: local_privacy.guard_cloud_cli before run_gemini_cli (as llm_gemini)'),
     ('tools/gemini_cli.py', 'llm_gemini', 'run_gemini_cli'): (1, 'guarded', 'secret door present (#772 UN-04b): local_privacy.guard_cloud_cli before run_gemini_cli'),
     ('hooks/agent-route.py', '_try_direct_subagent', 'execute_agent'): (1, 'guarded', 'secret door present (#772 UN-04b): main() _secret_door runs before the direct, NS3 and CLI paths'),
     ('hooks/agent-route.py', '_try_direct_subagent', 'execute_chain'): (1, 'guarded', 'secret door present (#772 UN-04b): main() _secret_door (the executor itself is still unguarded, see call_gemini / call_openai)'),

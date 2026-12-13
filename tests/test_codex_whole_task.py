@@ -1,4 +1,5 @@
-"""LLM_ROUTER_CODEX_WHOLE_TASK: opt-in, default OFF; the review fails closed. Fakes only: no Codex, Claude or network."""
+"""Whole task to Codex (Python entry point): off unless the whole-task switch is on for Codex (default auto, and this
+suite's home has no seats.json, so auto is off); the review fails closed. Fakes only: no Codex, Claude or network."""
 from __future__ import annotations
 
 import asyncio
@@ -53,7 +54,7 @@ def test_default_off_takes_no_codex_path(monkeypatch):
 
 
 def test_enabled_reads_the_env_flag_constant(monkeypatch):
-    """enabled() keeps the literal env name (the env-registry scan needs it); pin it to ENV_FLAG."""
+    """The Codex-only flag is the back-compat alias of LLM_ROUTER_WHOLE_TASK=on; pin its name to ENV_FLAG."""
     monkeypatch.setenv(cw.ENV_FLAG, "1")
     assert cw.ENV_FLAG == "LLM_ROUTER_CODEX_WHOLE_TASK" and cw.enabled() is True
 

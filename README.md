@@ -210,8 +210,9 @@ The default MCP surface shows **12 front-door tools** (the `CONSOLIDATED_TOOLS` 
 `src/llm_router/tool_surface.py`; `tests/test_doc_tool_counts_match_registration.py` checks
 this count against it); turning the slim tier off registers the full surface of **68 tools**. A server can list a
 few more than 12 by default, because some tools register only when switched on: `web_search`, `llm_text_job`
-(or a usable local-check pass), the `llm_fs_*` tools, the `agoragentic_*` tools, and the push tools `llm_team_push`
-and `llm_digest`. How to switch each on is in [docs/configuration.md](docs/configuration.md).
+(or a usable local-check pass), `llm_whole_task` (on by default when a subscription agent such as Codex is connected;
+`llm-router status` shows what is connected), the `llm_fs_*` tools, the `agoragentic_*` tools, and the push tools
+`llm_team_push` and `llm_digest`. How to switch each on is in [docs/configuration.md](docs/configuration.md).
 
 | Topic | What | Guide |
 |-------|------|-------|

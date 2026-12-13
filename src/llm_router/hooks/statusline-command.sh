@@ -339,14 +339,14 @@ s_ctx_human="" s_ctx_pct="" s_money="" s_mix_local="" s_mix_paid="" s_proxy_down
 s_mix_sub="" s_mix_unc="" s_mix_n="" s_mix_win="" s_money_n="" s_money_win="" s_helper_n="" s_money_unit=""
 s_mix_claude="" s_mix_other="" s_mix_cover=""
 s_money_m="" s_money_m_n=""
-s_health="" s_last="" s_last_stale="" s_last_tok=""
+s_health="" s_last="" s_last_stale="" s_last_tok="" s_wt=""
 _seg_load() {
     s_v="" s_written="" s_usage="" s_session_pct="" s_weekly_pct="" s_usage_stale="" s_reset=""
     s_ctx_human="" s_ctx_pct="" s_money="" s_mix_local="" s_mix_paid="" s_proxy_down=""
     s_mix_sub="" s_mix_unc="" s_mix_n="" s_mix_win="" s_money_n="" s_money_win="" s_helper_n="" s_money_unit=""
     s_mix_claude="" s_mix_other="" s_mix_cover=""
     s_money_m="" s_money_m_n=""
-    s_health="" s_last="" s_last_stale="" s_last_tok=""
+    s_health="" s_last="" s_last_stale="" s_last_tok="" s_wt=""
     [ -r "$_seg_file" ] || return 1
     local k v
     while IFS='=' read -r k v || [ -n "$k" ]; do
@@ -359,7 +359,7 @@ _seg_load() {
             mix_local) s_mix_local="$v" ;;       mix_paid) s_mix_paid="$v" ;;
             proxy_down) s_proxy_down="$v" ;;     health) s_health="$v" ;;
             last) s_last="$v" ;;                 last_stale) s_last_stale="$v" ;;
-            last_tok) s_last_tok="$v" ;;
+            last_tok) s_last_tok="$v" ;;          wt) s_wt="$v" ;;
             mix_sub) s_mix_sub="$v" ;;           mix_unc) s_mix_unc="$v" ;;
             mix_n) s_mix_n="$v" ;;               mix_win) s_mix_win="$v" ;;
             mix_claude) s_mix_claude="$v" ;;     mix_other) s_mix_other="$v" ;;
@@ -389,6 +389,8 @@ _seg_load() {
     _seg_int "$s_money_m_n" 9;   s_money_m_n="$_n"
     _seg_int "$s_helper_n" 9;    s_helper_n="$_n"
     case "$s_money_unit" in steps|calls) ;; *) s_money_unit="calls" ;; esac
+    # Printed, so only its own shape passes: on:/off: then lower-case names and commas.
+    case "$s_wt" in on:*[!a-z,]*|off:*[!a-z,]*) s_wt="" ;; on:?*|off:?*) ;; *) s_wt="" ;; esac
     # A window label is printed, so only the ledger's own names pass (data, never code).
     case "$s_mix_win" in session|session~) ;; *) s_mix_win="" ;; esac
     case "$s_money_win" in today|session|24h|7d|month|lifetime) ;; *) s_money_win="" ;; esac
@@ -561,6 +563,14 @@ case "$s_health" in
     down)     parts+=("${_RED}✗ no provider${_RESET}") ;;
 esac
 
+# ── ⇄ Whole-task delegation (whole_task.statusline_value, owner decision 2026-12-13) ──
+# ON names the delegate(s); OFF says off. Which providers are connected and why: `llm-router status`.
+case "$s_wt" in
+    on:none) parts+=("⇄ ${_YELLOW}whole-task on, no delegate${_RESET}") ;;
+    on:*)    parts+=("⇄ ${_GREEN}whole-task ${s_wt#on:}${_RESET}") ;;
+    off:*)   parts+=("⇄ ${_DIM}whole-task off${_RESET}") ;;
+esac
+
 # ── 🔀 Last route (always shown) ─────────────────────────────────────────────
 # Persistent: always render the most recent route. A dim "(stale)" marker is
 # appended when the route is older than 5 min, matching the quota segment's cue
@@ -636,7 +646,7 @@ for i in "${!parts[@]}"; do
         "🔀"*)       _drop_class+=(2) ;;
         "📂"*)       _drop_class+=(3) ;;
         "🧠"*)       _drop_class+=(4) ;;
-        "⏰"*|"🛡"*) _drop_class+=(5) ;;
+        "⏰"*|"🛡"*|"⇄"*) _drop_class+=(5) ;;
         *)           _drop_class+=(0) ;;
     esac
 done

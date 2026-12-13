@@ -369,6 +369,10 @@ class PremiumStatusCommand:
         _codex = self.render_codex_window()
         if str(_codex):
             panels += [Panel(_codex, border_style=PALETTE.muted_border, expand=False), Text("")]
+        # Owner decision 2026-12-13: always shown -- what is connected, and whether whole-task delegation is ON and why.
+        _whole = self.render_whole_task()
+        if str(_whole):
+            panels += [Panel(_whole, border_style=PALETTE.muted_border, expand=False), Text("")]
         # T-07: only when something actually degraded — a panel that is always
         # there and always empty is furniture, not a signal.
         _degraded = self.render_degraded_operations()
@@ -419,6 +423,19 @@ class PremiumStatusCommand:
             from llm_router import codex_window
 
             return Text(codex_window.status_line(), style=PALETTE.text_dim)
+        except Exception:  # noqa: BLE001 — status must still render
+            return Text()
+
+    def render_whole_task(self) -> Text:
+        """Connected providers (connected / not connected / quota-limited) and the whole-task switch's verdict."""
+        try:
+            from llm_router import whole_task
+
+            lines = whole_task.report_lines()
+            out = Text(f"⇄  {lines[0]}\n", style=f"bold {PALETTE.accent}")
+            for line in lines[1:]:
+                out.append(f"{line}\n", style=PALETTE.text_dim)
+            return out
         except Exception:  # noqa: BLE001 — status must still render
             return Text()
 

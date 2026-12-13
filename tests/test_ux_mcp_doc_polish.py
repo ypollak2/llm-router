@@ -303,6 +303,9 @@ def _server_tools(monkeypatch, slim: str, **env) -> set[str]:
     for name in _OPT_IN_ENV:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("LLM_ROUTER_LOCAL_TEXT_JOBS", "0")
+    # default auto would list llm_whole_task on a machine with a connected Codex: the counts must not depend on that
+    monkeypatch.setenv("LLM_ROUTER_WHOLE_TASK", "off")
+    monkeypatch.delenv("LLM_ROUTER_CODEX_WHOLE_TASK", raising=False)
     monkeypatch.setenv("LLM_ROUTER_SLIM", slim)
     for k, v in env.items():
         monkeypatch.setenv(k, v)
@@ -336,18 +339,21 @@ def test_the_stated_tool_counts_are_the_registered_counts(monkeypatch):
 
 def test_the_opt_in_groups_are_what_the_docs_say(monkeypatch):
     base = _server_tools(monkeypatch, "off")
-    assert {"web_search", "llm_text_job", "llm_team_push", "llm_digest", "llm_fs_find", "agoragentic_task"}.isdisjoint(base)
+    assert {"web_search", "llm_text_job", "llm_team_push", "llm_digest", "llm_fs_find", "agoragentic_task",
+            "llm_whole_task"}.isdisjoint(base)
+    assert "llm_whole_task" in _server_tools(monkeypatch, "consolidated", LLM_ROUTER_WHOLE_TASK="on")
     assert "web_search" in _server_tools(monkeypatch, "off", LLM_ROUTER_WEB_SEARCH="on")
     assert "llm_text_job" in _server_tools(monkeypatch, "consolidated", LLM_ROUTER_LOCAL_TEXT_JOBS="1")
     assert "llm_fs_find" in _server_tools(monkeypatch, "off", LLM_ROUTER_FS_TOOLS="1")
     # the README names the groups (it may not name internal env vars: test_env_registry); the tools guide
     # says how to switch each one on
     readme = (REPO / "README.md").read_text(encoding="utf-8")
-    for tool in ("web_search", "llm_text_job", "llm_fs_", "agoragentic_", "llm_team_push", "llm_digest"):
+    for tool in ("web_search", "llm_text_job", "llm_fs_", "agoragentic_", "llm_team_push", "llm_digest",
+                 "llm_whole_task"):
         assert tool in readme, tool
     guide = (REPO / "guide" / "TOOLS.md").read_text(encoding="utf-8")
     for name in ("LLM_ROUTER_WEB_SEARCH", "LLM_ROUTER_LOCAL_TEXT_JOBS", "LLM_ROUTER_FS_TOOLS", "LLM_ROUTER_AGORAGENTIC",
-                 "LLM_ROUTER_TEAM_ENDPOINT", "LLM_ROUTER_WEBHOOK_URL"):
+                 "LLM_ROUTER_TEAM_ENDPOINT", "LLM_ROUTER_WEBHOOK_URL", "LLM_ROUTER_WHOLE_TASK"):
         assert name in guide, name
 
 

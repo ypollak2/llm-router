@@ -145,6 +145,7 @@ async def run_gemini_cli(
     timeout: int | None = None,
     on_event: "Callable[[str, str], Awaitable[None]] | None" = None,
     context_root: str | None = None,
+    extra_args: "tuple[str, ...]" = (),
 ) -> GeminiCLIResult:
     """Run a task through the Gemini CLI agent as a subprocess.
 
@@ -178,6 +179,8 @@ async def run_gemini_cli(
             independent of ``working_dir``/subprocess cwd. Defaults to
             ``working_dir`` when not given, which is the pre-existing
             behaviour.
+        extra_args: Further CLI flags appended after ``--model`` (whole-task delegation passes the edit-approval
+            flags it verified with ``gemini --help``). Empty by default: every other caller is unchanged.
 
     Returns:
         A ``GeminiCLIResult`` with the process output, model name, exit code,
@@ -209,7 +212,7 @@ async def run_gemini_cli(
 
     # Standard Gemini CLI invocation: `gemini -p "<prompt>" --model <model>`
     # Note: actual CLI flags verified during testing — may need adjustment
-    args = [binary, "-p", prompt, "--model", model]
+    args = [binary, "-p", prompt, "--model", model, *extra_args]
 
     start = time.monotonic()
     proc = None

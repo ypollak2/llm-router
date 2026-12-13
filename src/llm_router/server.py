@@ -6,8 +6,9 @@ llm_router/tools/ registers its own tools through a ``register(mcp, gate)`` func
 routing, text, media, pipeline, admin, subscription, codex, gemini_cli, setup, agents,
 agentic, local_task and consolidated. These are opt-in and are NOT in the 68:
 fs.py (LLM_ROUTER_FS_TOOLS), agoragentic.py (LLM_ROUTER_AGORAGENTIC), web_search.py
-(LLM_ROUTER_WEB_SEARCH), llm_text_job (LLM_ROUTER_LOCAL_TEXT_JOBS, or a switched-on Ollama lane)
-and the push tools llm_team_push / llm_digest (a configured team endpoint or webhook URL);
+(LLM_ROUTER_WEB_SEARCH), llm_text_job (LLM_ROUTER_LOCAL_TEXT_JOBS, or a switched-on Ollama lane),
+llm_whole_task (whole-task delegation effectively ON: LLM_ROUTER_WHOLE_TASK, default auto = a connected
+subscription delegate such as Codex) and the push tools llm_team_push / llm_digest (a configured team endpoint or webhook URL);
 a running server can therefore list more than 12 tools by default.
 tests/test_ux_mcp_doc_polish.py compares these counts with the registry.
 
@@ -28,7 +29,7 @@ from llm_router.config import get_config
 from llm_router.health import get_tracker
 from llm_router.logging import configure_logging, get_logger
 from llm_router.state import _check_tier, get_active_profile  # noqa: F401  (backward compat)
-from llm_router.tools import admin, agentic, agents, codex, consolidated, dashboard, fs, gemini_cli, local_task, media, pipeline, routing, setup, subscription, text, web_search
+from llm_router.tools import admin, agentic, agents, codex, consolidated, dashboard, fs, gemini_cli, local_task, media, pipeline, routing, setup, subscription, text, web_search, whole_task
 
 # agoragentic is an OPTIONAL tool group, and the import says so.
 #
@@ -206,6 +207,7 @@ if agoragentic is not None:
 agents.register(mcp, _gate)  # v0.0.2 — agent-session tools (gated; consolidated keeps the rich two)
 agentic.register(mcp, _gate)  # agentic router — llm_delegate (gated; consolidated hides it behind llm_act)
 local_task.register(mcp, _gate)  # whole-task local execution — llm_local_task
+whole_task.register(mcp, _gate)  # llm_whole_task: only while whole-task delegation is ON (whole_task.py); not slim-gated
 web_search.register(mcp)  # off unless LLM_ROUTER_WEB_SEARCH=on; bypasses the slim gate, carries alwaysLoad _meta
 consolidated.register(mcp, _gate)  # North Star P4 — 1.0 front-door aliases (llm_act; non-breaking)
 

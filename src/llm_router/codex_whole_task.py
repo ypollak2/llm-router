@@ -1,4 +1,9 @@
-"""Opt-in "whole task to Codex" mode (``LLM_ROUTER_CODEX_WHOLE_TASK=1``, default OFF).
+"""Whole task to Codex, as a Python entry point with an injected reviewer.
+
+Switched by :mod:`llm_router.whole_task` since 2026-12-13: ``LLM_ROUTER_WHOLE_TASK=on|off|auto`` (default auto: ON
+when Codex is connected, healthy and within quota). ``LLM_ROUTER_CODEX_WHOLE_TASK`` still works as an alias (a true
+value is ``on``, any other non-empty value is ``off``); an explicit off in either variable wins. The MCP entry point is
+``llm_whole_task`` (``tools/whole_task.py``), where the calling Claude is the reviewer.
 
 Codex does the whole task; Claude then reviews. Measured in the CONDENSE study of 2026-12-12 (REPORT.md section 1b):
 Claude $ -58% (Codex quota not counted), pass rate -6.9 pts [95% CI -17.2, 0] on 29 paired tasks (verdict NO EFFECT at
@@ -11,13 +16,13 @@ timeout, a runner exception or a reviewer exception is never an approval. A reje
 is new and not measured.
 
 Reuses :func:`llm_router.codex_agent.run_codex`; the Codex runner, test runner and reviewer are injected so tests need
-no live Codex or Claude. With the flag unset, :func:`maybe_run_whole_task` returns ``None`` and nothing is started.
+no live Codex or Claude. While the switch is off for Codex, :func:`maybe_run_whole_task` returns ``None`` and nothing
+is started.
 """
 
 from __future__ import annotations
 
 import asyncio
-import os
 import shlex
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -26,13 +31,14 @@ ENV_FLAG = "LLM_ROUTER_CODEX_WHOLE_TASK"
 MAX_FIX_ROUNDS = 2
 TEST_TIMEOUT_S = 600.0
 _TAIL_CHARS = 2000
-_TRUE = ("1", "on", "true", "yes")
 
 
 def enabled() -> bool:
-    """True only when the opt-in flag is set. Unset / empty / anything else is OFF."""
-    # literal name, not ENV_FLAG: tests/test_env_registry.py finds env reads by their string literal
-    return os.environ.get("LLM_ROUTER_CODEX_WHOLE_TASK", "").strip().lower() in _TRUE
+    """True when whole-task delegation is on for Codex: forced on, or auto with Codex connected, healthy and within
+    quota (:func:`llm_router.whole_task.provider_enabled`). ``ENV_FLAG`` is the back-compat alias."""
+    from llm_router import whole_task
+
+    return whole_task.provider_enabled("codex")
 
 
 @dataclass(frozen=True)
@@ -153,7 +159,7 @@ async def maybe_run_whole_task(task: str, *, reviewer: Reviewer, codex: CodexRun
                                cwd: str | None = None, test_command: str | None = None,
                                test_runner: TestRunner | None = None,
                                test_timeout_s: float = TEST_TIMEOUT_S) -> WholeTaskResult | None:
-    """The mode's entry point. ``None`` (and no Codex call) unless ``LLM_ROUTER_CODEX_WHOLE_TASK`` is on.
+    """The mode's entry point. ``None`` (and no Codex call) unless :func:`enabled`.
 
     Supply ``test_command`` (run in ``cwd``) or an injected ``test_runner``; with neither, nothing is approved.
     """
