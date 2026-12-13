@@ -535,13 +535,26 @@ if [ -n "$s_mix_local" ] && [ -n "$s_mix_sub" ] && [ -n "$s_mix_paid" ] \
     parts+=("⚖ ${_mixc}${_mixb}${_mixu}·${s_mix_win}${_RESET} ${_DIM}${_mixn}${_RESET}")
 fi
 
+# ── ⇄ Whole-task delegation (whole_task.statusline_value, owner decision 2026-12-13) ──
+# A suffix on the mode segment, not a segment of its own: a separate "⇄ whole-task …" segment pushed the directory,
+# context and last route off a 120-column row (CI, state "session json cwd/ctx/1m"). ON names the delegate(s);
+# "⇄ off" when the switch turned it off; nothing when it is off only for want of a usable delegate. Which providers
+# are connected / not connected / quota-limited, and why: `llm-router status`.
+case "$s_wt" in
+    on:none)    _wt_sfx=" ${_YELLOW}⇄ on, no delegate${_RESET}" ;;
+    on:*)       _wt_sfx=" ${_GREEN}⇄ ${s_wt#on:}${_RESET}" ;;
+    off:switch) _wt_sfx=" ${_DIM}⇄ off${_RESET}" ;;
+    *)          _wt_sfx="" ;;
+esac
+
 # ── 🛡 Enforce mode ──────────────────────────────────────────────────────────
 enforce="${LLM_ROUTER_ENFORCE:-smart}"
 case "$enforce" in
-    hard|on)        parts+=("🛡  ${_RED}enforce${_RESET}") ;;
-    soft|suggest)   parts+=("🛡  ${_YELLOW}suggest${_RESET}") ;;
-    off|observe|shadow) parts+=("🛡  ${_DIM}shadow${_RESET}") ;;
-    smart|advise)   parts+=("🛡  ${_SKY}smart${_RESET}") ;;
+    hard|on)        parts+=("🛡  ${_RED}enforce${_RESET}${_wt_sfx}") ;;
+    soft|suggest)   parts+=("🛡  ${_YELLOW}suggest${_RESET}${_wt_sfx}") ;;
+    off|observe|shadow) parts+=("🛡  ${_DIM}shadow${_RESET}${_wt_sfx}") ;;
+    smart|advise)   parts+=("🛡  ${_SKY}smart${_RESET}${_wt_sfx}") ;;
+    *)              [ -n "$_wt_sfx" ] && parts+=("🛡 ${_wt_sfx}") ;;
 esac
 
 # ── 🔌 Proxy-default down (llm-router install --proxy-default) ──────────────
@@ -561,16 +574,6 @@ case "$s_health" in
     degraded) parts+=("${_YELLOW}⚠ stale${_RESET}") ;;
     idle)     parts+=("${_DIM}○ idle${_RESET}") ;;
     down)     parts+=("${_RED}✗ no provider${_RESET}") ;;
-esac
-
-# ── ⇄ Whole-task delegation (whole_task.statusline_value, owner decision 2026-12-13) ──
-# ON names the delegate(s); OFF says whether the switch or the lack of a usable delegate turned it off. Which
-# providers are connected / not connected / quota-limited, and why: `llm-router status`.
-case "$s_wt" in
-    on:none) parts+=("⇄ ${_YELLOW}whole-task on, no delegate${_RESET}") ;;
-    on:*)    parts+=("⇄ ${_GREEN}whole-task ${s_wt#on:}${_RESET}") ;;
-    off:switch) parts+=("⇄ ${_DIM}whole-task off (switch)${_RESET}") ;;
-    off:*)   parts+=("⇄ ${_DIM}whole-task off (no delegate)${_RESET}") ;;
 esac
 
 # ── 🔀 Last route (always shown) ─────────────────────────────────────────────
@@ -648,7 +651,7 @@ for i in "${!parts[@]}"; do
         "🔀"*)       _drop_class+=(2) ;;
         "📂"*)       _drop_class+=(3) ;;
         "🧠"*)       _drop_class+=(4) ;;
-        "⏰"*|"🛡"*|"⇄"*) _drop_class+=(5) ;;
+        "⏰"*|"🛡"*) _drop_class+=(5) ;;
         *)           _drop_class+=(0) ;;
     esac
 done

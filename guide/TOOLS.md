@@ -815,8 +815,9 @@ llm_orchestrate(
 Owner decision of 2026-12-13: whole-task delegation is ON by default for whoever has a subscription agent connected,
 with the same rules for every subscription. `llm-router status` shows the table of what is connected (Codex, Gemini
 CLI, Claude, Copilot, Ollama: connected / not connected / quota-limited, with the reason) and whether delegation is ON
-or OFF and why; the status line shows `⇄ whole-task codex`, `⇄ whole-task off (switch)` or
-`⇄ whole-task off (no delegate)`.
+or OFF and why. The status line adds `⇄ codex` to the mode segment while ON (`🛡  smart ⇄ codex`) and `⇄ off` when
+the switch is off; when it is off only because no delegate is usable it adds nothing (a segment of its own pushed
+the directory and context segments off a 120-column row), and `llm-router status` says why.
 
 **The switch.** `LLM_ROUTER_WHOLE_TASK=auto` (the default) is ON when at least one delegate is connected, healthy and
 not quota-limited, and OFF otherwise. `on` forces it on (a call with no usable delegate falls back). **`off` turns it

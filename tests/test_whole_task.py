@@ -259,19 +259,20 @@ def test_status_line_segment_and_shell_render(tmp_path):
     (home / ".llm-router").mkdir(parents=True)
     (home / ".llm-router" / ".statusline_python").write_text(sys.executable + "\n")
     sid = "wt-session"
-    for value, expect in (("on:codex", "whole-task codex"), ("off:none", "whole-task off (no delegate)"),
-                          ("off:switch", "whole-task off (switch)"), ("on:$(id)", None)):
+    for value, expect in (("on:codex", "smart ⇄ codex"), ("off:switch", "smart ⇄ off"),
+                          ("on:none", "smart ⇄ on, no delegate"), ("off:none", None), ("on:$(id)", None)):
         fields = {"v": "1", "written": str(int(time.time())), "health": "ok", "wt": value}
         (home / ".llm-router" / f"statusline_seg_{sid}.kv").write_text("".join(f"{k}={v}\n" for k, v in fields.items()))
         r = subprocess.run(["/bin/bash", str(SRC / "hooks" / "statusline-command.sh")],
                            input=json.dumps({"session_id": sid, "cwd": str(tmp_path), "model": {"id": "m"}}),
                            capture_output=True, text=True, timeout=60,
-                           env={"HOME": str(home), "PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8", "NO_COLOR": "1"})
+                           env={"HOME": str(home), "PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8", "NO_COLOR": "1",
+                                "LLM_ROUTER_ENFORCE": "smart"})
         assert r.returncode == 0, r.stderr
         if expect:
             assert expect in r.stdout, r.stdout
         else:
-            assert "whole-task" not in r.stdout and "uid=" not in r.stdout
+            assert "⇄" not in r.stdout and "uid=" not in r.stdout
 
 
 # ── llm_whole_task: isolation and the fail-closed gate ──────────────────────────────────────────
