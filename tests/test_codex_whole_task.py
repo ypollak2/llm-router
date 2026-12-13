@@ -52,6 +52,12 @@ def test_default_off_takes_no_codex_path(monkeypatch):
     assert codex.prompts == []
 
 
+def test_enabled_reads_the_env_flag_constant(monkeypatch):
+    """enabled() keeps the literal env name (the env-registry scan needs it); pin it to ENV_FLAG."""
+    monkeypatch.setenv(cw.ENV_FLAG, "1")
+    assert cw.ENV_FLAG == "LLM_ROUTER_CODEX_WHOLE_TASK" and cw.enabled() is True
+
+
 @pytest.mark.parametrize("val", ["", "0", "off", "no", "false"])
 def test_falsy_values_stay_off(monkeypatch, val):
     monkeypatch.setenv(cw.ENV_FLAG, val)

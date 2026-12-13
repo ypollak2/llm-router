@@ -31,7 +31,8 @@ _TRUE = ("1", "on", "true", "yes")
 
 def enabled() -> bool:
     """True only when the opt-in flag is set. Unset / empty / anything else is OFF."""
-    return os.environ.get(ENV_FLAG, "").strip().lower() in _TRUE
+    # literal name, not ENV_FLAG: tests/test_env_registry.py finds env reads by their string literal
+    return os.environ.get("LLM_ROUTER_CODEX_WHOLE_TASK", "").strip().lower() in _TRUE
 
 
 @dataclass(frozen=True)
