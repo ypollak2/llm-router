@@ -809,12 +809,21 @@ llm_orchestrate(
 
 ---
 
+## Opt-in: whole task to Codex (`LLM_ROUTER_CODEX_WHOLE_TASK=1`)
+
+Off by default; a Python entry point (`llm_router.codex_whole_task.maybe_run_whole_task`), not a CLI switch. Codex does the whole task, up to 2 FIX rounds go back to it, and a reviewer callable you supply judges the result. The review fails closed: the code itself runs your visible test command (subprocess in the task cwd, with a timeout) and gives the reviewer the real result. Approval counts only if that run exited 0 and the reviewer approved. No test command, a timeout, or an exception from the test runner or the reviewer means not approved.
+
+What the evidence supports (CONDENSE study of 2026-12-12, REPORT.md section 1b):
+
+- n = 29 paired tasks x 1 repeat (30 run, 1 excluded as contaminated). Verdict at the strict cloud bar: NO EFFECT, not proven.
+- Claude $ -58%, Claude only; Codex quota use is not counted in that figure. Pass rate -6.9 pts [95% CI -17.2, 0]; 3.4x wall time; the Codex 5-hour quota binds.
+- The Claude review added no detectable quality over Codex alone: +3.4 pts [-6.9, 13.9].
+- REPORT.md says to re-test before any default. The code-run, fail-closed test execution is new and was not measured.
+
+---
+
 ## See Also
 
 - [README.md](../README.md) — Overview and quick start
 - [Documentation index](./README.md) — Every guide page
 - [Router Architecture](./ARCHITECTURE.md) — How routing works internally
-
-## Opt-in: whole task to Codex (`LLM_ROUTER_CODEX_WHOLE_TASK=1`)
-
-Off by default. When set, `llm_router.codex_whole_task.maybe_run_whole_task` hands the whole task to Codex and a Claude reviewer then judges it; up to 2 FIX rounds go back to Codex. The review fails closed: an approval counts only with a recorded, passing run of the visible tests (no test run, or a failing run, means not approved). Measured in the CONDENSE study of 2026-12-12 (REPORT.md): Claude $ -58%, pass rate -6.9 pts [95% CI -17.2, 0], n=30 tasks x 1 repeat, 3.4x wall time, and the Codex 5-hour quota binds. That study's reviewer rarely ran tests (27 of 30 runs); the fail-closed rule is the fix and has not been re-measured. It is a Python entry point that takes your reviewer callable, not a CLI switch.
