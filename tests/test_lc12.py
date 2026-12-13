@@ -111,10 +111,12 @@ def test_flag_one_without_a_pass_keeps_todays_behaviour(world, monkeypatch):
     assert world.calls == [1]
 
 
-def test_tool_is_listed_only_when_flag_on_or_unset_with_an_enabled_lane(world, monkeypatch):
+def test_tool_is_listed_only_when_flag_on_or_unset_with_a_passed_lane(world, monkeypatch):
     assert T._local_text_jobs_enabled() is False                 # unset, nothing switched on
     lr.enable(BARE, JOB, "local_check")
-    assert T._local_text_jobs_enabled() is True                  # unset, a lane is on
+    assert T._local_text_jobs_enabled() is False                 # unset, a lane is on but has no pass (Q6)
+    lane_file(world.home)
+    assert T._local_text_jobs_enabled() is True                  # unset, a passed lane is usable
     monkeypatch.setenv(FLAG, "0")
     assert T._local_text_jobs_enabled() is False                 # global off wins
     monkeypatch.setenv(FLAG, "1")

@@ -1012,17 +1012,20 @@ def _local_text_jobs_flag() -> bool | None:
 
 
 def _local_text_jobs_enabled() -> bool:
-    """Whether ``llm_text_job`` is advertised: the flag is on, or it is unset and an OLLAMA lane is switched on in
-    ``local_routing.json`` (D-272/D-274; a default install with no local-check pass stays at zero schema tokens)."""
+    """Whether ``llm_text_job`` is advertised: the flag is on, or it is unset and a passed local-check lane is
+    usable now for at least one job (D-272/D-274; a default install with no local-check pass stays at zero schema
+    tokens). The test is the per-call gate itself (``eligibility_routing.passed_lane_available``), at the bind
+    hook's typical input size: a lane that is switched on but stale (model re-pulled), failed or unverified does
+    not list the tool, because every call would only fall back (Q6 audit, 2026-12-13)."""
     flag = _local_text_jobs_flag()
     if flag is not None:
         return flag
-    from llm_router.local_check import display
-    from llm_router.local_check import routing as lr
-    ollama = {c for name in display.inventory()[0] for c in lr.candidates(name)}
+    from llm_router import eligibility_routing
+    from llm_router.install_hooks import _TEXT_JOB_BIND_TYPICAL_INPUT_CHARS
+    from llm_router.text_jobs import JOB_NAMES
+    now = time.time()
     return any(
-        isinstance(e, dict) and e.get("enabled") is True and any(c in ollama for c in lr.candidates(model))
-        for model, jobs in lr._read().items() if isinstance(jobs, dict) for e in jobs.values()
+        eligibility_routing.passed_lane_available(job, _TEXT_JOB_BIND_TYPICAL_INPUT_CHARS, now) for job in JOB_NAMES
     )
 
 
@@ -1395,7 +1398,7 @@ def register(mcp, should_register=None) -> None:
         mcp.tool()(llm_edit)
     if gate("llm_apply"):
         mcp.tool()(llm_apply)
-    # Advertised when the flag is on, or when it is unset and an Ollama lane is switched on
+    # Advertised when the flag is on, or when it is unset and a passed local-check lane is usable
     # (D-272/D-274): a default install pays no tool-schema tokens for it, and the slim tier
     # sets / doc tool counts are unchanged. Registered at server start, so a pass made later
     # needs an MCP reconnect. Deliberately independent of the slim tier for the same reason.
