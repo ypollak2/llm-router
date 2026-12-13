@@ -146,7 +146,7 @@ def test_old_pass_with_a_matching_digest_still_routes(world, monkeypatch):
 def test_listing_ignores_enabled_lanes_of_a_non_ollama_model(world):
     lr.enable("lmstudio-only:7b", JOB, "manual")
     assert T._local_text_jobs_enabled() is False
-    lr.enable(BARE, JOB, "manual")
+    passed(world)
     assert T._local_text_jobs_enabled() is True
 
 

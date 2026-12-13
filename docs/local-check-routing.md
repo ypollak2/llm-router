@@ -20,7 +20,7 @@ Owner decisions: D-260 (a passed lane routes local-first by default, on the veri
 Values are case-insensitive and whitespace-stripped (` 0 ` is off, `TRUE` is on). Only unset or empty means unset (LC-12b).
 
 The unset-flag check is `eligibility_routing.passed_lane_available(job, input_len, now)`, which applies the same guards as `prefer_passed` below. The `llm_text_job` tool is
-listed when the flag is on, or unset and some lane of an **Ollama** model is switched on in `local_routing.json` (a lane enabled by hand for a non-Ollama model does not list it).
+listed when the flag is on, or unset and `passed_lane_available` holds for at least one job (checked at 8,000 input characters, the bind hook's typical size). A lane that is switched on but has no pass, a failed grade, or a stale digest (the model was re-pulled) does not list it.
 The tool is registered when the MCP server starts: a pass or `enable` made afterwards needs an MCP restart or reconnect before `llm_text_job` is listed.
 
 **Flag unset means local-only (LC-12b, D-277).** `prefer_passed` reorders; it never adds a model, and the router puts `ollama/*` models into a GENERATE chain only on a cheap tier
