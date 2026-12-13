@@ -127,6 +127,8 @@ the matrix (`NOT enforced` rows are disclosed on purpose, not fixed):
 | `tools/codex.py::llm_codex` | enforced: own check |  |
 | `tools/gemini_cli.py::llm_gemini` | enforced: own check |  |
 | `tools/routing.py::llm_stream` | enforced: own check |  |
+| `whole_task.py::_codex_run` | enforced: own check |  |
+| `whole_task.py::_gemini_run` | enforced: own check |  |
 | `commands/benchmark.py` | enforced: router door |  |
 | `context.py` | enforced: router door |  |
 | `gateway.py` | enforced: router door |  |

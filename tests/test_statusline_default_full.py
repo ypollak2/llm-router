@@ -132,6 +132,9 @@ STATES = {
 
 
 _LEDGER_GLYPHS = ("\U0001f4b0", "\u2696", "\U0001f500")     # money, mix, last route
+#: Fragments added after #273 on purpose, checked on their own below: whole-task delegation (owner decision 2026-12-13).
+_NEW_GLYPHS = ("\u21c4",)
+_WHOLE_TASK = re.compile(r"\u21c4 whole-task (?:off \((?:switch|no delegate)\)|on, no delegate|[a-z,]+)")
 
 
 _SEP = re.compile(" (?:\x1b\\[[0-9;]*m)*\u00b7(?:\x1b\\[[0-9;]*m)* ")      # " · ", coloured or not
@@ -157,7 +160,7 @@ def _ledger_fragments(line: str) -> dict:
 
 
 def _without_ledger_fragments(line: str) -> list:
-    return [f for f in _fragments(line) if not _is_ledger(f)]
+    return [f for f in _fragments(line) if not _is_ledger(f) and not _ANSI.sub("", f).startswith(_NEW_GLYPHS)]
 
 
 def _run(script: Path, home: Path, extra: dict, stdin: dict) -> subprocess.CompletedProcess:
@@ -202,6 +205,10 @@ def test_default_output_matches_the_pre_273_script(tmp_path, name):
     # come from the ledger and print their n and window. Everything else stays byte-identical.
     assert _without_ledger_fragments(b.stdout) == _without_ledger_fragments(a.stdout), (
         f"{name}:\n pre-273: {a.stdout!r}\n now:     {b.stdout!r}")
+    for frag in _fragments(b.stdout):  # the whole-task fragment, when the segment ran, is one of its known forms
+        plain = _ANSI.sub("", frag).strip()
+        if plain.startswith(_NEW_GLYPHS):
+            assert _WHOLE_TASK.fullmatch(plain), (name, plain)
     old_f, new_f = _ledger_fragments(a.stdout), _ledger_fragments(b.stdout)
     if "\U0001f4b0" in old_f:     # money: the same figure, now with its window and n
         assert old_f["\U0001f4b0"].rstrip(".") in new_f["\U0001f4b0"], (old_f, new_f)

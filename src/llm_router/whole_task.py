@@ -225,9 +225,9 @@ def mark_quota_limited(name: str, text: str, now: float | None = None) -> float:
         data = _read_limits()
         data[name] = {"until": until, "reset_known": known, "at": now, "reason": (text or "").strip()[:200]}
         path = _limits_path()
-        state_files.private_dir(path.parent)
         tmp = path.with_suffix(f".{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(data), encoding="utf-8")
+        with state_files.open_private(tmp, "w", encoding="utf-8") as fh:  # 0600, dir 0700
+            fh.write(json.dumps(data))
         os.replace(tmp, path)
     except Exception:  # noqa: BLE001 -- the in-process cache below still holds the mark
         pass
