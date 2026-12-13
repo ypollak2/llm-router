@@ -43,6 +43,8 @@ values stripped of control characters (a value is data to print, never to run)::
                                            absent when unknown, and the script then prints the old line)
     proxy_down
     health=ok|degraded|idle|down
+    wt=on:<delegates>|on:none|off:switch|off:none
+                                           (whole-task delegation, ``whole_task.statusline_value``: file reads only)
     last  last_stale=0|1  last_tok
 
 A key that is absent or empty is a segment that is not shown, exactly as before;
@@ -683,6 +685,19 @@ def last_route_segment(state: str, now: float) -> dict[str, str]:
     return out
 
 
+_WT_VALUE = re.compile(r"^(on|off):[a-z,]{1,40}$")
+
+
+def whole_task_segment() -> dict[str, str]:
+    """Whole-task delegation ON/OFF and the delegate(s). Needs ``llm_router``; absent, the segment is not shown."""
+    from llm_router import whole_task
+    from llm_router.env_loader import load_dotenv_files
+
+    load_dotenv_files()  # the switch may live in ~/.llm-router/.env, as for the CLI and the MCP server
+    value = whole_task.statusline_value()
+    return {"wt": value} if _WT_VALUE.match(value) else {}
+
+
 # ── assembly ─────────────────────────────────────────────────────────────────
 
 
@@ -699,6 +714,7 @@ def compute(state: str, transcript: str, model_id: str, env: dict[str, str] | No
         lambda: proxy_segment(state),
         lambda: {"health": health_segment(state, now, env)},
         lambda: last_route_segment(state, now),
+        whole_task_segment,
     )
     for part in parts:
         try:

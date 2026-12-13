@@ -339,14 +339,14 @@ s_ctx_human="" s_ctx_pct="" s_money="" s_mix_local="" s_mix_paid="" s_proxy_down
 s_mix_sub="" s_mix_unc="" s_mix_n="" s_mix_win="" s_money_n="" s_money_win="" s_helper_n="" s_money_unit=""
 s_mix_claude="" s_mix_other="" s_mix_cover=""
 s_money_m="" s_money_m_n=""
-s_health="" s_last="" s_last_stale="" s_last_tok=""
+s_health="" s_last="" s_last_stale="" s_last_tok="" s_wt=""
 _seg_load() {
     s_v="" s_written="" s_usage="" s_session_pct="" s_weekly_pct="" s_usage_stale="" s_reset=""
     s_ctx_human="" s_ctx_pct="" s_money="" s_mix_local="" s_mix_paid="" s_proxy_down=""
     s_mix_sub="" s_mix_unc="" s_mix_n="" s_mix_win="" s_money_n="" s_money_win="" s_helper_n="" s_money_unit=""
     s_mix_claude="" s_mix_other="" s_mix_cover=""
     s_money_m="" s_money_m_n=""
-    s_health="" s_last="" s_last_stale="" s_last_tok=""
+    s_health="" s_last="" s_last_stale="" s_last_tok="" s_wt=""
     [ -r "$_seg_file" ] || return 1
     local k v
     while IFS='=' read -r k v || [ -n "$k" ]; do
@@ -359,7 +359,7 @@ _seg_load() {
             mix_local) s_mix_local="$v" ;;       mix_paid) s_mix_paid="$v" ;;
             proxy_down) s_proxy_down="$v" ;;     health) s_health="$v" ;;
             last) s_last="$v" ;;                 last_stale) s_last_stale="$v" ;;
-            last_tok) s_last_tok="$v" ;;
+            last_tok) s_last_tok="$v" ;;          wt) s_wt="$v" ;;
             mix_sub) s_mix_sub="$v" ;;           mix_unc) s_mix_unc="$v" ;;
             mix_n) s_mix_n="$v" ;;               mix_win) s_mix_win="$v" ;;
             mix_claude) s_mix_claude="$v" ;;     mix_other) s_mix_other="$v" ;;
@@ -389,6 +389,8 @@ _seg_load() {
     _seg_int "$s_money_m_n" 9;   s_money_m_n="$_n"
     _seg_int "$s_helper_n" 9;    s_helper_n="$_n"
     case "$s_money_unit" in steps|calls) ;; *) s_money_unit="calls" ;; esac
+    # Printed, so only its own shape passes: on:/off: then lower-case names and commas.
+    case "$s_wt" in on:*[!a-z,]*|off:*[!a-z,]*) s_wt="" ;; on:?*|off:?*) ;; *) s_wt="" ;; esac
     # A window label is printed, so only the ledger's own names pass (data, never code).
     case "$s_mix_win" in session|session~) ;; *) s_mix_win="" ;; esac
     case "$s_money_win" in today|session|24h|7d|month|lifetime) ;; *) s_money_win="" ;; esac
@@ -533,13 +535,26 @@ if [ -n "$s_mix_local" ] && [ -n "$s_mix_sub" ] && [ -n "$s_mix_paid" ] \
     parts+=("⚖ ${_mixc}${_mixb}${_mixu}·${s_mix_win}${_RESET} ${_DIM}${_mixn}${_RESET}")
 fi
 
+# ── ⇄ Whole-task delegation (whole_task.statusline_value, owner decision 2026-12-13) ──
+# A suffix on the mode segment, not a segment of its own: a separate "⇄ whole-task …" segment pushed the directory,
+# context and last route off a 120-column row (CI, state "session json cwd/ctx/1m"). ON names the delegate(s);
+# "⇄ off" when the switch turned it off; nothing when it is off only for want of a usable delegate. Which providers
+# are connected / not connected / quota-limited, and why: `llm-router status`.
+case "$s_wt" in
+    on:none)    _wt_sfx=" ${_YELLOW}⇄ on, no delegate${_RESET}" ;;
+    on:*)       _wt_sfx=" ${_GREEN}⇄ ${s_wt#on:}${_RESET}" ;;
+    off:switch) _wt_sfx=" ${_DIM}⇄ off${_RESET}" ;;
+    *)          _wt_sfx="" ;;
+esac
+
 # ── 🛡 Enforce mode ──────────────────────────────────────────────────────────
 enforce="${LLM_ROUTER_ENFORCE:-smart}"
 case "$enforce" in
-    hard|on)        parts+=("🛡  ${_RED}enforce${_RESET}") ;;
-    soft|suggest)   parts+=("🛡  ${_YELLOW}suggest${_RESET}") ;;
-    off|observe|shadow) parts+=("🛡  ${_DIM}shadow${_RESET}") ;;
-    smart|advise)   parts+=("🛡  ${_SKY}smart${_RESET}") ;;
+    hard|on)        parts+=("🛡  ${_RED}enforce${_RESET}${_wt_sfx}") ;;
+    soft|suggest)   parts+=("🛡  ${_YELLOW}suggest${_RESET}${_wt_sfx}") ;;
+    off|observe|shadow) parts+=("🛡  ${_DIM}shadow${_RESET}${_wt_sfx}") ;;
+    smart|advise)   parts+=("🛡  ${_SKY}smart${_RESET}${_wt_sfx}") ;;
+    *)              [ -n "$_wt_sfx" ] && parts+=("🛡 ${_wt_sfx}") ;;
 esac
 
 # ── 🔌 Proxy-default down (llm-router install --proxy-default) ──────────────

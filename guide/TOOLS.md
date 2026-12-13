@@ -14,7 +14,8 @@ Complete documentation of all 68 MCP tools provided by llm-router for Claude Cod
 >
 > **Counts**: 68 is the full surface (`LLM_ROUTER_SLIM=off`); 12 is the default. These are not in either
 > number and register only when switched on: `web_search` (`LLM_ROUTER_WEB_SEARCH`), `llm_text_job`
-> (`LLM_ROUTER_LOCAL_TEXT_JOBS`, or a switched-on Ollama lane), the `llm_fs_*` tools (`LLM_ROUTER_FS_TOOLS`), the
+> (`LLM_ROUTER_LOCAL_TEXT_JOBS`, or a switched-on Ollama lane), `llm_whole_task` (`LLM_ROUTER_WHOLE_TASK`, default
+> auto: listed when a subscription delegate is connected; see below), the `llm_fs_*` tools (`LLM_ROUTER_FS_TOOLS`), the
 > `agoragentic_*` tools (`LLM_ROUTER_AGORAGENTIC`), and the push tools `llm_team_push` (`LLM_ROUTER_TEAM_ENDPOINT`)
 > and `llm_digest` (`LLM_ROUTER_WEBHOOK_URL` or the team endpoint). A running server can so list more than 12 by default.
 > `tests/test_ux_mcp_doc_polish.py` checks these numbers against the registry.
@@ -809,16 +810,68 @@ llm_orchestrate(
 
 ---
 
-## Opt-in: whole task to Codex (`LLM_ROUTER_CODEX_WHOLE_TASK=1`)
+## Whole-task delegation (`llm_whole_task`, `LLM_ROUTER_WHOLE_TASK`, default auto)
 
-Off by default; a Python entry point (`llm_router.codex_whole_task.maybe_run_whole_task`), not a CLI switch. Codex does the whole task, up to 2 FIX rounds go back to it, and a reviewer callable you supply judges the result. The review fails closed: the code itself runs your visible test command (subprocess in the task cwd, with a timeout) and gives the reviewer the real result. Approval counts only if that run exited 0 and the reviewer approved. No test command, a timeout, or an exception from the test runner or the reviewer means not approved.
+Owner decision of 2026-12-13: whole-task delegation is ON by default for whoever has a subscription agent connected,
+with the same rules for every subscription. `llm-router status` shows the table of what is connected (Codex, Gemini
+CLI, Claude, Copilot, Ollama: connected / not connected / quota-limited, with the reason) and whether delegation is ON
+or OFF and why. The status line adds `⇄ codex` to the mode segment while ON (`🛡  smart ⇄ codex`) and `⇄ off` when
+the switch is off; when it is off only because no delegate is usable it adds nothing (a segment of its own pushed
+the directory and context segments off a 120-column row), and `llm-router status` says why.
 
-What the evidence supports (CONDENSE study of 2026-12-12, REPORT.md section 1b):
+**The switch.** `LLM_ROUTER_WHOLE_TASK=auto` (the default) is ON when at least one delegate is connected, healthy and
+not quota-limited, and OFF otherwise. `on` forces it on (a call with no usable delegate falls back). **`off` turns it
+off and always wins.** `LLM_ROUTER_CODEX_WHOLE_TASK` (the old Codex-only flag) still works as an alias: a true value
+means `on`, any other non-empty value means `off`. Precedence: an off in either variable wins; then
+`LLM_ROUTER_WHOLE_TASK=on`; an unrecognised `LLM_ROUTER_WHOLE_TASK` value counts as off; then the alias; then auto.
 
-- n = 29 paired tasks x 1 repeat (30 run, 1 excluded as contaminated). Verdict at the strict cloud bar: NO EFFECT, not proven.
-- Claude $ -58%, Claude only; Codex quota use is not counted in that figure. Pass rate -6.9 pts [95% CI -17.2, 0]; 3.4x wall time; the Codex 5-hour quota binds.
+**Who can be a delegate.** Codex (ChatGPT login) and Gemini CLI (Google login). Claude is the host and the reviewer.
+Copilot is shown but the router has no non-interactive runner for it. Local models are shown but are never a
+whole-task delegate: local whole tasks measured -70 pts (FoD-1). An API-key login is not a subscription and does not
+count.
+
+**Detection** reads files only, no model call and no CLI probe: `seats.json` (written by session start, the MCP
+server's discovery rescan, `install` and `doctor`), the runner's own binary lookup, the provider reset benches, the
+Codex meter (the D-373 reserve) and the tool's own quota marks. It is cached for 60 s and never raises. A provider limit
+reported by the delegate CLI itself (5-hour or weekly limit, 429, "usage limit", quota exhausted; never the agent's own
+answer or a timeout's partial output) ends that call at once as `fallback`
+and marks the delegate quota-limited until its reported reset (or 30 minutes when none is given), which turns `auto`
+OFF while no other delegate is usable.
+
+**The tool.** `llm_whole_task(task, test_command, cwd, provider="")` is listed only while delegation is ON when the
+MCP server starts (reconnect with `/mcp` after a change). It makes a temporary `git worktree` of `HEAD` outside your
+tree (your working tree is never written; uncommitted and untracked files are not in the copy, and the answer says when
+there were some), runs the delegate there with a hard timeout, takes the diff, and then runs `test_command` itself (no
+shell, with a timeout). Gitignored things such as a `.venv` or `node_modules` are not in the copy, and an editable
+install can make the tests import your original tree instead of the copy: write a test command that tests the copy
+(for example `env PYTHONPATH=src python -m pytest tests/test_x.py -q`). It returns JSON with `status`:
+
+- `candidate`: the router's own test run exited 0. The patch is in `patch`; Claude reviews it and applies it with
+  `git apply`. It is a proposal, not a finished task.
+- `rejected`: the tests failed or timed out, the test runner raised, the delegate changed nothing, or the patch is too
+  large (over 60,000 characters). Claude does the task itself.
+- `fallback`: nothing ran (switched off, no usable delegate, quota limit, no test command, not a git repository, the
+  delegate failed or timed out). Claude does the task itself.
+
+A failing, timed-out or crashing test run can never become `candidate`. Every call writes one row (no prompt text) to
+`whole_task_outcomes.jsonl` in the state directory. Gemini runs with `--approval-mode auto_edit --skip-trust` (edit
+tools only, no shell), verified with `gemini --help` of Gemini CLI 0.73.0; an older CLI without those flags fails and
+the call falls back.
+
+**What the evidence supports** (CONDENSE study of 2026-12-12, REPORT.md section 1b; Codex only):
+
+- n = 29 paired tasks x 1 repeat (30 run, 1 excluded as contaminated). Verdict at the strict cloud bar (-10): NO
+  EFFECT, not proven.
+- Claude $ -58%, Claude only; Codex quota use is not counted in that figure. Pass rate -6.9 pts [95% CI -17.2, 0];
+  3.4x wall time; the Codex 5-hour quota binds.
 - The Claude review added no detectable quality over Codex alone: +3.4 pts [-6.9, 13.9].
-- REPORT.md says to re-test before any default. The code-run, fail-closed test execution is new and was not measured.
+- REPORT.md said to re-test before any default; the default is the owner's decision, not a new measurement. The
+  tool's isolated copy and code-run test gate are new and not measured. Gemini whole tasks are not measured at all.
+
+**Switch it off:** `LLM_ROUTER_WHOLE_TASK=off` in the MCP server's environment, then reconnect.
+
+The Python entry point `llm_router.codex_whole_task.maybe_run_whole_task` (Codex, an injected reviewer, up to 2 FIX
+rounds, the same fail-closed test gate) follows the same switch.
 
 ---
 
