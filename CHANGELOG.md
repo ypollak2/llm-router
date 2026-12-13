@@ -12,6 +12,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [16.7.0] - 2026-12-13
+
+### Changed
+- Whole-task delegation is ON by default for whoever has a subscription agent connected (owner decision 2026-12-13). `LLM_ROUTER_WHOLE_TASK=on|off|auto`, default `auto`: ON when Codex or Gemini CLI is connected, healthy and within quota; `off` always wins; `LLM_ROUTER_CODEX_WHOLE_TASK` remains as an alias. New MCP tool `llm_whole_task(task, test_command, cwd)`, listed only while delegation is ON: the delegate works in a temporary git worktree, the router runs the test command itself, and only an exit-0 run returns `candidate` (a patch for Claude to review); otherwise `rejected` or `fallback`, and Claude does the task. A provider limit ends the call at once and marks the delegate quota-limited. `llm-router status` and the status line show what is connected and whether delegation is ON and why. Evidence is unchanged and Codex-only: Claude $ -58% (Claude only), pass rate -6.9 pts [95% CI -17.2, 0], n = 29 paired tasks x 1, strict-bar verdict NO EFFECT / not proven, 3.4x wall time (CONDENSE study 2026-12-12). Switch off with `LLM_ROUTER_WHOLE_TASK=off`.
+
+### Fixed
+- `llm_text_job` is listed with `LLM_ROUTER_LOCAL_TEXT_JOBS` unset only when a passed local-check lane is usable now for at least one job (the same `passed_lane_available` test each call applies). Before, a lane that was merely switched on listed it, even with a stale pass (model re-pulled, digest changed) or a failed grade, so every call fell back. `=1` still lists it; `=0` or an unrecognised value still hides it.
+
 ## [16.6.0] - 2026-12-13
 
 ### Added
