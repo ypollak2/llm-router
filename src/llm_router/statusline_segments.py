@@ -691,7 +691,9 @@ _WT_VALUE = re.compile(r"^(on|off):[a-z,]{1,40}$")
 def whole_task_segment() -> dict[str, str]:
     """Whole-task delegation ON/OFF and the delegate(s). Needs ``llm_router``; absent, the segment is not shown."""
     from llm_router import whole_task
+    from llm_router.env_loader import load_dotenv_files
 
+    load_dotenv_files()  # the switch may live in ~/.llm-router/.env, as for the CLI and the MCP server
     value = whole_task.statusline_value()
     return {"wt": value} if _WT_VALUE.match(value) else {}
 

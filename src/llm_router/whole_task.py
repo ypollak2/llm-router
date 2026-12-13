@@ -18,8 +18,8 @@ is not. This module is that one code path:
   ``auto`` is ON iff at least one delegate is connected, healthy and not quota-limited. ``on`` forces ON (the tool is
   listed; with no usable delegate a call falls back). An explicit off always wins, from either variable. The old
   ``LLM_ROUTER_CODEX_WHOLE_TASK`` is a back-compat alias: a true value means ``on``, any other non-empty value means
-  ``off``; ``LLM_ROUTER_WHOLE_TASK`` wins over it except that an off in either wins over an on in the other. An
-  unrecognised ``LLM_ROUTER_WHOLE_TASK`` value is treated as off (fail closed) and said so.
+  ``off``. Precedence: an off in either variable; then ``LLM_ROUTER_WHOLE_TASK=on``; an unrecognised
+  ``LLM_ROUTER_WHOLE_TASK`` value (off, fail closed, and said so); then the alias; then auto.
 
 Evidence (CONDENSE study of 2026-12-12, n = 29 paired tasks x 1, Codex only): Claude $ -58% (Claude only, Codex quota
 not counted), pass rate -6.9 pts [95% CI -17.2, 0], strict-bar verdict NO EFFECT / not proven, review +3.4 pts
@@ -88,10 +88,13 @@ def read_switch() -> Switch:
 
 @dataclass(frozen=True)
 class DelegateRun:
-    """What a delegate's run returned. ``ok`` is the CLI's own success, never a verdict on the work."""
+    """What a delegate's run returned. ``ok`` is the CLI's own success, never a verdict on the work. ``limit_text`` is
+    the CLI's own error report (never the agent's answer or a timeout's partial output): the only text read for a
+    provider-limit message, so a task ABOUT rate limits cannot mark its delegate quota-limited."""
     ok: bool
     output: str
     reason_code: str = ""
+    limit_text: str = ""
 
 
 Runner = Callable[[str, str, float], Awaitable[DelegateRun]]  # (prompt, cwd, timeout_s)
@@ -129,7 +132,9 @@ async def _codex_run(prompt: str, cwd: str, timeout_s: float) -> DelegateRun:
         return DelegateRun(False, str(refusal), "secret_refused")
     res = await run_codex(prompt, working_dir=cwd, timeout=int(timeout_s), sandbox="workspace-write",
                           caller="codex_whole_task")
-    return DelegateRun(res.success, res.content, res.reason_code or "")
+    # cli_error: Codex's own error events (a usage limit arrives as these); empty_completion: no answer, only CLI noise
+    limit = res.content if res.reason_code in ("cli_error", "empty_completion") else ""
+    return DelegateRun(res.success, res.content, res.reason_code or "", limit)
 
 
 #: Verified with ``gemini --help`` of Gemini CLI 0.73.0: ``--approval-mode auto_edit`` auto-approves edit tools only
@@ -147,7 +152,8 @@ async def _gemini_run(prompt: str, cwd: str, timeout_s: float) -> DelegateRun:
     except local_privacy.SecretLocalOnlyRefused as refusal:
         return DelegateRun(False, str(refusal), "secret_refused")
     res = await run_gemini_cli(prompt, working_dir=cwd, timeout=int(timeout_s), extra_args=GEMINI_WHOLE_TASK_ARGS)
-    return DelegateRun(res.success, res.content, "" if res.success else f"exit_{res.exit_code}")
+    limit = res.content if res.exit_code not in (0, 124) else ""  # 124 is a timeout: its text is partial output
+    return DelegateRun(res.success, res.content, "" if res.success else f"exit_{res.exit_code}", limit)
 
 
 @dataclass(frozen=True)

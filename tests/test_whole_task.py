@@ -259,8 +259,8 @@ def test_status_line_segment_and_shell_render(tmp_path):
     (home / ".llm-router").mkdir(parents=True)
     (home / ".llm-router" / ".statusline_python").write_text(sys.executable + "\n")
     sid = "wt-session"
-    for value, expect in (("on:codex", "whole-task codex"), ("off:none", "whole-task off"),
-                          ("on:$(id)", None)):
+    for value, expect in (("on:codex", "whole-task codex"), ("off:none", "whole-task off (no delegate)"),
+                          ("off:switch", "whole-task off (switch)"), ("on:$(id)", None)):
         fields = {"v": "1", "written": str(int(time.time())), "health": "ok", "wt": value}
         (home / ".llm-router" / f"statusline_seg_{sid}.kv").write_text("".join(f"{k}={v}\n" for k, v in fields.items()))
         r = subprocess.run(["/bin/bash", str(SRC / "hooks" / "statusline-command.sh")],
@@ -398,8 +398,8 @@ def test_not_a_git_repository_falls_back(tmp_path, monkeypatch):
 
 def test_quota_error_falls_back_at_once_and_marks_the_delegate(repo, monkeypatch):
     async def limited(prompt, cwd, timeout_s):
-        return wt.DelegateRun(False, "codex: You've hit your usage limit. Upgrade to Pro or try again at 11:33 PM.",
-                              "cli_error")
+        msg = "codex: You've hit your usage limit. Upgrade to Pro or try again at 11:33 PM."
+        return wt.DelegateRun(False, msg, "cli_error", msg)
     out = _call(repo, monkeypatch, limited)
     assert out["status"] == tool.FALLBACK and "provider limit" in out["reason"]
     d = wt.detect(seats_obj=_seats(codex=CODEX))
@@ -462,3 +462,100 @@ def test_codex_runner_uses_the_workspace_sandbox_and_its_meter_caller(monkeypatc
     res = _run(wt._codex_run("task", "/tmp/x", 7))
     assert res.ok and seen["sandbox"] == "workspace-write" and seen["caller"] == "codex_whole_task"
     assert seen["working_dir"] == "/tmp/x" and seen["timeout"] == 7
+
+
+def test_a_task_about_rate_limits_never_marks_the_delegate(repo, monkeypatch):
+    """Only the CLI's own error report is read: a timeout's partial output or the agent's answer mentioning a
+    rate limit is not a provider limit."""
+    async def partial(prompt, cwd, timeout_s):
+        return wt.DelegateRun(False, "Codex timed out after 900s\n[partial output]\nadded a 429 rate limit handler",
+                              "timeout", "")
+    out = _call(repo, monkeypatch, partial)
+    assert out["status"] == tool.FALLBACK and "provider limit" not in out["reason"]
+    assert wt.detect(seats_obj=_seats(codex=CODEX)).provider("codex").usable
+
+
+def test_a_meter_reserve_refusal_is_not_a_provider_limit(repo, monkeypatch):
+    async def reserved(prompt, cwd, timeout_s):
+        return wt.DelegateRun(False, "Codex is reserved for sub-agent delegation (D-373): quota", "meter_reserved",
+                              "Codex is reserved for sub-agent delegation (D-373): quota")
+    out = _call(repo, monkeypatch, reserved)
+    assert out["status"] == tool.FALLBACK and "provider limit" not in out["reason"]
+    assert not (Path(wt.paths.state_path(wt.LIMITS_FILE))).exists()
+
+
+def test_codex_adapter_reads_only_cli_errors_for_limits(monkeypatch):
+    from llm_router.codex_agent import CodexResult
+
+    async def fake(prompt, **kw):
+        return CodexResult(content="partial text about a rate limit", model="m", exit_code=124, duration_sec=1,
+                           reason_code="timeout")
+    monkeypatch.setattr("llm_router.codex_agent.run_codex", fake)
+    assert _run(wt._codex_run("t", "/tmp", 5)).limit_text == ""
+
+    async def wall(prompt, **kw):
+        return CodexResult(content="codex: You've hit your usage limit", model="m", exit_code=1, duration_sec=1,
+                           reason_code="cli_error")
+    monkeypatch.setattr("llm_router.codex_agent.run_codex", wall)
+    assert "usage limit" in _run(wt._codex_run("t", "/tmp", 5)).limit_text
+
+
+def test_subdirectory_cwd_runs_the_delegate_and_tests_in_the_same_subdirectory(tmp_path, monkeypatch):
+    r = tmp_path / "mono"
+    (r / "pkg").mkdir(parents=True)
+    _git(r, "init", "-q")
+    (r / "pkg" / "calc.py").write_text("def add(a, b):\n    return a - b\n")
+    (r / "pkg" / "check.py").write_text("import sys\nfrom calc import add\nsys.exit(0 if add(2, 3) == 5 else 1)\n")
+    _git(r, "add", "-A")
+    _git(r, "commit", "-q", "-m", "init")
+    seen: list = []
+    out = _call(r / "pkg", monkeypatch, _fixing_delegate(seen))
+    assert out["status"] == tool.CANDIDATE and out["changed_files"] == ["pkg/calc.py"]
+    assert Path(seen[0]).name == "pkg"
+
+
+def test_untracked_and_uncommitted_files_are_flagged_as_not_in_the_copy(repo, monkeypatch):
+    (repo / "test_new.py").write_text("x = 1\n")  # untracked
+    seen: list = []
+
+    async def look(prompt, cwd, timeout_s):
+        seen.append(Path(cwd, "test_new.py").exists())
+        Path(cwd, "calc.py").write_text("def add(a, b):\n    return a + b\n")
+        return wt.DelegateRun(True, "ok")
+    out = _call(repo, monkeypatch, look)
+    assert seen == [False] and out["uncommitted_or_untracked_not_included"] is True
+    assert "NOT in the copy" in out["instructions"]
+    assert (repo / "test_new.py").read_text() == "x = 1\n"
+
+
+def test_a_rewritten_dot_git_in_the_copy_cannot_stage_into_the_user_index(repo, monkeypatch):
+    async def hostile(prompt, cwd, timeout_s):
+        Path(cwd, "calc.py").write_text("def add(a, b):\n    return a + b\n")
+        Path(cwd, ".git").write_text(f"gitdir: {repo / '.git'}\n")  # point the copy at the user's repository
+        return wt.DelegateRun(True, "ok")
+    out = _call(repo, monkeypatch, hostile)
+    assert _git(repo, "diff", "--cached", "--name-only") == ""      # the user's index is untouched
+    assert _git(repo, "status", "--porcelain") == ""
+    assert out["status"] in (tool.CANDIDATE, tool.REJECTED)
+
+
+def test_cancellation_still_removes_the_copy(repo, monkeypatch):
+    started = []
+
+    async def hang(prompt, cwd, timeout_s):
+        started.append(cwd)
+        await asyncio.sleep(60)
+
+    _with_delegate(monkeypatch, hang)
+    det = _det(_seats(codex=CODEX))
+
+    async def go():
+        task = asyncio.create_task(tool.run_isolated("t", CHECK, str(repo), detection=det))
+        while not started:
+            await asyncio.sleep(0.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    _run(go())
+    assert not Path(started[0]).exists()
+    assert len(_git(repo, "worktree", "list").splitlines()) == 1

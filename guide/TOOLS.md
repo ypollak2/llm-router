@@ -815,7 +815,8 @@ llm_orchestrate(
 Owner decision of 2026-12-13: whole-task delegation is ON by default for whoever has a subscription agent connected,
 with the same rules for every subscription. `llm-router status` shows the table of what is connected (Codex, Gemini
 CLI, Claude, Copilot, Ollama: connected / not connected / quota-limited, with the reason) and whether delegation is ON
-or OFF and why; the status line shows `⇄ whole-task codex` or `⇄ whole-task off`.
+or OFF and why; the status line shows `⇄ whole-task codex`, `⇄ whole-task off (switch)` or
+`⇄ whole-task off (no delegate)`.
 
 **The switch.** `LLM_ROUTER_WHOLE_TASK=auto` (the default) is ON when at least one delegate is connected, healthy and
 not quota-limited, and OFF otherwise. `on` forces it on (a call with no usable delegate falls back). **`off` turns it
@@ -831,20 +832,23 @@ count.
 **Detection** reads files only, no model call and no CLI probe: `seats.json` (written by session start, the MCP
 server's discovery rescan, `install` and `doctor`), the runner's own binary lookup, the provider reset benches, the
 Codex meter (the D-373 reserve) and the tool's own quota marks. It is cached for 60 s and never raises. A provider limit
-seen by the tool (5-hour or weekly limit, 429, "usage limit", quota exhausted) ends that call at once as `fallback`
+reported by the delegate CLI itself (5-hour or weekly limit, 429, "usage limit", quota exhausted; never the agent's own
+answer or a timeout's partial output) ends that call at once as `fallback`
 and marks the delegate quota-limited until its reported reset (or 30 minutes when none is given), which turns `auto`
 OFF while no other delegate is usable.
 
 **The tool.** `llm_whole_task(task, test_command, cwd, provider="")` is listed only while delegation is ON when the
 MCP server starts (reconnect with `/mcp` after a change). It makes a temporary `git worktree` of `HEAD` outside your
-tree (your working tree is never written; uncommitted changes are not in the copy), runs the delegate there with a hard
-timeout, takes the diff, and then runs `test_command` itself (no shell, with a timeout). It returns JSON with
-`status`:
+tree (your working tree is never written; uncommitted and untracked files are not in the copy, and the answer says when
+there were some), runs the delegate there with a hard timeout, takes the diff, and then runs `test_command` itself (no
+shell, with a timeout). Gitignored things such as a `.venv` or `node_modules` are not in the copy, and an editable
+install can make the tests import your original tree instead of the copy: write a test command that tests the copy
+(for example `env PYTHONPATH=src python -m pytest tests/test_x.py -q`). It returns JSON with `status`:
 
 - `candidate`: the router's own test run exited 0. The patch is in `patch`; Claude reviews it and applies it with
   `git apply`. It is a proposal, not a finished task.
 - `rejected`: the tests failed or timed out, the test runner raised, the delegate changed nothing, or the patch is too
-  large. Claude does the task itself.
+  large (over 60,000 characters). Claude does the task itself.
 - `fallback`: nothing ran (switched off, no usable delegate, quota limit, no test command, not a git repository, the
   delegate failed or timed out). Claude does the task itself.
 

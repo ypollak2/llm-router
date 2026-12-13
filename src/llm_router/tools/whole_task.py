@@ -49,12 +49,33 @@ _DO_IT_YOURSELF = "Do the task yourself; nothing from this call is usable."
 
 
 def _git(cwd: str | Path, *args: str, timeout: float = GIT_TIMEOUT_S) -> subprocess.CompletedProcess | None:
-    """git with the repository's hooks switched off (a checkout must not run the user's post-checkout hook)."""
+    """git with the repository's hooks and fsmonitor switched off (a checkout must not run the user's hooks)."""
     try:
-        return subprocess.run(["git", "-c", "core.hooksPath=/dev/null", *args], cwd=str(cwd), capture_output=True,
-                              text=True, timeout=timeout, stdin=subprocess.DEVNULL, check=False)
+        return subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", *args],
+                              cwd=str(cwd), capture_output=True, text=True, timeout=timeout,
+                              stdin=subprocess.DEVNULL, check=False)
     except (OSError, subprocess.SubprocessError):
         return None
+
+
+def _preflight(cwd: str) -> tuple[str, str, bool, Path | None] | str:
+    """(repo root, HEAD sha, uncommitted-or-untracked?, cwd relative to the root) or the reason it cannot be copied."""
+    try:
+        here = Path(cwd).resolve()
+        if not here.is_dir():
+            return f"cwd is not a directory ({cwd})"
+        top = _git(here, "rev-parse", "--show-toplevel")
+        if top is None or top.returncode != 0:
+            return f"cwd is not a git repository ({cwd}); the isolated copy needs one"
+        root = Path(top.stdout.strip()).resolve()
+        base = _git(root, "rev-parse", "HEAD")
+        if base is None or base.returncode != 0:
+            return "the repository has no commit to copy"
+        dirty = _git(root, "status", "--porcelain")
+        sub = here.relative_to(root) if here != root else None
+        return str(root), base.stdout.strip(), bool(dirty and dirty.stdout.strip()), sub
+    except (OSError, ValueError) as exc:
+        return f"cannot inspect cwd ({type(exc).__name__})"
 
 
 def _prompt(task: str, test_command: str) -> str:
@@ -98,7 +119,7 @@ async def run_isolated(task: str, test_command: str, cwd: str, *, provider: str 
                        detection: wt.Detection | None = None, test_runner=None) -> str:
     """The tool's body. ``detection`` / ``test_runner`` are injectable for tests; the delegate is the adapter's ``run``."""
     started = time.monotonic()
-    det = detection or wt.detect()
+    det = detection or await asyncio.to_thread(wt.detect)  # file reads (the Codex meter tails rollouts): off the loop
     if not det.decision.on:
         return _answer(FALLBACK, "none", f"whole-task delegation is OFF: {det.decision.reason}", started)
     if not (task or "").strip():
@@ -110,29 +131,28 @@ async def run_isolated(task: str, test_command: str, cwd: str, *, provider: str 
     if not argv:
         return _answer(FALLBACK, "none", "no runnable test_command: without one nothing can be verified, so no "
                        "delegate was started", started)
-    top = _git(cwd, "rev-parse", "--show-toplevel") if Path(cwd).is_dir() else None
-    if top is None or top.returncode != 0:
-        return _answer(FALLBACK, "none", f"cwd is not a git repository ({cwd}); the isolated copy needs one", started)
-    root = top.stdout.strip()
+    pre = await asyncio.to_thread(_preflight, cwd)
+    if isinstance(pre, str):
+        return _answer(FALLBACK, "none", pre, started)
+    root, base_sha, dirty_note, sub = pre
     adapter, why = _pick(det, provider)
     if adapter is None:
         return _answer(FALLBACK, provider or "none", why, started)
-    base = _git(root, "rev-parse", "HEAD")
-    if base is None or base.returncode != 0:
-        return _answer(FALLBACK, adapter.name, "the repository has no commit to copy", started)
-    base_sha = base.stdout.strip()
-    dirty = _git(root, "status", "--porcelain", "--untracked-files=no")
-    dirty_note = bool(dirty and dirty.stdout.strip())
-    sub = Path(cwd).resolve().relative_to(Path(root).resolve()) if Path(cwd).resolve() != Path(root).resolve() else None
     scratch = Path(tempfile.mkdtemp(prefix="llm-router-whole-task-"))
     copy = scratch / "wt"
     common = {"base_sha": base_sha, "isolated": True,
-              "uncommitted_changes_not_included": dirty_note}
+              "uncommitted_or_untracked_not_included": dirty_note}
     try:
         add = await asyncio.to_thread(_git, root, "worktree", "add", "--detach", str(copy), base_sha)
         if add is None or add.returncode != 0:
             return _answer(FALLBACK, adapter.name, "could not create the isolated worktree: "
                            + ((add.stderr or "").strip()[:200] if add else "git did not run"), started, **common)
+        gitdir = await asyncio.to_thread(_git, copy, "rev-parse", "--absolute-git-dir")
+        if gitdir is None or gitdir.returncode != 0:
+            return _answer(FALLBACK, adapter.name, "could not read the isolated worktree's git dir", started, **common)
+        # Recorded BEFORE the delegate runs: every later git call names it, so a rewritten .git file in the copy
+        # cannot point `git add -A` at the user's own index.
+        pinned = (f"--git-dir={gitdir.stdout.strip()}", f"--work-tree={copy}")
         work = copy / sub if sub else copy
         try:
             run = await asyncio.wait_for(adapter.run(_prompt(task, test_command), str(work), delegate_timeout_s),
@@ -143,17 +163,17 @@ async def run_isolated(task: str, test_command: str, cwd: str, *, provider: str 
         except Exception as exc:  # noqa: BLE001 -- a crashing delegate is a fallback, never a candidate
             return _answer(FALLBACK, adapter.name, f"delegate raised {type(exc).__name__}", started, **common)
         if not run.ok:
-            text = run.output or run.reason_code
-            if run.reason_code != "meter_reserved" and wt.looks_quota_limited(text):
-                until = wt.mark_quota_limited(adapter.name, text)
+            if run.reason_code != "meter_reserved" and wt.looks_quota_limited(run.limit_text):
+                until = wt.mark_quota_limited(adapter.name, run.limit_text)
                 return _answer(FALLBACK, adapter.name, f"{adapter.name} hit a provider limit; marked quota-limited "
-                               f"until {time.strftime('%H:%M', time.localtime(until))}: {text.strip()[:200]}",
-                               started, **common)
+                               f"until {time.strftime('%H:%M', time.localtime(until))}: "
+                               f"{run.limit_text.strip()[:200]}", started, **common)
+            text = run.output or run.reason_code
             return _answer(FALLBACK, adapter.name, f"delegate failed ({run.reason_code or 'error'}): "
                            f"{text.strip()[:300]}", started, **common)
-        staged = await asyncio.to_thread(_git, copy, "add", "-A")
-        diff = await asyncio.to_thread(_git, copy, "diff", "--cached", "--binary", base_sha)
-        names = await asyncio.to_thread(_git, copy, "diff", "--cached", "--name-only", base_sha)
+        staged = await asyncio.to_thread(_git, copy, *pinned, "add", "-A")
+        diff = await asyncio.to_thread(_git, copy, *pinned, "diff", "--cached", "--binary", base_sha)
+        names = await asyncio.to_thread(_git, copy, *pinned, "diff", "--cached", "--name-only", base_sha)
         if staged is None or diff is None or names is None or diff.returncode != 0:
             return _answer(REJECTED, adapter.name, "could not read the delegate's diff", started, **common)
         patch = diff.stdout
@@ -187,7 +207,8 @@ async def run_isolated(task: str, test_command: str, cwd: str, *, provider: str 
                              "applies. " if dirty_note else "")
                           + "If it is wrong, do the task yourself."))
     finally:
-        await asyncio.to_thread(_cleanup, root, copy, scratch)
+        # shielded: a cancelled call (MCP door deadline) still removes the copy before the cancel propagates
+        await asyncio.shield(asyncio.to_thread(_cleanup, root, copy, scratch))
 
 
 def _cleanup(root: str, copy: Path, scratch: Path) -> None:
@@ -210,7 +231,10 @@ async def llm_whole_task(task: str, test_command: str, cwd: str, provider: str =
         test_command: A command that exits 0 when the task is done (run without a shell, e.g.
             ``python -m pytest tests/test_x.py -q``; for env vars use ``env NAME=value cmd``). Required.
         cwd: The repository (or a directory inside it). It is copied with ``git worktree`` from HEAD; your working
-            tree is never written, and uncommitted changes are not in the copy.
+            tree is never written, and uncommitted or untracked files are not in the copy. Gitignored things (a
+            ``.venv``, ``node_modules``) are not there either, and an editable install may import your original tree
+            instead of the copy: give a test command that tests the copy (e.g. ``env PYTHONPATH=src python -m
+            pytest ...``).
         provider: Optional delegate name (``codex`` or ``gemini``); empty picks the first usable one.
 
     Returns:

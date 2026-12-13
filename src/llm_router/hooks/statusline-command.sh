@@ -564,11 +564,13 @@ case "$s_health" in
 esac
 
 # ── ⇄ Whole-task delegation (whole_task.statusline_value, owner decision 2026-12-13) ──
-# ON names the delegate(s); OFF says off. Which providers are connected and why: `llm-router status`.
+# ON names the delegate(s); OFF says whether the switch or the lack of a usable delegate turned it off. Which
+# providers are connected / not connected / quota-limited, and why: `llm-router status`.
 case "$s_wt" in
     on:none) parts+=("⇄ ${_YELLOW}whole-task on, no delegate${_RESET}") ;;
     on:*)    parts+=("⇄ ${_GREEN}whole-task ${s_wt#on:}${_RESET}") ;;
-    off:*)   parts+=("⇄ ${_DIM}whole-task off${_RESET}") ;;
+    off:switch) parts+=("⇄ ${_DIM}whole-task off (switch)${_RESET}") ;;
+    off:*)   parts+=("⇄ ${_DIM}whole-task off (no delegate)${_RESET}") ;;
 esac
 
 # ── 🔀 Last route (always shown) ─────────────────────────────────────────────
