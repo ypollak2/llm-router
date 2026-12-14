@@ -50,8 +50,88 @@ class Diag:
         self.maxgap = 0.0
         self.stop = threading.Event()
         self.t_start = time.monotonic()
+        self.sampling = False
+        self.samples: list = []
+        self.marks: list = []
         gc.callbacks.append(self._gc)
         threading.Thread(target=self._heartbeat, name="i4-diag-heartbeat", daemon=True).start()
+        threading.Thread(target=self._sampler, name="i4-diag-sampler", daemon=True).start()
+
+    def _sampler(self) -> None:
+        """Every 4 ms while a shadow test runs: where every other thread is (6 innermost frames)."""
+        me = threading.get_ident()
+        while not self.stop.wait(0.004):
+            if not self.sampling:
+                continue
+            now = time.monotonic()
+            names = {t.ident: t.name for t in threading.enumerate()}
+            snap = {}
+            for tid, frame in sys._current_frames().items():
+                name = names.get(tid, str(tid))
+                if tid == me or name == "i4-diag-heartbeat":
+                    continue
+                stack = []
+                while frame is not None and len(stack) < 6:
+                    code = frame.f_code
+                    stack.append(f"{os.path.basename(code.co_filename)}:{frame.f_lineno}:{code.co_name}")
+                    frame = frame.f_back
+                snap[name] = tuple(stack)
+            self.samples.append((now, snap))
+
+    def _runs(self, t0: float) -> list:
+        """Per thread: consecutive identical stacks merged; runs of 12 ms or more, in ms from ``t0``."""
+        out = []
+        cur: dict = {}
+        for now, snap in self.samples:
+            for name, stack in snap.items():
+                c = cur.get(name)
+                if c is not None and c[2] == stack:
+                    c[1] = now
+                else:
+                    if c is not None and c[1] - c[0] >= 0.012:
+                        out.append([name, round((c[0] - t0) * 1000), round((c[1] - t0) * 1000), list(c[2])])
+                    cur[name] = [now, now, stack]
+        for name, c in cur.items():
+            if c[1] - c[0] >= 0.012:
+                out.append([name, round((c[0] - t0) * 1000), round((c[1] - t0) * 1000), list(c[2])])
+        return sorted(out, key=lambda r: r[1])
+
+    def _patch(self) -> list:
+        """Timestamps of the steps of a shadow test, taken where the real test passes (nothing else changes)."""
+        from llm_router.proxy import local_mode, local_shadow
+        from llm_router.proxy import server as ps
+        from tests import test_proxy_local_shadow as T
+
+        undo = []
+
+        def wrap(owner, attr, label, is_async=False):
+            real = getattr(owner, attr)
+            if is_async:
+                async def spy(*a, **k):
+                    self.marks.append((label + ":in", time.monotonic(), threading.current_thread().name))
+                    try:
+                        return await real(*a, **k)
+                    finally:
+                        self.marks.append((label + ":out", time.monotonic(), threading.current_thread().name))
+            else:
+                def spy(*a, **k):
+                    self.marks.append((label + ":in", time.monotonic(), threading.current_thread().name))
+                    try:
+                        return real(*a, **k)
+                    finally:
+                        self.marks.append((label + ":out", time.monotonic(), threading.current_thread().name))
+            setattr(owner, attr, spy)
+            undo.append((owner, attr, real))
+
+        wrap(local_shadow.ShadowRunner, "submit", "submit")
+        wrap(local_shadow, "write_record", "write_record")
+        wrap(local_mode, "has_media", "has_media")
+        wrap(local_mode, "over_prompt_cap", "over_prompt_cap")
+        wrap(ps, "to_ollama", "to_ollama")
+        wrap(T.Upstream, "__call__", "upstream", is_async=True)
+        wrap(T.Backend, "complete", "backend", is_async=True)
+        wrap(T, "_post", "post", is_async=True)
+        return undo
 
     def _gc(self, phase, info) -> None:
         if phase == "start":
@@ -94,8 +174,23 @@ class Diag:
                 state = {"state_error": repr(exc)}
         self.cur = (item.nodeid, "call")
         self.maxgap = 0.0
+        deep = "test_proxy_local_shadow.py" in item.nodeid
+        undo: list = []
+        if deep:
+            self.samples, self.marks = [], []
+            try:
+                undo = self._patch()
+            except Exception as exc:  # noqa: BLE001 - a diagnostic never fails a test
+                state["patch_error"] = repr(exc)
+            self.sampling = True
         t0, c0 = time.monotonic(), time.process_time()
         yield
+        self.sampling = False
+        for owner, attr, real in undo:
+            setattr(owner, attr, real)
+        if deep:
+            state["marks"] = [[label, round((t - t0) * 1000, 1), thread] for label, t, thread in self.marks]
+            state["runs"] = self._runs(t0)
         if watched:
             self.lines.append({"k": "test", "node": item.nodeid, "t": round(t0 - self.t_start, 3),
                                "call_ms": round((time.monotonic() - t0) * 1000, 1),
