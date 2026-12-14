@@ -26,16 +26,17 @@ status: fixed in `fix/proxy-shadow-timing-robust` (test-only; production unaffec
   is set and before the clock starts. An install has the salt from its first request on, so the timed request is now the request
   that the tests name. No threshold, timeout or assertion changed. No product change.
 - **Known limit.** The product still creates the salt with an fsync on the event loop, once per install. That first request, and
-  each request waiting behind it, stalls for as long as the fsync takes (0.54 s seen on the runner). Left as is: owner decision.
+  each request waiting behind it, stalls for as long as the fsync takes (0.54 s in 1 run on the runner, 49230642492). Left as is: owner decision.
   Other tests that time the first request of a new home still pay it. With a 0.75 s fsync,
   `tests/test_proxy_okf_context.py::test_a_slow_attach_is_bounded_and_the_step_is_still_served` and
-  `::test_a_trim_that_cannot_get_a_thread_is_bounded_by_the_step_budget` fail at 6f095278 (`< 0.9`); both failed in run 49136708625
+  `::test_a_trim_that_cannot_get_a_thread_is_bounded_by_the_step_budget` fail at 6f095278 (`< 0.9`, 1 run of that file on a Mac); both failed in run 49136708625
   (1.257 s and 1.494 s) next to the shadow test. Not changed here.
 - **Rule.** A test that starts a clock before the first request of a new router home also times the one-off work of a new
   install. Do that work before the clock starts, or give it a test of its own. When a wall-clock test fails only on CI, sample the
   stack on CI before naming a cause: cold start and garbage collection were both plausible here, and both were wrong.
-- **Test.** The same two tests, one fresh serial pytest process per run (`-p no:xdist`), Python 3.13 unless stated; failed runs /
-  runs, before (6f095278) and after. As is: 0/200 and 0/200 (also 0/200 on 3.14, 0/100 on 3.11). With every `os.fsync` delayed by
+- **Test.** The same two tests of `tests/test_proxy_local_shadow.py`, one fresh serial pytest process per run (`-p no:xdist`),
+  Python 3.13 unless stated; failed runs / runs, before (6f095278) and after, on a Mac (numbers recorded in PR #1077).
+  As is: 0/200 and 0/200, n=200 runs each (also 0/200 on 3.14, 0/100 on 3.11). With every `os.fsync` delayed by
   0.25 s (the runner took 0.08-0.54 s): 50/50 (the parallel test, 0.252-0.260 s against 0.2) and 0/50. Delayed by 0.75 s: 50/50
   (both tests) and 0/50. Whole file with `-m timing` (6 tests): 0/50 and 0/50. With 30 busy processes on 15 cores: 0/100 and
   0/100; with the 0.25 s delay as well: 15/15 and 0/15.
