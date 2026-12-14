@@ -249,9 +249,6 @@ def pytest_configure(config):
     stops testing what it claims to test while still reporting green is the
     exact failure this audit keeps finding.
     """
-    from tests import _i4_diag  # TEMPORARY (SHADOW-TIMING-1 diagnostic; removed by the next commit)
-
-    _i4_diag.register(config)
     if os.environ.get("LLM_ROUTER_REQUIRE_WHEEL", "").strip().lower() not in ("1", "true", "yes", "on"):
         return
     import llm_router
