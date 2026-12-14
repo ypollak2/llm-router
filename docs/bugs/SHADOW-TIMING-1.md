@@ -18,7 +18,9 @@ status: fixed in `fix/proxy-shadow-timing-robust` (test-only; production unaffec
   tests, on 3.11 and on 3.13. The parallel test failed in that run with 0.544 s, and 537 ms of it was that call. Where the fsync was
   fast, the same window was 4 ms on the runner (run 49229234040). On macOS `os.fsync` does not flush the drive: it took 0.1-0.7 ms,
   and 12 ms at most while six processes wrote 4 MB with a forced flush in a loop, so the failure cannot occur there.
-  The hung test's window also contains the 0.3 s of the fake Claude, so it fails from about 0.7 s of salt creation (0.785 s was seen).
+  The hung test's window also contains the 0.3 s of the fake Claude, so it would fail from about 0.7 s of salt creation.
+  That was not observed: the largest sampled salt stall was 537 ms, and the 0.785 s above is the parallel test's whole window.
+  For the hung test the cause is inferred.
   Measured and ruled out: app construction (0.2-0.4 ms); a first-call cost in the shadow path (the 4 ms window above); a full
   garbage collection inside the window (it costs 0.76-0.98 s on the runner, but the collector's counters are far from a full
   collection at that point of the lane on both Pythons); leaked threads (5 idle, 0 child processes); CPU load (see **Test**).
