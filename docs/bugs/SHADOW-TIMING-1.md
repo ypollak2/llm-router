@@ -14,7 +14,7 @@ status: fixed in `fix/proxy-shadow-timing-robust` (test-only; production unaffec
   -> `_create_salt`): temp file, `os.fsync`, `os.link`, on the event-loop thread, with shadow on or off. Every test has a new
   `LLM_ROUTER_HOME`, so the first request of every test paid it, and both tests started their clock before that request.
   On the GitHub runner that one fsync is slow and uneven. A temporary stack sampler in the timing job (PR #1077, run 49230642492)
-  found the main thread in `prev_targets.py:96` (`os.fsync`) and `:100` (`os.link`) for 79-537 ms of the first request of the shadow
+  found the main thread in `prev_targets.py:96` (`os.fsync`) and `:100` (`os.link`) for 78-537 ms of the first request of the shadow
   tests, on 3.11 and on 3.13. The parallel test failed in that run with 0.544 s, and 537 ms of it was that call. Where the fsync was
   fast, the same window was 4 ms on the runner (run 49229234040). On macOS `os.fsync` does not flush the drive: it took 0.1-0.7 ms,
   and 12 ms at most while six processes wrote 4 MB with a forced flush in a loop, so the failure cannot occur there.
