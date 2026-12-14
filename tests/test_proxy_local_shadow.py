@@ -15,7 +15,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from llm_router.proxy import ledger, local_shadow
+from llm_router.proxy import ledger, local_shadow, prev_targets
 from llm_router.proxy import server as ps
 from llm_router.proxy.translate import from_ollama
 
@@ -213,11 +213,22 @@ async def test_claude_error_is_recorded_not_compared(env):
 
 # ── latency isolation ────────────────────────────────────────────────────────
 
+def _the_install_salt_exists():
+    """Create the per-install salt of ``proxy.prev_targets`` before a timed request, not inside it.
+
+    The first request a router home serves creates that salt before it is forwarded: write,
+    ``os.fsync``, link, on the event-loop thread, with shadow on or off. Every test gets a new
+    home, so every timed request paid it, and on a CI runner that one fsync took 0.08-0.54 s
+    (docs/bugs/SHADOW-TIMING-1.md). An install has the file from its first request on."""
+    assert prev_targets.salt() is not None
+
+
 @pytest.mark.timing
 async def test_a_hung_local_job_never_delays_claude_and_is_dropped(env):
     gate = asyncio.Event()                       # never set: local would hang forever
     backend, up = Backend(gate=gate), Upstream()
     app = env.app(backend, up, shadow_budget_s=30.0)
+    _the_install_salt_exists()
     t0 = time.monotonic()
     resp = await asyncio.wait_for(_post(app, _first_call()), timeout=2.0)
     elapsed = time.monotonic() - t0
@@ -240,6 +251,7 @@ async def test_local_runs_in_parallel_with_claude_not_after_it(env):
             return await super().complete(body, timeout_s)
 
     up = Upstream(delay=0.4)
+    _the_install_salt_exists()
     t0 = time.monotonic()
     await _step(env, Probe(), up)
     assert seen["t"] - t0 < 0.2
