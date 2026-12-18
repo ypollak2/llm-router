@@ -1,0 +1,121 @@
+# TEMPORARY (audit 2026-12-18): runs the work-computer diagnostic on real Linux, macOS and
+# Windows runners. This branch is never merged; delete the workflow with the branch.
+name: audit-diag-1218 (temporary)
+
+on:
+  push:
+    branches: ["audit/diag-2026-12-18"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sh:
+    name: sh / ${{ matrix.os }} / ${{ matrix.state }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-22.04, macos-latest, windows-latest]
+        state: [empty, installed]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install the published release and run the documented onboarding
+        if: matrix.state == 'installed'
+        continue-on-error: true
+        run: |
+          python -m pip install --quiet llm-routing==16.7.0
+          echo "pip rc=$?"
+          llm-router --version
+          llm-router install > install-out.txt 2>&1; echo "install rc=$?" | tee install-rc.txt
+          tail -40 install-out.txt
+      - name: Run the diagnostic
+        run: |
+          bash --version | head -1
+          start=$(date +%s)
+          bash scripts/diag/llm-router-diag.sh > diag-out.txt 2> diag-err.txt
+          echo "rc=$?" | tee diag-rc.txt
+          echo "wall_s=$(( $(date +%s) - start ))" | tee -a diag-rc.txt
+          wc -l diag-out.txt diag-err.txt
+          echo "----- stdout"; cat diag-out.txt
+          echo "----- stderr"; cat diag-err.txt
+      - name: Assert complete, clean, exit 0
+        run: |
+          grep -q '^rc=0$' diag-rc.txt
+          grep -q '== END == .*complete=yes' diag-out.txt
+          test ! -s diag-err.txt
+      - name: Assert no runner identity leaks
+        run: |
+          u="$(id -un 2>/dev/null || echo "$USERNAME")"; h="$(hostname)"
+          echo "checking for user='$u' host='$h'"
+          if grep -n -F -e "$u" diag-out.txt | grep -v -i -e 'runner image' | head -5 | grep . ; then echo "LEAK: user name"; exit 1; fi
+          if grep -n -F -e "$h" diag-out.txt | head -5 | grep . ; then echo "LEAK: host name"; exit 1; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: diag-sh-${{ matrix.os }}-${{ matrix.state }}
+          path: |
+            diag-*.txt
+            install-*.txt
+
+  ps1:
+    name: ps1 / ${{ matrix.shell }} / ${{ matrix.state }}
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [pwsh, powershell]
+        state: [empty, installed]
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install the published release and run the documented onboarding
+        if: matrix.state == 'installed'
+        continue-on-error: true
+        run: |
+          python -m pip install --quiet llm-routing==16.7.0
+          llm-router --version
+          llm-router install *> install-out.txt
+          "install rc=$LASTEXITCODE" | Tee-Object -FilePath install-rc.txt
+          Get-Content install-out.txt -Tail 40
+      - name: Run the diagnostic
+        run: |
+          $PSVersionTable.PSVersion.ToString()
+          $sw = [System.Diagnostics.Stopwatch]::StartNew()
+          & ./scripts/diag/llm-router-diag.ps1 > diag-out.txt 2> diag-err.txt
+          "rc=$LASTEXITCODE ok=$?" | Tee-Object -FilePath diag-rc.txt
+          "wall_s=$([int]$sw.Elapsed.TotalSeconds)" | Tee-Object -FilePath diag-rc.txt -Append
+          "lines=$((Get-Content diag-out.txt | Measure-Object -Line).Lines)"
+          "----- stdout"; Get-Content diag-out.txt
+          "----- stderr"; Get-Content diag-err.txt
+      - name: Assert complete and clean
+        run: |
+          $out = Get-Content diag-out.txt -Raw
+          if ($out -notmatch '== END ==.*complete=yes') { Write-Error "no END marker"; exit 1 }
+          $err = (Get-Content diag-err.txt -Raw)
+          if ($err -and $err.Trim().Length -gt 0) { Write-Error "stderr not empty"; exit 1 }
+          $u = $env:USERNAME; $h = $env:COMPUTERNAME
+          "checking for user='$u' host='$h'"
+          if ($out -match [regex]::Escape($u)) { Write-Error "LEAK: user name"; exit 1 }
+          if ($out -match [regex]::Escape($h)) { Write-Error "LEAK: host name"; exit 1 }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: diag-ps1-${{ matrix.shell }}-${{ matrix.state }}
+          path: |
+            diag-*.txt
+            install-*.txt
