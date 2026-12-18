@@ -1,0 +1,44 @@
+# TEMPORARY (audit 2026-12-18, brief A1-CI): measures what the documented install gives a new
+# user on fresh Linux, Windows and macOS runners (no Ollama, no Codex login, no API keys).
+# This branch is never merged; delete the workflow with the branch.
+name: audit-cleanroom-1218 (temporary)
+
+on:
+  push:
+    branches: ["audit/cleanroom-2026-12-18"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cleanroom:
+    name: ${{ matrix.os }} / ${{ matrix.install }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        install: [pip-pypi, pipx-pypi, uv-pypi, pip-main]
+    env:
+      AUDIT_OUT: ${{ github.workspace }}/audit-out
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # No `shell:` on purpose: the default is PowerShell on Windows and bash elsewhere,
+      # which is what a user of that OS types into. The probe runs every user-facing
+      # command through that same shell.
+      - name: Probe (install, registration, hooks, hold, MCP, claims)
+        run: python scripts/audit-cleanroom/probe.py ${{ matrix.install }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cleanroom-${{ matrix.os }}-${{ matrix.install }}
+          path: audit-out
+          include-hidden-files: true
+      - name: Verdict (fails when the probe recorded a hard failure)
+        if: always()
+        run: python scripts/audit-cleanroom/verdict.py
