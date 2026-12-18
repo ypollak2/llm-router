@@ -1,0 +1,2 @@
+# TEMPORARY (audit 2026-12-18): shell scripts keep LF line ends on a Windows checkout
+*.sh text eol=lf

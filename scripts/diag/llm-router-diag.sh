@@ -1,19 +1,29 @@
 #!/usr/bin/env bash
 # llm-router work-computer diagnostic.
 #
-#   bash llm-router-diag.sh > llm-router-diag.txt      (then paste the file)
+#   bash llm-router-diag.sh > llm-router-diag.txt
+#
+# Then send llm-router-diag.txt AS A FILE (attach it). Do not paste it into a chat: one chat
+# message is cut at 4096 characters and the report is longer than that.
 #
 # READ-ONLY: creates, changes and deletes nothing; starts/stops no service; installs nothing.
-# NO NETWORK: launches only local --version commands, `ollama list`, and two router commands
-# that were read and found non-mutating (`llm-router --version`, `llm-router install --check`).
-# Every external command has a hard time limit. Everything printed goes through one redaction
-# filter (keys, tokens, e-mail, user name, host name, proxy hosts). Values of environment
+# NO NETWORK: launches only local --version commands (python, pip, pipx, uv, claude, llm-router),
+# `ollama list` (only when an Ollama server process is already running, because that command
+# starts the Ollama app otherwise), and one more router command that was read and found
+# non-mutating (`llm-router install --check`). `codex` and `gemini` are never executed
+# (`codex --version` writes under ~/.codex); their version is read from package metadata.
+# Every external command has a hard time limit on its whole process group and its captured
+# output is capped at 64 KB. Everything printed goes through one redaction filter (keys, tokens,
+# e-mail, user names, host names, URL hosts). The filter is self-tested before anything is
+# printed; if the self-test fails the script prints nothing else. Values of environment
 # variables are never printed, except a short allowlist of non-secret mode flags.
 #
 # Works on macOS /bin/bash 3.2, Linux bash 4/5, WSL and Git Bash. Needs awk. Uses python3 only
 # if present (set LRD_NO_PYTHON=1 to force the degraded text-scan path).
 
-LRD_VERSION="1.0.0 2026-12-18"
+LRD_VERSION="1.1.0 2026-12-18"
+LRD_CAP=65536
+LRD_FILE_HINT="SEND THIS REPORT AS A FILE: save it as llm-router-diag.txt and attach the file. Do not paste it: a chat message is cut at 4096 characters."
 PYTHONDONTWRITEBYTECODE=1; export PYTHONDONTWRITEBYTECODE
 AUDITED_ROUTER_VERSION="16.7.0"
 TAB=$(printf '\t')
@@ -41,6 +51,19 @@ CLAUDE_CODE_USE_FOUNDRY CLAUDE_CODE_ENTRYPOINT CLAUDECODE DISABLE_AUTOUPDATER
 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC UV_NATIVE_TLS NODE_TLS_REJECT_UNAUTHORIZED PYTHONUTF8 PYTHONIOENCODING"
 LRD_ALLOW=$(printf '%s' "$LRD_ALLOW" | tr '\n' ' ')
 export LRD_ALLOW
+
+# File and directory names that llm-router itself creates in its state dir. Only these names are
+# printed. Any other name there (it can name a project, a client or a person) is only counted.
+LRD_STATE_NAMES=".env routing.yaml authority proxy_default.json seats.json hook_errors.log hook_latency.jsonl
+fail_open.jsonl proxy_calls.jsonl intercepts.jsonl usage.db usage.json install_receipt.json install-manifest.json
+cli_path.json cli_path.json.lock session_spend.json session_budget.json savings_log.jsonl session_id.txt
+north_star_units.jsonl agent_calls.json usage_refresh_spawn.txt usage_outcomes.jsonl session_start.txt
+session_prompt_counts.json response-router.log pins.json models.json model_tracking.jsonl learned_routes.json
+last_summary.ansi examples.jsonl edit_outcomes.jsonl current_session.json codex_session.json codex_last_flush.txt
+gemini_session.json gemini_last_flush.txt opencode_session.json opencode_last_flush.txt auto-route-debug.log
+agent_route_codex_refusals.json agent_route_codex_budget.json agent_calls_ledger.jsonl router.log proxy.log
+live logs projects models backups workspace verify_queue source rules quarantine hooks agent-results claude-home venv bin"
+LRD_STATE_NAMES=$(printf '%s' "$LRD_STATE_NAMES" | tr '\n' ' ')
 
 # ----------------------------------------------------------------------------------------
 # Redaction filter (awk). Everything the script prints passes through it.
@@ -84,7 +107,7 @@ function red_generic(s,   out, m, pre, n, i, segs, piece) {
     if (length(m) < 32) { out = out m; continue }
     if (index(m, "/") == 0) { if (secretish(m)) out = out "[REDACTED]"; else out = out m; continue }
     pre = (length(out) > 0) ? substr(out, length(out), 1) : "";
-    if (substr(m, 1, 1) != "/" && pre != "~" && pre != "." && pre != ":" && m ~ /[A-Z]/ && m ~ /[a-z]/ && m ~ /[0-9]/) {
+    if (substr(m, 1, 1) != "/" && pre != "~" && pre != "." && m ~ /[A-Z]/ && m ~ /[a-z]/ && m ~ /[0-9]/) {
       out = out "[REDACTED]"; continue
     }
     n = split(m, segs, "/"); piece = "";
@@ -93,15 +116,81 @@ function red_generic(s,   out, m, pre, n, i, segs, piece) {
   }
   return out s
 }
-function red_kv(s,   ls, out, m, lm, rs, rl, ps, pl, val, lv) {
+# key: value / key=value. A quoted value runs to its closing quote.
+function red_kv(s,   ls, out, rs, rl, q, val, lv, j, n) {
   out = ""; ls = tolower(s);
-  while (match(ls, /(api[_-]?key|token|secret|passwd|password|authorization|credential|cookie)[a-z0-9_]*["]?[ \t]*[:=][ \t]*["]?[^ \t",;}]+/)) {
-    rs = RSTART; rl = RLENGTH; m = substr(s, rs, rl); lm = substr(ls, rs, rl);
-    match(lm, /[:=][ \t]*["]?/); ps = RSTART; pl = RLENGTH;
-    val = substr(m, ps + pl); lv = tolower(val);
-    if ((lv in VOCAB) || (lv ~ /^[0-9]+$/ && length(lv) <= 8) || substr(lv, 1, 1) == "[" || substr(lv, 1, 1) == "<") out = out substr(s, 1, rs + rl - 1);
-    else out = out substr(s, 1, rs - 1) substr(m, 1, ps + pl - 1) "[REDACTED]";
-    s = substr(s, rs + rl); ls = substr(ls, rs + rl)
+  while (match(ls, /(api[_-]?key|token|secret|passwd|password|passphrase|pwd|authorization|credential|cookie)[a-z0-9_]*["\047]?[ \t]*[:=][ \t]*/)) {
+    rs = RSTART; rl = RLENGTH;
+    out = out substr(s, 1, rs + rl - 1);
+    s = substr(s, rs + rl); ls = substr(ls, rs + rl);
+    q = substr(s, 1, 1); j = 0;
+    if (q == "\"" || q == "\047") {
+      j = index(substr(s, 2), q);
+      if (j > 0) { val = substr(s, 2, j - 1); n = j + 1 } else { val = substr(s, 2); n = length(s) }
+    } else if (match(s, /^[^ \t",;}]+/)) { val = substr(s, 1, RLENGTH); n = RLENGTH; q = "" }
+    else continue;
+    lv = tolower(val);
+    if (lv == "" || (lv in VOCAB) || (lv ~ /^[0-9]+$/ && length(lv) <= 8) || substr(lv, 1, 1) == "[" || substr(lv, 1, 1) == "<") out = out substr(s, 1, n);
+    else if (q != "") out = out q "[REDACTED]" (j > 0 ? q : "");
+    else out = out "[REDACTED]";
+    s = substr(s, n + 1); ls = substr(ls, n + 1)
+  }
+  return out s
+}
+# The home directory becomes "~", but only where the literal ends a path component.
+function rep_home(s, lit,   i, out, n, post) {
+  n = length(lit); if (n < 2) return s; out = "";
+  while ((i = index(s, lit)) > 0) {
+    post = substr(s, i + n, 1);
+    if (post == "" || post !~ /[A-Za-z0-9_.-]/) out = out substr(s, 1, i - 1) "~";
+    else out = out substr(s, 1, i + n - 1);
+    s = substr(s, i + n)
+  }
+  return out s
+}
+# Any user: the path segment after /Users/, /home/, \Users\ (also /mnt/c/Users/, /c/Users/) -> [USER].
+function keepseg(x) { x = tolower(x); return (x == "shared" || x == "public" || x == "default" || x == "[user]") }
+function red_userpath(s,   out, seg) {
+  out = "";
+  while (match(s, /[\/\\]([Uu]sers|USERS|[Hh]ome|HOME)[\/\\]/)) {
+    out = out substr(s, 1, RSTART + RLENGTH - 1);
+    s = substr(s, RSTART + RLENGTH);
+    seg = "";
+    if (match(s, /^[^\/\\ \t"<>|]+( [^\/\\ \t"<>|]+)?( [^\/\\ \t"<>|]+)?[\/\\]/)) seg = substr(s, 1, RLENGTH - 1);
+    else if (match(s, /^[^\/\\ \t"<>|:;,)]+/)) seg = substr(s, 1, RLENGTH);
+    if (seg == "") continue;
+    s = substr(s, length(seg) + 1);
+    out = out (keepseg(seg) ? seg : "[USER]")
+  }
+  return out s
+}
+# scheme://host -> scheme://[NET-HOST] unless the host is this machine or a well-known public one.
+function pubhost(h) {
+  h = tolower(h);
+  return (h == "localhost" || h == "127.0.0.1" || h == "[::1]" || h == "0.0.0.0" || h == "[net-host]" || h == "[redacted]" || h == "api.anthropic.com" || h == "api.openai.com" || h == "pypi.org" || h == "files.pythonhosted.org" || h == "registry.npmjs.org" || h == "github.com" || h == "claude.ai" || h == "docs.anthropic.com" || h == "ollama.com")
+}
+function red_url(s,   out, h) {
+  out = "";
+  while (match(s, /[A-Za-z][A-Za-z0-9+.-]*:\/\//)) {
+    out = out substr(s, 1, RSTART + RLENGTH - 1);
+    s = substr(s, RSTART + RLENGTH);
+    if (substr(s, 1, 11) == "[REDACTED]@") { out = out "[REDACTED]@"; s = substr(s, 12) }
+    if (match(s, /^\[[0-9A-Fa-f:.]+\]/) || match(s, /^[^\/:?# \t"<>),;]+/)) {
+      h = substr(s, 1, RLENGTH);
+      s = substr(s, RLENGTH + 1);
+      out = out (pubhost(h) ? h : "[NET-HOST]")
+    }
+  }
+  return out s
+}
+# "Basic <base64>" (HTTP basic credentials)
+function red_basic(s,   out, m, tok) {
+  out = "";
+  while (match(s, /[Bb][Aa][Ss][Ii][Cc][ ]+[A-Za-z0-9+\/=._~-]+/)) {
+    m = substr(s, RSTART, RLENGTH); tok = m; sub(/^[A-Za-z]+[ ]+/, "", tok);
+    if (length(tok) >= 8 && (tok ~ /[0-9=+\/]/ || substr(tok, 2) ~ /[A-Z]/)) out = out substr(s, 1, RSTART - 1) "Basic [REDACTED]";
+    else out = out substr(s, 1, RSTART + RLENGTH - 1);
+    s = substr(s, RSTART + RLENGTH)
   }
   return out s
 }
@@ -120,8 +209,10 @@ BEGIN {
   gsub(/\033\[[0-9;?]*[A-Za-z]/, "", s);
   gsub(/[\001-\010\013-\037\177]/, "", s);
   s = rep_pat(s, ":\\/\\/[^\\/@ \t\"]+@", 0, "://[REDACTED]@", 0);
-  for (i = 1; i <= nh; i++) if (length(homes[i]) > 1) s = rep_lit(s, homes[i], "~");
+  for (i = 1; i <= nh; i++) if (length(homes[i]) > 1) s = rep_home(s, homes[i]);
   for (i = 1; i <= nn; i++) if (length(nets[i]) > 2) s = rep_word(s, nets[i], "[NET-HOST]");
+  s = red_url(s);
+  s = red_userpath(s);
   s = rep_pat(s, "sk-ant-[A-Za-z0-9_-]+", 10, "[REDACTED]", 1);
   s = rep_pat(s, "sk-[A-Za-z0-9_-]+", 16, "[REDACTED]", 1);
   s = rep_pat(s, "gh[pousr]_[A-Za-z0-9]+", 20, "[REDACTED]", 1);
@@ -136,6 +227,7 @@ BEGIN {
   s = rep_pat(s, "pplx-[A-Za-z0-9]+", 20, "[REDACTED]", 1);
   s = rep_pat(s, "eyJ[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]+", 30, "[REDACTED]", 0);
   s = rep_pat(s, "[Bb]earer[ ]+[A-Za-z0-9._~+\\/=-]+", 15, "Bearer [REDACTED]", 0);
+  s = red_basic(s);
   s = red_kv(s);
   s = rep_pat(s, "[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+([.][A-Za-z0-9-]+)*[.][A-Za-z][A-Za-z]+", 0, "[EMAIL]", 0);
   s = rep_pat(s, "[0-9a-fA-F]+", 32, "[REDACTED]", 0);
@@ -146,8 +238,8 @@ BEGIN {
   print s; count++
 }
 END {
-  if (count > 400) print "NOTE: this report is long (" count + 2 " lines); send it as a file if the chat cuts it.";
-  print "== END == lines=" count + 1 + (count > 400 ? 1 : 0) " complete=" (done ? "yes" : "NO (script stopped early)")
+  print ENVIRON["LRD_FILE_HINT"];
+  print "== END == lines=" count + 2 " complete=" (done ? "yes" : "NO (script stopped early)")
 }
 '
 
@@ -176,20 +268,39 @@ function field(line, key,   re, v) {
   v = substr(line, RSTART, RLENGTH); sub(/^[^:]*: *"/, "", v); sub(/"$/, "", v);
   return v
 }
-function token(v) { gsub(/[^A-Za-z0-9_.:+-]/, "", v); return substr(v, 1, 40) }
+# Field values are printed only when they have the shape of an identifier the router writes.
+# Anything else (it can be prompt text or an internal name) is printed as "?".
+function okname(v) { return (v ~ /^[a-z][a-z0-9_-]*$/ && length(v) <= 31) ? v : "?" }
+function okts(v) { return (v ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9][T ][0-9:.,+Z-]+$/ && length(v) <= 35) ? v : "?" }
+function oktool(v) {
+  if (v == "") return "-";
+  if (v ~ /^mcp__llm[_-]router__/) return "mcp:llm_router";
+  if (v ~ /^mcp__/) return "mcp";
+  return (v in TOOLS) ? v : "?"
+}
+function okmod(v,   t) {
+  t = v; sub(/[.].*$/, "", t);
+  return ((t in PUBMOD) && v ~ /^[A-Za-z0-9_.]+$/ && length(v) <= 60) ? v : "[other]"
+}
+BEGIN {
+  nt = split("Bash Read Edit Write MultiEdit NotebookEdit Glob Grep LS Task Agent WebFetch WebSearch TodoWrite Skill ToolSearch", tt, " ");
+  for (i = 1; i <= nt; i++) TOOLS[tt[i]] = 1;
+  np = split("llm_router mcp httpx httpcore anyio pydantic pydantic_core yaml litellm anthropic openai tiktoken dotenv rich click aiosqlite sqlite3 _sqlite3 ssl _ssl certifi requests urllib3 google ollama tomllib tomli typing_extensions jsonschema keyring psutil uvicorn starlette aiohttp numpy", pp, " ");
+  for (i = 1; i <= np; i++) PUBMOD[pp[i]] = 1
+}
 {
   line = $0; low = tolower(line);
   if (MODE == "hookerrors") {
-    ts = token(field(line, "timestamp")); hk = token(field(line, "hook"));
+    ts = okts(field(line, "timestamp")); hk = okname(field(line, "hook"));
     err = field(line, "error"); cls = "";
     if (match(err, /^[A-Za-z_.]+(Error|Exception|Expired|Warning|Exit)/)) cls = substr(err, RSTART, RLENGTH);
     mod = "";
-    if (match(err, /No module named [A-Za-z0-9_.\047]+/)) { mod = substr(err, RSTART + 16, RLENGTH - 16); gsub(/[^A-Za-z0-9_.]/, "", mod) }
-    printf "  %s hook=%s category=%s%s%s tool=%s task=%s error_len=%d\n", (ts == "" ? "?" : ts), (hk == "" ? "?" : hk), category(tolower(err)), (cls != "" ? " class=" cls : ""), (mod != "" ? " module=" mod : ""), token(field(line, "tool_name")), token(field(line, "task_type")), length(err);
+    if (match(err, /No module named [A-Za-z0-9_.\047]+/)) { mod = substr(err, RSTART + 16, RLENGTH - 16); gsub(/[^A-Za-z0-9_.]/, "", mod); mod = okmod(mod) }
+    printf "  %s hook=%s category=%s%s%s tool=%s task=%s error_len=%d\n", ts, hk, category(tolower(err)), (cls != "" ? " class=" cls : ""), (mod != "" ? " module=" mod : ""), oktool(field(line, "tool_name")), okname(field(line, "task_type")), length(err);
     next
   }
   if (MODE == "latency") {
-    hk = "?"; if (match(line, /"hook": *"[^"]*"/)) { hk = substr(line, RSTART, RLENGTH); sub(/^[^:]*: *"/, "", hk); sub(/"$/, "", hk); hk = token(hk) }
+    hk = "?"; if (match(line, /"hook": *"[^"]*"/)) { hk = substr(line, RSTART, RLENGTH); sub(/^[^:]*: *"/, "", hk); sub(/"$/, "", hk); hk = okname(hk) }
     ms = 0; if (match(line, /"elapsed_ms": *[0-9.]+/)) { v = substr(line, RSTART, RLENGTH); sub(/^[^:]*: */, "", v); ms = v + 0 }
     n[hk]++; sum[hk] += ms; if (ms > mx[hk]) mx[hk] = ms;
     if (line ~ /"timed_out": *true/) to[hk]++;
@@ -197,15 +308,22 @@ function token(v) { gsub(/[^A-Za-z0-9_.:+-]/, "", v); return substr(v, 1, 40) }
     total++; next
   }
   if (MODE == "failopen") {
-    c = "?"; if (match(line, /"code": *"[^"]*"/)) { c = substr(line, RSTART, RLENGTH); sub(/^[^:]*: *"/, "", c); sub(/"$/, "", c); c = token(c) }
+    c = "?"; if (match(line, /"code": *"[^"]*"/)) { c = substr(line, RSTART, RLENGTH); sub(/^[^:]*: *"/, "", c); sub(/"$/, "", c); c = okname(c) }
     n[c]++; total++; next
   }
   # MODE == "text": free-text log. Print code locations and exception class names only.
   if (line ~ /^Traceback/) { print "  Traceback"; shown++; next }
   if (match(line, /^ +File "[^"]*", line [0-9]+, in [A-Za-z0-9_<>.]+/)) {
     fl = substr(line, RSTART, RLENGTH); sub(/^ +File "/, "", fl); rest = fl; sub(/^[^"]*"/, "", rest); sub(/".*$/, "", fl);
-    nseg = split(fl, fseg, /[\/\\]/); bn = fseg[nseg]; gsub(/[^A-Za-z0-9_.-]/, "", bn);
-    print "  File \".../" bn "\"" rest; shown++; next
+    # File name and function name only for the router package; other code can be private.
+    if (fl ~ /[\/\\]llm_router[\/\\]/) {
+      nseg = split(fl, fseg, /[\/\\]/); bn = fseg[nseg]; gsub(/[^A-Za-z0-9_.-]/, "", bn);
+      print "  File \".../llm_router/.../" bn "\"" rest
+    } else {
+      sub(/, in .*$/, "", rest);
+      print "  File \"[not llm_router]\"" rest
+    }
+    shown++; next
   }
   if (match(line, /^[A-Za-z_.]+(Error|Exception|Expired|Warning|Exit|Interrupt)/)) { print "  " substr(line, RSTART, RLENGTH) " (category=" category(low) ", message withheld)"; shown++; next }
   if (match(line, /^[\[]?[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9][T ][0-9:.,+Z-]+/)) {
@@ -374,13 +492,17 @@ def describe_mcp(name, e, where):
     cmd = e.get("command", "")
     args = e.get("args") if isinstance(e.get("args"), list) else []
     shown = []
+    # Only flags and a fixed list of words are printed. Any other argument (a path, a URL,
+    # a token, a host) is printed as [ARG]: an argument value is never shown.
     for a in args[:8]:
         a = str(a)
         is_flag = re.match(r"^-{1,2}[A-Za-z][A-Za-z0-9-]{0,30}$", a) is not None
-        is_path = ("/" in a or "\\" in a) and re.match(r"^[A-Za-z0-9_./:@~ \\-]{1,200}$", a) is not None
-        is_known = a in ("-m", "-y", "run", "serve", "mcp", "server", "stdio") or (re.match(r"^[a-z][a-z0-9_.-]{0,40}$", a) is not None and "llm" in a)
-        shown.append(a if (is_flag or is_path or is_known) else "[ARG]")
-    cmd_s = cmd if isinstance(cmd, str) and re.match(r"^[A-Za-z0-9_./:@~ \\-]{1,300}$", cmd) else ("[CMD]" if cmd else "(none)")
+        is_known = a in ("run", "serve", "mcp", "server", "stdio", "tool", "uvx", "python", "python3") or re.match(r"^llm[_-]rout(er|ing)([._-][a-z][a-z0-9_]{0,20}){0,2}$", a) is not None
+        shown.append(a if (is_flag or is_known) else "[ARG]")
+    if len(args) > 8:
+        shown.append("(+" + str(len(args) - 8) + " more)")
+    cmd_ok = isinstance(cmd, str) and re.match(r"^[A-Za-z0-9_./:@~ \\-]{1,300}$", cmd) is not None and "://" not in cmd
+    cmd_s = cmd if cmd_ok else ("[CMD]" if cmd else "(none)")
     line = "  " + where + ": " + name_ok(name) + " type=" + safe_val(e.get("type", "stdio")) + " command=" + cmd_s
     line += " args=" + (" ".join(shown) if shown else "(none)")
     line += " command_exists=" + yn(exists_cmd(cmd)) + " env_names=[" + ", ".join(env_names(e.get("env"))) + "]"
@@ -412,6 +534,7 @@ def mode_settings(path, label):
     if not isinstance(d, dict):
         out(label + ": present but not readable as a JSON object (" + (err or "not an object") + ")")
         fact("settings_readable", "no")
+        fact("config_unread", "yes")
         return
     out(label + ": top-level keys: " + ", ".join(name_ok(k) for k in sorted(d, key=str))[:500])
     hooks = d.get("hooks") if isinstance(d.get("hooks"), dict) else {}
@@ -438,6 +561,9 @@ def mode_settings(path, label):
                 if ev not in evs:
                     evs.append(ev)
                 toks = split_cmd(cmd)
+                # leading VAR=value words are not the interpreter (and they can hold a secret)
+                while toks and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", toks[0]):
+                    toks = toks[1:]
                 interp = toks[0] if toks else ""
                 runhook = len(toks) > 1 and toks[1] == "run-hook"
                 hf = ""
@@ -481,7 +607,8 @@ def mode_settings(path, label):
     fact("hooks_broken", bad)
     fact("hooks_stale", stale)
     if prefixes:
-        fact("hook_interp", split_cmd(prefixes[0])[0] if split_cmd(prefixes[0]) else "")
+        hi = split_cmd(prefixes[0])[0] if split_cmd(prefixes[0]) else ""
+        fact("hook_interp", hi if re.match(r"^[A-Za-z0-9_./:@~ \\-]{0,300}$", hi) else "[CMD]")
     out(label + ": disableAllHooks=" + safe_val(d.get("disableAllHooks")) + " (none = not set)")
     fact("user_disable_all_hooks", safe_val(d.get("disableAllHooks")))
     sl = d.get("statusLine")
@@ -530,6 +657,7 @@ def mode_managed(path, label):
     if not isinstance(d, dict):
         out("  " + label + ": present but not readable as an object (" + (err or "not an object") + ")")
         fact("managed_present", "yes")
+        fact("managed_unread", "yes")
         return
     fact("managed_present", "yes")
     out("  " + label + ": top-level keys: " + ", ".join(name_ok(k) for k in sorted(d, key=str))[:500])
@@ -591,6 +719,7 @@ def mode_claudejson(path, label):
     d, err = load(path)
     if not isinstance(d, dict):
         out("  " + label + ": present but not readable as a JSON object (" + (err or "not an object") + ")")
+        fact("config_unread", "yes")
         return
     out("  " + label + ": oauthAccount=" + yn(isinstance(d.get("oauthAccount"), dict)) + " primaryApiKey=" + yn(bool(d.get("primaryApiKey"))) + " customApiKeyResponses=" + yn(bool(d.get("customApiKeyResponses"))) + " hasCompletedOnboarding=" + safe_val(d.get("hasCompletedOnboarding")) + " installMethod=" + safe_val(d.get("installMethod")))
     if isinstance(d.get("oauthAccount"), dict):
@@ -738,36 +867,70 @@ now_ms() {
 }
 fmt_ms() { printf '%d.%02ds' $(($1 / 1000)) $((($1 % 1000) / 10)); }
 
-# run_tl SECS cmd args...  -> TL_OUT (stdout+stderr), TL_RC, TL_MS, TL_TO (1 = timed out).
-# No `timeout` binary: the command runs in the background (in its own process group when the
-# shell allows it) and a watchdog kills that command, and only that command, after SECS.
+# run_tl SECS cmd args...  -> TL_OUT (stdout+stderr, at most LRD_CAP bytes), TL_RC, TL_MS,
+#                             TL_TO (1 = timed out), TL_CUT (1 = output was cut at the cap).
+# No `timeout` binary and no temporary file. The command and a relay (`dd bs=1`, which copies
+# byte by byte and so loses nothing when it is killed) run as one background job in their own
+# process group. The script reads only the relay, never the command:
+#   - the relay copies at most LRD_CAP bytes, so a flooding command cannot fill memory;
+#   - a plain `sleep SECS` is the timer. When the command ends, the job kills the timer;
+#   - when the timer ends (limit reached or command ended) the whole process group is killed:
+#     TERM then KILL after 1 s at the limit, KILL at most 1 s after a normal end. So a child that
+#     the command leaves behind with the output pipe open cannot hold the script.
+# `tr` (drops NUL bytes) is outside the group: it is never killed and ends when the relay ends.
 run_tl() {
   _secs=$1; shift
   _t0=$(now_ms)
   _raw=$(
-    set -m 2>/dev/null
-    "$@" </dev/null 2>&1 &
-    _c=$!
-    set +m 2>/dev/null
-    (
-      _i=0
-      while [ "$_i" -lt "$_secs" ]; do sleep 1; _i=$((_i + 1)); done
-      kill -TERM -- "-$_c" 2>/dev/null || kill -TERM "$_c" 2>/dev/null
-      sleep 2
-      kill -KILL -- "-$_c" 2>/dev/null || kill -KILL "$_c" 2>/dev/null
-    ) >/dev/null 2>&1 &
-    _w=$!
-    wait "$_c" 2>/dev/null; _rc=$?
-    { kill "$_w"; wait "$_w"; } >/dev/null 2>&1
-    printf '\n@@RC=%s\n' "$_rc"
+    {
+      sleep "$_secs" >/dev/null 2>&1 &
+      _w=$!
+      set -m 2>/dev/null
+      (
+        { "$@" </dev/null 2>&1; _r=$?; kill "$_w" 2>/dev/null; printf '\n@@RC=%s\n' "$_r"; } | LC_ALL=C dd bs=1 count="$LRD_CAP" 2>/dev/null
+      ) &
+      _j=$!
+      set +m 2>/dev/null
+      wait "$_w" 2>/dev/null; _ws=$?
+      if [ "$_ws" = 0 ]; then
+        # the timer ran to its end: the limit is reached
+        kill -TERM -- "-$_j" 2>/dev/null || kill -TERM "$_j" 2>/dev/null
+        sleep 1 >/dev/null 2>&1
+        kill -KILL -- "-$_j" 2>/dev/null || kill -KILL "$_j" 2>/dev/null
+        wait "$_j" 2>/dev/null
+        printf '\n@@TO=1\n'
+      else
+        # the command ended. The relay ends by itself unless a left-over child holds the pipe.
+        if kill -0 "$_j" 2>/dev/null; then
+          (
+            trap 'kill "$_s" 2>/dev/null; exit 0' TERM
+            sleep 1 &
+            _s=$!
+            wait "$_s"
+            kill -KILL -- "-$_j" 2>/dev/null || kill -KILL "$_j" 2>/dev/null
+          ) >/dev/null 2>&1 &
+          _w2=$!
+          wait "$_j" 2>/dev/null
+          kill -TERM "$_w2" 2>/dev/null; wait "$_w2" 2>/dev/null
+        fi
+        # nothing of this command may stay behind in its process group
+        kill -KILL -- "-$_j" 2>/dev/null
+      fi
+    } 2>/dev/null | LC_ALL=C tr -d '\000'
   ) 2>/dev/null
   _t1=$(now_ms)
   TL_MS=$((_t1 - _t0))
-  TL_RC=$(printf '%s\n' "$_raw" | sed -n 's/^@@RC=\([0-9][0-9]*\)$/\1/p' | tail -1)
-  [ -n "$TL_RC" ] || TL_RC=255
-  TL_OUT=$(printf '%s\n' "$_raw" | sed '/^@@RC=[0-9][0-9]*$/d' | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}')
   TL_TO=0
-  if [ "$TL_RC" -ge 128 ] && [ "$TL_MS" -ge $((_secs * 1000 - 300)) ]; then TL_TO=1; fi
+  case "$NL$_raw$NL" in *"$NL@@TO=1$NL"*) TL_TO=1 ;; esac
+  TL_RC=$(printf '%s\n' "$_raw" | sed -n 's/^@@RC=\([0-9][0-9]*\)$/\1/p' | tail -1)
+  TL_CUT=0
+  if [ -z "$TL_RC" ]; then
+    TL_RC=255
+    # no exit code and no timeout: the relay stopped at the cap before the command ended
+    [ "$TL_TO" = 0 ] && TL_CUT=1
+  fi
+  [ "${#_raw}" -ge "$LRD_CAP" ] && TL_CUT=1
+  TL_OUT=$(printf '%s\n' "$_raw" | sed -e '/^@@RC=[0-9][0-9]*$/d' -e '/^@@TO=1$/d' | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}')
 }
 
 # show_cmd LABEL SECS MAXLINES cmd args...   prints the command, its timing and its output.
@@ -776,6 +939,7 @@ show_cmd() {
   run_tl "$_lim" "$@"
   _slow=""
   [ "$TL_MS" -ge 3000 ] && _slow=" SLOW"
+  [ "$TL_CUT" = 1 ] && _slow="$_slow OUTPUT-CUT-AT-64KB"
   if [ "$TL_TO" = 1 ]; then
     printf '$ %s  -> TIMED OUT after %ss (killed)\n' "$_label" "$_lim"
   else
@@ -796,6 +960,7 @@ one_ver() {
   _first=$(printf '%s\n' "$TL_OUT" | grep -v '^[[:space:]]*$' | sed -n '1p' | cut -c1-100)
   _slow=""
   [ "$TL_MS" -ge 3000 ] && _slow=" SLOW"
+  [ "$TL_CUT" = 1 ] && _slow="$_slow OUTPUT-CUT-AT-64KB"
   printf '%s [rc=%s %s%s]' "${_first:-<no output>}" "$TL_RC" "$(fmt_ms "$TL_MS")" "$_slow"
 }
 
@@ -944,18 +1109,58 @@ ca_desc() {
   if [ -z "$_set" ]; then return 1; fi
   _v=$(env_val "$1")
   if in_allow "$1"; then printf '  %-22s %s\n' "$1" "$(env_state "$1")"; return 0; fi
+  # The value is a path that usually carries the organisation name: it is never printed.
   if [ -f "$_v" ]; then _ex="file exists"; elif [ -d "$_v" ]; then _ex="directory exists"; else _ex="PATH DOES NOT EXIST"; fi
-  printf '  %-22s set -> %s (%s)\n' "$1" "$_v" "$_ex"
+  printf '  %-22s set -> [PATH] (%s)\n' "$1" "$_ex"
   return 0
+}
+
+# npm_pkg_version CMDPATH NAME -> version of the npm package that owns CMDPATH, read from its
+# package.json ("" = not found). Reads files only; the command itself is never executed.
+npm_pkg_version() {
+  _nreal=$(resolve_link "$1"); _nd=$(dirname "$_nreal"); _nk=0; _npj=""
+  while [ "$_nk" -lt 4 ] && [ -n "$_nd" ] && [ "$_nd" != / ] && [ "$_nd" != . ]; do
+    if [ -f "$_nd/package.json" ] && grep -q "\"name\"[[:space:]]*:[[:space:]]*\"[^\"]*$2[^\"]*\"" "$_nd/package.json" 2>/dev/null; then _npj="$_nd/package.json"; break; fi
+    _nd=$(dirname "$_nd"); _nk=$((_nk + 1))
+  done
+  if [ -z "$_npj" ]; then
+    _nb=$(dirname "$1")
+    for _nc in "$_nb"/node_modules/@*/"$2"*/package.json "$_nb"/node_modules/"$2"*/package.json "$_nb"/../lib/node_modules/@*/"$2"*/package.json "$_nb"/../lib/node_modules/"$2"*/package.json; do
+      if [ -f "$_nc" ]; then _npj=$_nc; break; fi
+    done
+  fi
+  [ -n "$_npj" ] || return 0
+  LC_ALL=C head -c 4096 "$_npj" 2>/dev/null | sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([0-9A-Za-z.+-]*\)".*/\1/p' | head -1
+}
+
+# ollama_server_running -> 0 when a process named exactly `ollama` (the server) exists.
+# A read-only look at the process table; nothing is contacted.
+ollama_server_running() {
+  # short process names only (macOS `comm` is the full path and can pass the 64 KB cap)
+  case "$OS_KERNEL" in
+    MINGW*|MSYS*|CYGWIN*) run_tl 10 ps -W ;;
+    Darwin) run_tl 10 ps -A -o ucomm= ;;
+    *) run_tl 10 ps -A -o comm= ;;
+  esac
+  if printf '%s\n' "$TL_OUT" | awk '{ n = $0; sub(/[ \t\r]+$/, "", n); sub(/^.*[\/\\]/, "", n); sub(/^[ \t]+/, "", n); n = tolower(n); if (n == "ollama" || n == "ollama.exe") f = 1 } END { exit(f ? 0 : 1) }'; then return 0; fi
+  # not seen: that is a "no" only when the whole list was read
+  if [ "$TL_TO" = 0 ] && [ "$TL_RC" = 0 ] && [ "$TL_CUT" = 0 ]; then return 1; fi
+  return 2
 }
 
 FACTS=""
 # pyrun MODE args... : runs the python helper, prints its lines, keeps @@key=value facts.
+# PY_KEEP / PY_DROP (extended regex, reset after each call) choose which lines are printed.
+# pyrun must not be the left side of a pipe: the facts would be lost in the subshell.
+PY_KEEP=""; PY_DROP=""; PY_FAIL=no
 pyrun() {
+  _pk=$PY_KEEP; _pd=$PY_DROP; PY_KEEP=""; PY_DROP=""
   [ -n "$PY" ] || return 1
   run_tl 10 "$PY" -I -B -c "$LRD_PY" "$@"
-  if [ "$TL_TO" = 1 ]; then printf '  (python helper TIMED OUT after 10s in mode %s)\n' "$1"; return 1; fi
-  printf '%s\n' "$TL_OUT" | grep -v '^@@' | grep -v '^[[:space:]]*$'
+  if [ "$TL_TO" = 1 ]; then PY_FAIL=yes; printf '  (python helper TIMED OUT after 10s in mode %s)\n' "$1"; return 1; fi
+  [ "$TL_RC" = 0 ] || PY_FAIL=yes
+  case "$TL_OUT" in *"(python helper failed in mode"*) PY_FAIL=yes ;; esac
+  printf '%s\n' "$TL_OUT" | grep -v '^@@' | grep -v '^[[:space:]]*$' | { if [ -n "$_pk" ]; then grep -E "$_pk"; elif [ -n "$_pd" ]; then grep -v -E "$_pd"; else cat; fi; }
   _f=$(printf '%s\n' "$TL_OUT" | sed -n 's/^@@//p')
   [ -n "$_f" ] && FACTS="$FACTS$NL$_f"
   return 0
@@ -986,7 +1191,8 @@ ver_ge_311() {
 main() {
   OS_KERNEL=$(uname -s 2>/dev/null || echo unknown)
   printf 'llm-router diagnostic v%s  (read-only, no network)  run at %s\n' "$LRD_VERSION" "$(date -u '+%Y-%m-%dT%H:%MZ' 2>/dev/null)"
-  printf 'Redacted: keys/tokens -> [REDACTED], e-mail -> [EMAIL], home -> ~, user -> [USER], host -> [HOST]. Env values are not printed.\n'
+  printf '%s\n' "$LRD_FILE_HINT"
+  printf 'Redacted: keys/tokens -> [REDACTED], e-mail -> [EMAIL], home -> ~, any user name in a path -> [USER], host -> [HOST], URL host -> [NET-HOST]. Env values are not printed.\n'
 
   # ---------------------------------------------------------------- 1
   hdr "1 SYSTEM"
@@ -1207,7 +1413,13 @@ main() {
     _n=$(printf '%s\n' "$_all" | grep -c '')
     _first=$(printf '%s\n' "$_all" | sed -n '1p')
     case "$_t" in
-      ollama) S_ollama=yes; printf '%-10s %s  (version not run: `ollama list` is the only Ollama command this script runs)\n' "$_t" "$_first" ;;
+      ollama) S_ollama=yes; printf '%-10s %s  (version not run: `ollama list` is the only Ollama command this script runs; see section 12)\n' "$_t" "$_first" ;;
+      codex|gemini)
+        # Never executed: `codex --version` writes under ~/.codex. The version comes from package metadata.
+        [ "$_t" = codex ] && S_codex=yes
+        _v=$(npm_pkg_version "$_first" "$_t")
+        if [ -n "$_v" ]; then printf '%-10s %s -> version %s (read from package.json; the command was not run)\n' "$_t" "$_first" "$_v"
+        else printf '%-10s %s -> version: not run (would write state)\n' "$_t" "$_first"; fi ;;
       llm-router)
         if [ "$WRONG_PKG" = yes ] && [ -z "$RIGHT_VER" ]; then
           printf '%-10s %s  (--version not run: the command belongs to the wrong package)\n' "$_t" "$_first"
@@ -1219,7 +1431,6 @@ main() {
       *)
         _v=$(one_ver 10 "$_first" --version)
         [ "$_t" = claude ] && S_claude_ver=${_v%% \[*}
-        [ "$_t" = codex ] && S_codex=yes
         printf '%-10s %s -> %s\n' "$_t" "$_first" "$_v" ;;
     esac
     [ "$_n" -gt 1 ] && printf '%s\n' "$_all" | sed '1d' | head -4 | sed 's/^/           also: /'
@@ -1244,7 +1455,7 @@ main() {
   fi
   for _cj in "$HOME/.claude.json" "${CLAUDE_CONFIG_DIR:+$CLAUDE_CONFIG_DIR/.claude.json}"; do
     [ -n "$_cj" ] && [ -f "$_cj" ] || continue
-    if [ -n "$PY" ]; then pyrun claudejson "$_cj" "$_cj" | grep -E 'oauthAccount=|not readable'; else printf '  %s: (text scan) oauthAccount=%s primaryApiKey=%s\n' "$_cj" "$(grep -q '"oauthAccount"' "$_cj" && echo yes || echo no)" "$(grep -q '"primaryApiKey"' "$_cj" && echo yes || echo no)"; grep -q '"oauthAccount"' "$_cj" && FACTS="$FACTS${NL}oauth_account=yes"; fi
+    if [ -n "$PY" ]; then PY_KEEP='oauthAccount=|not readable'; pyrun claudejson "$_cj" "$_cj"; else printf '  %s: (text scan) oauthAccount=%s primaryApiKey=%s\n' "$_cj" "$(grep -q '"oauthAccount"' "$_cj" && echo yes || echo no)" "$(grep -q '"primaryApiKey"' "$_cj" && echo yes || echo no)"; grep -q '"oauthAccount"' "$_cj" && FACTS="$FACTS${NL}oauth_account=yes"; fi
   done
   if [ "$OS_KERNEL" = Darwin ]; then
     printf 'macOS keychain item "Claude Code-credentials": NOT CHECKED (this script runs no keychain command). On macOS a subscription login normally lives there.\n'
@@ -1294,12 +1505,13 @@ main() {
     for _ph in "$_root"/lib/python*/site-packages/llm_router/hooks "$_root"/Lib/site-packages/llm_router/hooks; do [ -d "$_ph" ] && PKG_HOOKS=$_ph; done
   fi
   LRD_PKG_HOOKS=$PKG_HOOKS; export LRD_PKG_HOOKS
-  _sdone="|"
+  _sdone="|"; SETTINGS_SEEN=no
   for _sd in "$CC_DIR" "$RT_CLAUDE_DIR"; do
     case "$_sdone" in *"|$_sd|"*) continue ;; esac
     _sdone="$_sdone$_sd|"
     _sf="$_sd/settings.json"
     if [ ! -f "$_sf" ]; then printf '%s: absent\n' "$_sf"; continue; fi
+    SETTINGS_SEEN=yes
     if [ -n "$PY" ]; then pyrun settings "$_sf" "$_sf"; else
       scan_json_keys "$_sf" "$_sf"
       _hn=$(grep -cE '"command"[[:space:]]*:.*llm[_-]router' "$_sf" 2>/dev/null)
@@ -1317,14 +1529,16 @@ main() {
     case "$_cjdone" in *"|$_cj|"*) continue ;; esac
     _cjdone="$_cjdone$_cj|"
     if [ ! -f "$_cj" ]; then printf '%s: absent\n' "$_cj"; continue; fi
-    if [ -n "$PY" ]; then pyrun claudejson "$_cj" "$_cj" | grep -v 'oauthAccount='; else
+    if [ -n "$PY" ]; then PY_DROP='oauthAccount='; pyrun claudejson "$_cj" "$_cj"; else
       printf '  %s: (text scan) lines naming "llm_router": %s\n' "$_cj" "$(grep -c '"llm_router"' "$_cj" 2>/dev/null)"
       grep -q '"llm_router"[[:space:]]*:' "$_cj" 2>/dev/null && FACTS="$FACTS${NL}mcp_registered=yes"
     fi
   done
   for _mf in "$PWD/.mcp.json" "$HOME/Library/Application Support/Claude/claude_desktop_config.json" "$HOME/.config/Claude/claude_desktop_config.json" "${APPDATA:+$APPDATA/Claude/claude_desktop_config.json}"; do
     [ -n "$_mf" ] && [ -f "$_mf" ] || continue
-    if [ -n "$PY" ]; then pyrun mcpfile "$_mf" "$_mf"; else printf '  %s: (text scan) lines naming "llm_router": %s\n' "$_mf" "$(grep -c '"llm_router"' "$_mf" 2>/dev/null)"; fi
+    # the current directory is not printed: it can name a project or a client
+    _ml=$_mf; [ "$_mf" = "$PWD/.mcp.json" ] && _ml="./.mcp.json"
+    if [ -n "$PY" ]; then pyrun mcpfile "$_mf" "$_ml"; else printf '  %s: (text scan) lines naming "llm_router": %s\n' "$_ml" "$(grep -c '"llm_router"' "$_mf" 2>/dev/null)"; fi
   done
   HOOK_INTERP=$(fact hook_interp); MCP_CMD=$(fact mcp_cmd)
   _nd="none registered"; [ -n "$PY" ] || _nd="not determined (text scan)"
@@ -1344,12 +1558,12 @@ main() {
 
   # ---------------------------------------------------------------- 8
   hdr "8 ENTERPRISE-MANAGED SETTINGS"
-  MANAGED_ANY=no
+  MANAGED_ANY=no; MANAGED_UNREAD=no
   managed_file() {
     [ -e "$1" ] || { printf '  %s: absent\n' "$1"; return; }
     MANAGED_ANY=yes
-    if [ ! -r "$1" ]; then printf '  %s: PRESENT but not readable by this user\n' "$1"; return; fi
-    if [ -n "$PY" ]; then pyrun managed "$1" "$1"; else case "$1" in *.plist) printf '  %s: present (plist; no parser available, keys not read)\n' "$1" ;; *) scan_json_keys "$1" "$1" ;; esac; fi
+    if [ ! -r "$1" ]; then MANAGED_UNREAD=yes; printf '  %s: PRESENT but not readable by this user\n' "$1"; return; fi
+    if [ -n "$PY" ]; then pyrun managed "$1" "$1" || MANAGED_UNREAD=yes; else MANAGED_UNREAD=yes; case "$1" in *.plist) printf '  %s: present (plist; no parser available, keys not read)\n' "$1" ;; *) scan_json_keys "$1" "$1" ;; esac; fi
   }
   managed_dir() {
     managed_file "$1/managed-settings.json"
@@ -1381,13 +1595,17 @@ main() {
       managed_dir "/c/Program Files/ClaudeCode"
       managed_file "/c/ProgramData/ClaudeCode/managed-settings.json"
       for _rk in /proc/registry/HKEY_LOCAL_MACHINE/SOFTWARE/Policies/ClaudeCode/Settings /proc/registry/HKEY_CURRENT_USER/SOFTWARE/Policies/ClaudeCode/Settings; do
-        if [ -e "$_rk" ]; then MANAGED_ANY=yes; printf '  registry %s: PRESENT (run the .ps1 for its keys)\n' "$_rk"; else printf '  registry %s: absent or not visible from this shell (the .ps1 reads it)\n' "$_rk"; fi
+        if [ -e "$_rk" ]; then MANAGED_ANY=yes; MANAGED_UNREAD=yes; printf '  registry %s: PRESENT (run the .ps1 for its keys)\n' "$_rk"; else printf '  registry %s: absent or not visible from this shell (the .ps1 reads it)\n' "$_rk"; fi
       done ;;
   esac
   if [ -n "${LRD_TEST_MANAGED_DIR:-}" ]; then printf '  (test override LRD_TEST_MANAGED_DIR is set)\n'; managed_dir "$LRD_TEST_MANAGED_DIR"; fi
   if [ -f "$CC_DIR/remote-settings.json" ]; then MANAGED_ANY=yes; managed_file "$CC_DIR/remote-settings.json"; fi
   printf 'note: server-managed settings (set in the claude.ai admin console) are fetched at login and may not be on disk; inside Claude Code, /status shows "Setting sources".\n'
   S_policy_hooks=$(fact hooks_disabled_by_policy); S_policy_mcp=$(fact mcp_blocked_by_policy)
+  fact_any managed_unread yes && MANAGED_UNREAD=yes
+  # "no" is printed only when every managed source that exists was read. Otherwise: unknown.
+  if [ "$MANAGED_UNREAD" = yes ]; then _pdef="unknown (a managed settings source exists but could not be read)"; else _pdef=no; fi
+  S_policy_hooks=${S_policy_hooks:-$_pdef}; S_policy_mcp=${S_policy_mcp:-$_pdef}
 
   # ---------------------------------------------------------------- 9
   hdr "9 ROUTER'S OWN NON-MUTATING COMMANDS"
@@ -1411,8 +1629,16 @@ main() {
   ENV_ENFORCE=""; YAML_ENFORCE=""
   if [ -d "$STATE_DIR" ]; then
     _cnt=$(ls -A "$STATE_DIR" 2>/dev/null | grep -c '')
-    printf 'top-level entries: %s (newest first, up to 30; size in bytes)\n' "$_cnt"
-    LC_ALL=C ls -lnt "$STATE_DIR" 2>/dev/null | awk 'NR > 1 && NF >= 9 { name = $9; for (i = 10; i <= NF; i++) name = name " " $i; printf "  %11s  %s %2s %5s  %s%s\n", $5, $6, $7, $8, name, (substr($1, 1, 1) == "d" ? "/" : "") }' | head -30
+    printf 'top-level entries: %s (newest first; size in bytes). A name is printed only when it is a file name llm-router itself uses; any other name is counted, not printed.\n' "$_cnt"
+    LC_ALL=C ls -lnAt "$STATE_DIR" 2>/dev/null | awk -v OKN="$LRD_STATE_NAMES" '
+      BEGIN { n = split(OKN, a, " "); for (i = 1; i <= n; i++) ok[a[i]] = 1 }
+      NR > 1 && NF >= 9 {
+        name = $9; for (i = 10; i <= NF; i++) name = name " " $i;
+        t = substr($1, 1, 1); if (t == "l") sub(/ -> .*$/, "", name);
+        if (name in ok) { if (shown < 40) printf "  %11s  %s %2s %5s  %s%s\n", $5, $6, $7, $8, name, (t == "d" ? "/" : ""); shown++ }
+        else if (t == "d") od++; else of++
+      }
+      END { if (shown > 40) printf "  ... %d known names in total, first 40 shown\n", shown; if (of) printf "  [other-file] x%d\n", of; if (od) printf "  [other-dir] x%d\n", od }'
     if [ -f "$STATE_DIR/.env" ]; then
       printf '.env variables (NAMES only; values shown only for allowlisted mode flags):\n'
       _envl=$(awk '{ line = $0; sub(/^[ \t]+/, "", line); sub(/^export[ \t]+/, "", line); if (line ~ /^#/ || line !~ /=/) next; k = line; sub(/[ \t]*=.*/, "", k); if (k ~ /^[A-Za-z_][A-Za-z0-9_]*$/) { v = line; sub(/^[^=]*=[ \t]*/, "", v); gsub(/^["\047]|["\047]$/, "", v); print k "\t" v } }' "$STATE_DIR/.env" 2>/dev/null)
@@ -1435,8 +1661,11 @@ main() {
     fi
     if [ -f "$STATE_DIR/routing.yaml" ]; then
       YAML_ENFORCE=$(sed -n 's/^[[:space:]]*enforce:[[:space:]]*//p' "$STATE_DIR/routing.yaml" 2>/dev/null | head -1 | sed 's/#.*//' | tr -d "\"' \t")
-      val_is_safe "$YAML_ENFORCE" || YAML_ENFORCE=""
-      printf 'routing.yaml enforce: %s\n' "${YAML_ENFORCE:-not set}"
+      case "$YAML_ENFORCE" in
+        "") printf 'routing.yaml enforce: not set\n' ;;
+        smart|hard|soft|advise|suggest|shadow|off) printf 'routing.yaml enforce: %s\n' "$YAML_ENFORCE" ;;
+        *) YAML_ENFORCE=""; printf 'routing.yaml enforce: set, but not a known mode name (value not printed)\n' ;;
+      esac
     fi
     if [ -f "$STATE_DIR/authority" ]; then
       _au=$(head -c 40 "$STATE_DIR/authority" 2>/dev/null | tr -d ' \t\r\n')
@@ -1499,7 +1728,11 @@ main() {
       [ -f "$_lf" ] || continue
       case "$_lf" in */hook_errors.log) continue ;; esac
       _lk=$((_lk + 1)); [ "$_lk" -le 6 ] || continue
-      printf '%s: %s line(s); shape of the last 50:\n' "$_lf" "$(grep -c '' "$_lf" 2>/dev/null)"
+      # a log file name is printed only when it is a name llm-router itself uses
+      _lb=${_lf##*/}
+      case " $LRD_STATE_NAMES " in *" $_lb "*) _ll=$_lb ;; *) _ll="[other-log #$_lk]" ;; esac
+      case "$_lf" in "$STATE_DIR"/logs/*) _ll="logs/$_ll" ;; esac
+      printf '%s: %s line(s); shape of the last 50:\n' "$_ll" "$(grep -c '' "$_lf" 2>/dev/null)"
       tail -n 50 "$_lf" 2>/dev/null | awk -v MODE=text "$LRD_AWK_LOGSHAPE" | tail -n 9
     done
     [ "$_lk" -eq 0 ] && printf 'other *.log files: none\n'
@@ -1511,21 +1744,54 @@ main() {
 
   # ---------------------------------------------------------------- 12
   hdr "12 OLLAMA"
-  S_ollama_models=0
+  # unknown until `ollama list` really ran and ended with rc=0
+  S_ollama_models=unknown
   _ol=$(path_all ollama | sed -n '1p')
   if [ -n "$_ol" ]; then
     # `ollama list` asks the Ollama server named by OLLAMA_HOST. Run it only when that is this machine.
     _oh=$(url_class "$(env_val OLLAMA_HOST)")
     case "$_oh" in
       empty|localhost:*)
-        show_cmd "ollama list" 10 25 "$_ol" list
-        if [ "$TL_TO" = 0 ] && [ "$TL_RC" = 0 ]; then S_ollama_models=$(printf '%s\n' "$TL_OUT" | awk 'NR > 1 && NF >= 3 && $2 ~ /^[0-9a-f]+$/ { n++ } END { print n + 0 }'); fi ;;
+        # `ollama list` STARTS the Ollama app when no server answers. So it runs only when a
+        # server process already exists.
+        ollama_server_running; _osr=$?
+        if [ "$_osr" = 0 ]; then
+          run_tl 10 "$_ol" list
+          if [ "$TL_TO" = 1 ]; then
+            printf '$ ollama list  -> TIMED OUT after 10s (killed)\n'
+          else
+            printf '$ ollama list  [rc=%s %s%s]\n' "$TL_RC" "$(fmt_ms "$TL_MS")" "$([ "$TL_CUT" = 1 ] && echo ' OUTPUT-CUT-AT-64KB')"
+            # Only model rows are printed, and only a plain model name. A name with a registry
+            # host or a namespace, and every other line of the output, is counted, not printed.
+            _olp=$(printf '%s\n' "$TL_OUT" | awk '
+              NR == 1 && $1 == "NAME" { next }
+              NF >= 3 && $2 ~ /^[0-9a-f]+$/ && length($2) >= 6 && length($2) <= 16 {
+                rows++;
+                if ($1 ~ /^[a-z0-9][a-z0-9._-]*(:[A-Za-z0-9._-]+)?$/ && length($1) <= 60) { if (shown < 25) printf "  | %s\n", $1; shown++ } else priv++;
+                next
+              }
+              $0 !~ /^[ \t\r]*$/ { other++ }
+              END {
+                if (shown > 25) printf "  | ... %d plain model names in total, first 25 shown\n", shown;
+                if (priv) printf "  | [model with a registry host or namespace] x%d\n", priv;
+                if (other) printf "  | [other output line] x%d (not printed)\n", other;
+                printf "@@models=%d\n", rows
+              }')
+            printf '%s\n' "$_olp" | grep -v '^@@models='
+            if [ "$TL_RC" = 0 ]; then S_ollama_models=$(printf '%s\n' "$_olp" | sed -n 's/^@@models=//p' | tail -1); fi
+          fi
+        elif [ "$_osr" = 1 ]; then
+          printf 'ollama list: not run (no Ollama process). The command would start the Ollama app.\n'
+        else
+          printf 'ollama list: not run (the process table could not be read, so it is not known whether an Ollama server runs).\n'
+        fi ;;
       *)
         printf 'ollama list NOT run: OLLAMA_HOST points to another machine (%s), so the command would make a network request.\n' "$_oh"
-        S_ollama_models="not-checked (remote OLLAMA_HOST)" ;;
+        S_ollama_models="unknown (remote OLLAMA_HOST, not checked)" ;;
     esac
   else
     printf 'ollama: not on PATH (no HTTP probe is made)\n'
+    S_ollama_models="n/a (ollama not on PATH)"
   fi
 
   # ---------------------------------------------------------------- 13
@@ -1545,7 +1811,16 @@ main() {
   fact_any primary_api_key yes && S_auth="$S_auth console_api_key_stored"
   if fact_any oauth_file yes; then S_auth="$S_auth oauth_file($(fact subscription_type))"; elif fact_any oauth_account yes; then S_auth="$S_auth oauth_account_in_claude_json"; fi
   [ -z "$S_auth" ] && S_auth=" none-detected$([ "$OS_KERNEL" = Darwin ] && echo ' (macOS keychain not checked)')"
+  # A count or a "no" is printed only when the files were really read. Otherwise: unknown.
   _hr=$(fact hooks_registered)
+  _cu=no; fact_any config_unread yes && _cu=yes; [ "$PY_FAIL" = yes ] && _cu=yes
+  if [ -z "$_hr" ]; then
+    if [ "$SETTINGS_SEEN" = no ]; then _hr=0; else _hr="unknown (settings.json exists but could not be read)"; fi
+  fi
+  if fact_any mcp_registered yes; then _mr=yes
+  elif [ "$_cu" = yes ]; then _mr="unknown (a config file could not be read)"
+  elif [ -z "$PY" ]; then _mr="no (text scan)"
+  else _mr=no; fi
   printf 'diag_version: %s\n' "$LRD_VERSION"
   printf 'os: %s\n' "$S_os"
   printf 'python_ok: %s\n' "$([ -n "$ROUTER_CMD" ] && echo "$S_python_ok" || echo "n/a (llm-router not on PATH)")"
@@ -1558,17 +1833,17 @@ main() {
   printf 'same_install_path_hooks_mcp: %s\n' "$SAME"
   printf 'claude_present: %s\n' "$([ -n "$S_claude_ver" ] && echo yes || echo no)"
   printf 'claude_config_dir_mismatch: %s\n' "$([ "$CC_DIR" != "$RT_CLAUDE_DIR" ] && echo yes || echo no)"
-  printf 'hooks_registered: %s\n' "${_hr:-0}"
+  printf 'hooks_registered: %s\n' "$_hr"
   _fb=$(fact hooks_broken); _fs=$(fact hooks_stale); _fm=$(fact mcp_cmd_exists); _fl=$(fact statusline); _fu=$(fact user_disable_all_hooks)
   printf 'hooks_broken: %s\n' "${_fb:-n/a}"
   printf 'hooks_stale: %s\n' "${_fs:-n/a}"
-  printf 'mcp_registered: %s\n' "$(fact_any mcp_registered yes && echo yes || echo no)"
+  printf 'mcp_registered: %s\n' "$_mr"
   printf 'mcp_command_exists: %s\n' "${_fm:-n/a}"
   printf 'statusline: %s\n' "${_fl:-n/a}"
   printf 'managed_settings_present: %s\n' "$MANAGED_ANY"
-  printf 'hooks_disabled_by_policy: %s\n' "${S_policy_hooks:-no}"
+  printf 'hooks_disabled_by_policy: %s\n' "$S_policy_hooks"
   printf 'hooks_disabled_by_user_setting: %s\n' "${_fu:-n/a}"
-  printf 'mcp_blocked_by_policy: %s\n' "${S_policy_mcp:-no}"
+  printf 'mcp_blocked_by_policy: %s\n' "$S_policy_mcp"
   printf 'proxy_set: %s\n' "$S_proxy"
   printf 'no_proxy_covers_localhost: %s\n' "$NP_LOCAL"
   printf 'auth_type:%s\n' "$S_auth"
@@ -1606,7 +1881,21 @@ for _n in HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy ANTH
   _h=$(url_host "$_v")
   case "$(printf '%s' "$_h" | tr '[:upper:]' '[:lower:]')" in ""|localhost|127.0.0.1|::1|0.0.0.0|api.anthropic.com|api.openai.com|pypi.org|registry.npmjs.org) ;; *) LRD_R_NETHOSTS="$LRD_R_NETHOSTS$_h$NL" ;; esac
 done
-export LRD_R_USERS LRD_R_HOSTS LRD_R_HOMES LRD_R_NETHOSTS
+export LRD_R_USERS LRD_R_HOSTS LRD_R_HOMES LRD_R_NETHOSTS LRD_FILE_HINT
+
+# Self-test of the redaction filter on THIS awk, before anything is printed. A fixed line with a
+# fake key, a fake e-mail, other-user paths, a URL host, a password and fake user / host / home
+# literals goes in; the exact redacted line must come out. On any difference the script stops:
+# it never prints a report that it could not redact.
+_st_in='k sk-ant-api03-LRDselfTEST0123456789abcd m jane.doe@corp.example p /home/jane.doe/x C:\Users\Jane.Doe\y /lrd/selfhome/z u http://proxy.corp.example:3128/q w password=hunter2 b Basic dXNlcjpwYXNzd29yZA== i lrdselfuser@lrdselfhost'
+_st_want='k [REDACTED] m [EMAIL] p /home/[USER]/x C:\Users\[USER]\y ~/z u http://[NET-HOST]:3128/q w password=[REDACTED] b Basic [REDACTED] i [USER]@[HOST]'
+_st_got=$(printf '%s\n' "$_st_in" | LRD_R_USERS=lrdselfuser LRD_R_HOSTS=lrdselfhost LRD_R_HOMES=/lrd/selfhome LRD_R_NETHOSTS= awk "$LRD_AWK_REDACT" 2>/dev/null | sed -n '1p')
+if [ "$_st_got" != "$_st_want" ]; then
+  echo "llm-router-diag: the redaction self-test FAILED with the awk on this machine. Refusing to run, because the output could not be redacted. Nothing was collected."
+  echo "self-test detail (the fixed test line only; no data of this machine): got=[$_st_got]"
+  echo "== END == lines=3 complete=NO (redaction self-test failed)"
+  exit 0
+fi
 
 main 2>&1 | awk "$LRD_AWK_REDACT"
 exit 0

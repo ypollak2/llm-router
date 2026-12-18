@@ -66,6 +66,81 @@ jobs:
             diag-*.txt
             install-*.txt
 
+  # CANARY jobs: the runner HOME is seeded with FAKE secrets (ids CNRY01..CNRY44) and fake CLIs
+  # (one hangs, one floods). The job FAILS when any canary, the runner user name or the host name
+  # is in the report, when the run is over its wall-time bound, or when complete=yes is missing.
+  # CNRY11 is the positive control: an allowlisted mode-flag value that MUST be found.
+  canary-sh:
+    name: canary / sh / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-22.04, macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Seed canaries (fake secrets, fake CLIs) and print the canary list
+        run: |
+          H="$HOME"; CT="$RUNNER_TEMP/cnry"
+          if command -v cygpath >/dev/null 2>&1; then H=$(cygpath -m "$HOME"); CT="$(cygpath -m "$RUNNER_TEMP")/cnry"; fi
+          mkdir -p "$CT"
+          python scripts/diag/ci/seed_canary.py --home "$H" --tmp "$CT" --kind sh
+          echo "CT=$CT" >> "$GITHUB_ENV"
+          echo "CH=$H" >> "$GITHUB_ENV"
+          bash --version | head -1; awk --version 2>/dev/null | head -1 || true
+      - name: Canary run (python helper)
+        run: bash scripts/diag/ci/run_canary_sh.sh py
+      - name: Canary run (LRD_NO_PYTHON=1)
+        if: always()
+        run: bash scripts/diag/ci/run_canary_sh.sh nopy
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: canary-sh-${{ matrix.os }}
+          path: diag-canary-*.txt
+
+  canary-ps1:
+    name: canary / ps1 / ${{ matrix.shell }}
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [pwsh, powershell]
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Seed canaries (fake secrets, fake CLIs) and print the canary list
+        run: |
+          $ct = Join-Path $env:RUNNER_TEMP 'cnry'
+          New-Item -ItemType Directory -Force -Path $ct | Out-Null
+          python scripts/diag/ci/seed_canary.py --home $env:USERPROFILE --tmp $ct --kind ps1
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          "CT=$ct" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "CH=$env:USERPROFILE" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Canary run (documented -File form, then the script-block form)
+        run: ./scripts/diag/ci/run_canary_ps1.ps1 -Part main
+      - name: Language-mode guard (ConstrainedLanguage)
+        if: always()
+        run: ./scripts/diag/ci/run_canary_ps1.ps1 -Part clm
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: canary-ps1-${{ matrix.shell }}
+          path: diag-canary-*.txt
+
   ps1:
     name: ps1 / ${{ matrix.shell }} / ${{ matrix.state }}
     runs-on: windows-latest

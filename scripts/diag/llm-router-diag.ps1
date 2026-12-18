@@ -1,19 +1,44 @@
 # llm-router work-computer diagnostic for native Windows (PowerShell 5.1 and 7).
 #
+# Run it from a PowerShell window (not from cmd.exe):
+#
 #   powershell -NoProfile -File .\llm-router-diag.ps1 | Out-File -Encoding utf8 llm-router-diag.txt
+#
+# Use exactly this form. `> llm-router-diag.txt` writes UTF-16 on Windows PowerShell 5.1;
+# `| Out-File -Encoding utf8` writes UTF-8 on both Windows PowerShell 5.1 and PowerShell 7.
+# The script itself writes nothing: the file is made by your Out-File, not by the script.
+# Then send llm-router-diag.txt AS A FILE (attach it). Do not paste it into a chat: one chat
+# message is cut at 4096 characters and the report is longer than that.
 #
 # If the execution policy blocks the file, this runs its text as a script block. It changes no policy:
 #   powershell -NoProfile -Command "& ([scriptblock]::Create((Get-Content -Raw .\llm-router-diag.ps1)))" | Out-File -Encoding utf8 llm-router-diag.txt
 #
 # READ-ONLY: creates, changes and deletes nothing; starts/stops no service or task; installs nothing;
 # does not need admin; does not touch the execution policy.
-# NO NETWORK: launches only local --version commands, `ollama list`, and two router commands that were
-# read and found non-mutating (`llm-router --version`, `llm-router install --check`).
-# Every external command has a hard time limit. Every printed line goes through one redaction function.
+# NO NETWORK: launches only local --version commands (python, pip, pipx, uv, claude, llm-router),
+# `ollama list` (only when an Ollama server process is already running, because that command starts
+# the Ollama app otherwise), and one more router command that was read and found non-mutating
+# (`llm-router install --check`). `codex` and `gemini` are never executed (`codex --version` writes
+# under ~/.codex); their version is read from package metadata.
+# Every external command has a hard time limit, its captured output is capped at 64 KB, and its whole
+# process tree is ended at the limit. Every printed line goes through one redaction function that
+# FAILS CLOSED: a line that cannot be redacted is dropped, never printed raw. The redaction is
+# self-tested before anything is collected; when the self-test fails, or the PowerShell language mode
+# is not FullLanguage, the script stops with one clear line.
 # Values of environment variables are never printed, except a short allowlist of non-secret mode flags.
 
 $ErrorActionPreference = 'SilentlyContinue'
-$LrdVersion = '1.0.0 2026-12-18'
+$LrdVersion = '1.1.0 2026-12-18'
+$LrdFileHint = 'SEND THIS REPORT AS A FILE: save it as llm-router-diag.txt and attach the file. Do not paste it: a chat message is cut at 4096 characters.'
+$LrdCap = 65536
+# The redaction below needs .NET method calls. A restricted language mode (ConstrainedLanguage on a
+# managed PC) blocks them, so the script must not go on: it could print lines that were not redacted.
+$LrdLangMode = "$($ExecutionContext.SessionState.LanguageMode)"
+if ($LrdLangMode -ne 'FullLanguage') {
+  Write-Output "llm-router-diag: this PowerShell runs in language mode '$LrdLangMode', not FullLanguage. Refusing to run, because the output could not be redacted. Nothing was collected. Run llm-router-diag.sh from Git Bash or WSL instead."
+  Write-Output '== END == lines=2 complete=NO (PowerShell language mode is not FullLanguage)'
+  return
+}
 $AuditedRouterVersion = '16.7.0'
 $script:Lines = New-Object System.Collections.Generic.List[string]
 $script:Facts = @{}
@@ -73,18 +98,34 @@ foreach ($n in @('HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','ANTHROPIC_BASE_URL','AN
     if ($h -and (@('localhost','127.0.0.1','::1','0.0.0.0','api.anthropic.com','api.openai.com','pypi.org','registry.npmjs.org') -notcontains $h.ToLower()) -and ($script:NetHosts -notcontains $h)) { $script:NetHosts += $h }
   }
 }
+# key: value / key=value. A quoted value runs to its closing quote.
 $KvEval = [System.Text.RegularExpressions.MatchEvaluator] {
   param($m)
-  $val = $m.Groups[2].Value
-  if (($Vocab -contains $val.ToLower()) -or ($val -match '^\d{1,8}$') -or $val.StartsWith('[') -or $val.StartsWith('<')) { return $m.Value }
-  return ($m.Groups[1].Value + '[REDACTED]')
+  $val = $m.Groups['v'].Value
+  if (($val -eq '') -or ($Vocab -contains $val.ToLower()) -or ($val -match '^\d{1,8}$') -or $val.StartsWith('[') -or $val.StartsWith('<')) { return $m.Value }
+  return ($m.Groups['k'].Value + $m.Groups['q'].Value + '[REDACTED]' + $m.Groups['c'].Value)
 }
-function Protect-Line([string]$s) {
+# scheme://host -> scheme://[NET-HOST] unless the host is this machine or a well-known public one.
+$PubHosts = @('localhost','127.0.0.1','[::1]','0.0.0.0','[net-host]','[redacted]','api.anthropic.com','api.openai.com','pypi.org','files.pythonhosted.org','registry.npmjs.org','github.com','claude.ai','docs.anthropic.com','ollama.com')
+$UrlEval = [System.Text.RegularExpressions.MatchEvaluator] {
+  param($m)
+  if ($PubHosts -contains $m.Groups['h'].Value.ToLower()) { return $m.Value }
+  return ($m.Groups['p'].Value + '[NET-HOST]')
+}
+# Protect-LineCore does the work with errors made terminating. Protect-Line wraps it and FAILS CLOSED:
+# if any step throws, the line is dropped and a fixed marker is printed instead. A line is never
+# printed raw. ($Probe forces an error; the start-up self-test uses it to prove the wrapper works.)
+function Protect-LineCore([string]$s, [bool]$Probe) {
+  $ErrorActionPreference = 'Stop'
   if ($null -eq $s) { return '' }
   $s = [regex]::Replace($s, '\x1b\[[0-9;?]*[A-Za-z]', '')
+  if ($Probe) { $s = [regex]::Replace($s, '(', '') }
   $s = [regex]::Replace($s, '://[^/@\s"]+@', '://[REDACTED]@')
-  foreach ($h in $script:HomeLits) { if ($h) { $s = [regex]::Replace($s, [regex]::Escape($h), '~', 'IgnoreCase') } }
+  foreach ($h in $script:HomeLits) { if ($h) { $s = [regex]::Replace($s, [regex]::Escape($h) + '(?![A-Za-z0-9_.-])', '~', 'IgnoreCase') } }
   foreach ($h in $script:NetHosts) { $s = [regex]::Replace($s, '(?i)(?<![A-Za-z0-9_])' + [regex]::Escape($h) + '(?![A-Za-z0-9_])', '[NET-HOST]') }
+  $s = [regex]::Replace($s, '(?i)(?<p>[a-z][a-z0-9+.-]*://(?:\[REDACTED\]@)?)(?<h>\[[0-9a-f:.]+\]|[^/:?#\s"<>),;]+)', $UrlEval)
+  # Any user: the path segment after \Users\, /Users/, /home/ -> [USER] (Public, Shared, Default stay).
+  $s = [regex]::Replace($s, '(?i)(?<=[\\/](?:Users|home)[\\/])(?!(?:Public|Shared|Default|\[USER\])(?:[\\/]|$))(?:[^\\/\s"<>|]+(?: [^\\/\s"<>|]+){0,2}(?=[\\/])|[^\\/\s"<>|:;,)]+)', '[USER]')
   $s = [regex]::Replace($s, '(?<![A-Za-z0-9])sk-ant-[A-Za-z0-9_-]{10,}', '[REDACTED]')
   $s = [regex]::Replace($s, '(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}', '[REDACTED]')
   $s = [regex]::Replace($s, '(?<![A-Za-z0-9])gh[pousr]_[A-Za-z0-9]{20,}', '[REDACTED]')
@@ -99,16 +140,26 @@ function Protect-Line([string]$s) {
   $s = [regex]::Replace($s, '(?<![A-Za-z0-9])pplx-[A-Za-z0-9]{20,}', '[REDACTED]')
   $s = [regex]::Replace($s, 'eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}', '[REDACTED]')
   $s = [regex]::Replace($s, '[Bb]earer +[A-Za-z0-9._~+/=-]{8,}', 'Bearer [REDACTED]')
-  $s = [regex]::Replace($s, '(?i)((?:api[_-]?key|token|secret|passwd|password|authorization|credential|cookie)[a-z0-9_]*"?[ \t]*[:=][ \t]*"?)([^ \t",;}]+)', $KvEval)
+  $s = [regex]::Replace($s, '[Bb][Aa][Ss][Ii][Cc] +(?=[A-Za-z0-9+/=._~-]{8,})(?=[A-Za-z0-9+/=._~-]*[0-9=+/]|[A-Za-z0-9+/=._~-]+[A-Z])[A-Za-z0-9+/=._~-]+', 'Basic [REDACTED]')
+  $s = [regex]::Replace($s, '(?i)(?<k>(?:api[_-]?key|token|secret|passwd|password|passphrase|pwd|authorization|credential|cookie)[a-z0-9_]*["'']?[ \t]*[:=][ \t]*)(?:(?<q>")(?<v>[^"]*)(?<c>"?)|(?<q>'')(?<v>[^'']*)(?<c>''?)|(?<v>[^ \t",;}]+))', $KvEval)
   $s = [regex]::Replace($s, '[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}', '[EMAIL]')
   $s = [regex]::Replace($s, '[0-9a-fA-F]{32,}', '[REDACTED]')
   $s = [regex]::Replace($s, '(?<![A-Za-z0-9+_-])(?=[A-Za-z0-9+_-]*[0-9])(?=[A-Za-z0-9+_-]*[A-Za-z])[A-Za-z0-9+_-]{32,}', '[REDACTED]')
-  $s = [regex]::Replace($s, '(?<![A-Za-z0-9+/_\\:.~-])(?=[A-Za-z0-9+/]*[0-9])(?=[A-Za-z0-9+/]*[a-z])(?=[A-Za-z0-9+/]*[A-Z])[A-Za-z0-9+/]{40,}={0,2}', '[REDACTED]')
+  $s = [regex]::Replace($s, '(?<![A-Za-z0-9+/_\\.~-])(?!/)(?=[A-Za-z0-9+/]*[0-9])(?=[A-Za-z0-9+/]*[a-z])(?=[A-Za-z0-9+/]*[A-Z])[A-Za-z0-9+/]{32,}={0,2}', '[REDACTED]')
   foreach ($u in $script:UserLits) { $s = [regex]::Replace($s, '(?i)(?<![A-Za-z0-9_])' + [regex]::Escape($u) + '(?![A-Za-z0-9_])', '[USER]') }
   foreach ($h in $script:HostLits) { $s = [regex]::Replace($s, '(?i)(?<![A-Za-z0-9_])' + [regex]::Escape($h) + '(?![A-Za-z0-9_])', '[HOST]') }
   $s = [regex]::Replace($s, '[^\x09\x20-\x7E]', '?')
   if ($s.Length -gt 400) { $s = $s.Substring(0, 400) + ' ...[cut]' }
   return $s
+}
+function Protect-Line([string]$s, [bool]$Probe = $false) {
+  try {
+    $r = Protect-LineCore $s $Probe
+    if ($null -eq $r) { return '[REDACTION-ERROR line dropped]' }
+    return [string]$r
+  } catch {
+    return '[REDACTION-ERROR line dropped]'
+  }
 }
 function Out-L([string]$s) {
   foreach ($part in ("$s" -split "`r?`n")) { $script:Lines.Add((Protect-Line $part)) }
@@ -155,9 +206,38 @@ function Get-Props($obj) { if ($null -eq $obj) { return @() } return @($obj.PSOb
 function Test-RouterText([string]$s) { if (-not $s) { return $false } $l = $s.ToLower(); return ($l.Contains('llm_router') -or $l.Contains('llm-router') -or $l.Contains('llm-routing')) }
 function Get-Count($v) { if ($null -eq $v) { return 0 } return @($v).Count }
 
-# Invoke-Limited: run one program with a hard time limit. Returns Out, Rc, Ms, TimedOut.
+# Stop-Tree: end the process tree of a process THIS SCRIPT started. It goes by process id and
+# parent process id only, never by name. It works on Windows PowerShell 5.1, where
+# Process.Kill($true) does not exist. A process counts as a child only when it was created inside
+# the life of its parent ($t0..$t1), so a re-used process id cannot pull in a stranger.
+function Stop-Tree($proc, [datetime]$t0, [datetime]$t1) {
+  $ids = New-Object System.Collections.Generic.List[int]
+  try {
+    $all = @(Get-CimInstance -ClassName Win32_Process -Property ProcessId, ParentProcessId, CreationDate -ErrorAction Stop)
+    $queue = New-Object System.Collections.Queue
+    $queue.Enqueue(@([int]$proc.Id, $t0, $t1))
+    while ($queue.Count -gt 0) {
+      $it = $queue.Dequeue()
+      foreach ($c in $all) {
+        if (($null -ne $c.CreationDate) -and ([int]$c.ParentProcessId -eq $it[0]) -and ([int]$c.ProcessId -ne $it[0]) -and ($c.CreationDate -ge $it[1]) -and ($c.CreationDate -le $it[2]) -and (-not $ids.Contains([int]$c.ProcessId))) {
+          $ids.Add([int]$c.ProcessId)
+          $queue.Enqueue(@([int]$c.ProcessId, $c.CreationDate.AddSeconds(-1), (Get-Date).AddSeconds(1)))
+        }
+      }
+    }
+  } catch { }
+  try { if (-not $proc.HasExited) { $proc.Kill() } } catch { }
+  foreach ($id in $ids) { try { Stop-Process -Id $id -Force -ErrorAction Stop } catch { } }
+}
+
+# Invoke-Limited: run one program with a hard time limit and a cap on the captured output.
+# Returns Out, Rc, Ms, TimedOut, Cut. The output is read in small pieces, never "to the end":
+#   - at most $LrdCap characters per stream are kept; a program that floods is ended at the cap;
+#   - at the time limit the whole process tree is ended;
+#   - when the program has ended but a child it left behind keeps the output pipe open, reading
+#     stops 1 s after the end and that child is ended too. Nothing waits on such a pipe.
 function Invoke-Limited([string]$File, [string]$Arguments, [int]$Seconds) {
-  $r = @{ Out = ''; Rc = -1; Ms = 0; TimedOut = $false; Err = '' }
+  $r = @{ Out = ''; Rc = -1; Ms = 0; TimedOut = $false; Err = ''; Cut = $false }
   try {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     if ($File -match '\.(cmd|bat)$') {
@@ -177,21 +257,53 @@ function Invoke-Limited([string]$File, [string]$Arguments, [int]$Seconds) {
     $psi.EnvironmentVariables['PYTHONDONTWRITEBYTECODE'] = '1'
     $psi.EnvironmentVariables['PYTHONIOENCODING'] = 'utf-8'
     $psi.EnvironmentVariables['NO_COLOR'] = '1'
+    $t0 = (Get-Date).AddSeconds(-1)
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     $p = [System.Diagnostics.Process]::Start($psi)
     $p.StandardInput.Close()
-    $o = $p.StandardOutput.ReadToEndAsync()
-    $e = $p.StandardError.ReadToEndAsync()
-    if (-not $p.WaitForExit($Seconds * 1000)) {
-      $r.TimedOut = $true
-      try { $p.Kill($true) } catch { try { $p.Kill() } catch { } }
-    } else {
-      $p.WaitForExit()
-      $r.Rc = $p.ExitCode
-      $r.Out = ($o.Result + "`n" + $e.Result).Trim()
+    $rd = @($p.StandardOutput, $p.StandardError)
+    $bf = @((New-Object char[] 8192), (New-Object char[] 8192))
+    $sb = @((New-Object System.Text.StringBuilder), (New-Object System.Text.StringBuilder))
+    $tk = @($rd[0].ReadAsync($bf[0], 0, 8192), $rd[1].ReadAsync($bf[1], 0, 8192))
+    $open = @($true, $true)
+    $exitAt = -1
+    $stray = $false
+    $limit = $Seconds * 1000
+    while ($true) {
+      $moved = $false
+      for ($i = 0; $i -lt 2; $i++) {
+        if ($open[$i] -and $tk[$i].IsCompleted) {
+          $n = 0
+          try { $n = $tk[$i].Result } catch { $n = 0 }
+          if ($n -le 0) { $open[$i] = $false }
+          else {
+            $moved = $true
+            $room = $LrdCap - $sb[$i].Length
+            if ($room -gt 0) { [void]$sb[$i].Append($bf[$i], 0, [Math]::Min($n, $room)) }
+            if ($sb[$i].Length -ge $LrdCap) { $r.Cut = $true }
+            else { $tk[$i] = $rd[$i].ReadAsync($bf[$i], 0, 8192) }
+          }
+        }
+      }
+      if ($r.Cut) { break }
+      $gone = $p.HasExited
+      if ($gone -and (-not $open[0]) -and (-not $open[1])) { break }
+      if ($sw.ElapsedMilliseconds -ge $limit) { $r.TimedOut = $true; break }
+      if ($gone) {
+        if ($exitAt -lt 0) { $exitAt = $sw.ElapsedMilliseconds }
+        elseif (($sw.ElapsedMilliseconds - $exitAt) -ge 1000) { $stray = $true; break }
+      }
+      if (-not $moved) { Start-Sleep -Milliseconds 15 }
+    }
+    if ($r.TimedOut -or $r.Cut -or $stray) {
+      Stop-Tree $p $t0 ((Get-Date).AddSeconds(1))
+      try { [void]$p.WaitForExit(3000) } catch { }
     }
     $sw.Stop()
     $r.Ms = $sw.ElapsedMilliseconds
+    try { if ($p.HasExited -and (-not $r.TimedOut)) { $r.Rc = $p.ExitCode } } catch { }
+    $r.Out = ($sb[0].ToString() + "`n" + $sb[1].ToString()).Replace([string][char]0, '').Trim()
+    try { $p.Dispose() } catch { }
   } catch {
     $r.Err = $_.Exception.GetType().Name
   }
@@ -205,6 +317,7 @@ function Format-Run($r, [int]$Seconds) {
   if ($first.Length -gt 100) { $first = $first.Substring(0, 100) }
   $slow = ''
   if ($r.Ms -ge 3000) { $slow = ' SLOW' }
+  if ($r.Cut) { $slow += ' OUTPUT-CUT-AT-64KB' }
   return ('{0} [rc={1} {2:N2}s{3}]' -f $first, $r.Rc, ($r.Ms / 1000.0), $slow)
 }
 function Get-AllCmd([string]$name) {
@@ -255,15 +368,17 @@ function Get-PkgHooksDir([string]$interp) {
 function Show-Mcp([string]$name, $e, [string]$where) {
   $cmd = "$($e.command)"
   $shown = @()
+  # Only flags and a fixed list of words are printed. Any other argument (a path, a URL, a token,
+  # a host) is printed as [ARG]: an argument value is never shown.
   foreach ($a in @($e.args | Select-Object -First 8)) {
     $a = "$a"
-    $isFlag = ($a -match '^-{1,2}[A-Za-z][A-Za-z0-9-]{0,30}$')
-    $isPath = (($a.Contains('/') -or $a.Contains('\')) -and ($a -match '^[A-Za-z0-9_./:@~ \\-]{1,200}$'))
-    $isKnown = ((@('-m','-y','run','serve','mcp','server','stdio') -contains $a) -or (($a -match '^[a-z][a-z0-9_.-]{0,40}$') -and $a.Contains('llm')))
-    if ($isFlag -or $isPath -or $isKnown) { $shown += $a } else { $shown += '[ARG]' }
+    $isFlag = ($a -cmatch '^-{1,2}[A-Za-z][A-Za-z0-9-]{0,30}$')
+    $isKnown = ((@('run','serve','mcp','server','stdio','tool','uvx','python','python3') -ccontains $a) -or ($a -cmatch '^llm[_-]rout(er|ing)([._-][a-z][a-z0-9_]{0,20}){0,2}$'))
+    if ($isFlag -or $isKnown) { $shown += $a } else { $shown += '[ARG]' }
   }
+  if (@($e.args).Count -gt 8) { $shown += ('(+' + (@($e.args).Count - 8) + ' more)') }
   $cmdS = '(none)'
-  if ($cmd) { if ($cmd -match '^[A-Za-z0-9_./:@~ \\-]{1,300}$') { $cmdS = $cmd } else { $cmdS = '[CMD]' } }
+  if ($cmd) { if (($cmd -match '^[A-Za-z0-9_./:@~ \\-]{1,300}$') -and (-not $cmd.Contains('://'))) { $cmdS = $cmd } else { $cmdS = '[CMD]' } }
   $argS = '(none)'
   if ($shown.Count -gt 0) { $argS = ($shown -join ' ') }
   $exists = 'no'
@@ -287,7 +402,7 @@ function Get-McpVerdict($lst) {
 }
 function Show-Managed($d, [string]$label) {
   $script:Facts['managed_present'] = 'yes'
-  if ($null -eq $d) { Out-L "  ${label}: present but not readable as a JSON object"; return }
+  if ($null -eq $d) { $script:Facts['managed_unread'] = 'yes'; Out-L "  ${label}: present but not readable as a JSON object"; return }
   Out-L ("  ${label}: top-level keys: " + ((Get-Props $d | Sort-Object | ForEach-Object { Get-NameOk $_ }) -join ', '))
   $shown = @()
   $props = Get-Props $d
@@ -340,11 +455,90 @@ function Get-LogCategory([string]$l) {
   if ($l -match 'database is locked|sqlite') { return 'sqlite' }
   return 'other'
 }
-function Get-Tok([string]$v) { $t = [regex]::Replace("$v", '[^A-Za-z0-9_.:+-]', ''); if ($t.Length -gt 40) { $t = $t.Substring(0, 40) }; return $t }
+# A field value from a log is printed only when it has the shape of an identifier the router writes.
+# Anything else (it can be prompt text or an internal name) is printed as "?".
+$ToolNames = @('Bash','Read','Edit','Write','MultiEdit','NotebookEdit','Glob','Grep','LS','Task','Agent','WebFetch','WebSearch','TodoWrite','Skill','ToolSearch')
+$PubMods = @('llm_router','mcp','httpx','httpcore','anyio','pydantic','pydantic_core','yaml','litellm','anthropic','openai','tiktoken','dotenv','rich','click','aiosqlite','sqlite3','_sqlite3','ssl','_ssl','certifi','requests','urllib3','google','ollama','tomllib','tomli','typing_extensions','jsonschema','keyring','psutil','uvicorn','starlette','aiohttp','numpy')
+function Get-OkName($v) { $t = "$v"; if ($t -cmatch '^[a-z][a-z0-9_-]{0,30}$') { return $t } return '?' }
+function Get-OkTs($v) {
+  if ($v -is [datetime]) { return $v.ToString('yyyy-MM-ddTHH:mm:ss') }
+  $t = "$v"
+  if ($t -match '^\d{4}-\d{2}-\d{2}[T ][0-9:.,+Z-]{1,24}$') { return $t }
+  return '?'
+}
+function Get-OkTool($v) {
+  $t = "$v"
+  if (-not $t) { return '-' }
+  if ($t -match '^mcp__llm[_-]router__') { return 'mcp:llm_router' }
+  if ($t -match '^mcp__') { return 'mcp' }
+  if ($ToolNames -ccontains $t) { return $t }
+  return '?'
+}
+function Get-OkMod($v) {
+  $t = "$v"
+  $top = @($t -split '\.')[0]
+  if (($PubMods -ccontains $top) -and ($t -match '^[A-Za-z0-9_.]{1,60}$')) { return $t }
+  return '[other]'
+}
+# File and directory names that llm-router itself creates in its state dir. Only these names are
+# printed. Any other name there (it can name a project, a client or a person) is only counted.
+$StateNames = @('.env','routing.yaml','authority','proxy_default.json','seats.json','hook_errors.log','hook_latency.jsonl',
+  'fail_open.jsonl','proxy_calls.jsonl','intercepts.jsonl','usage.db','usage.json','install_receipt.json','install-manifest.json',
+  'cli_path.json','cli_path.json.lock','session_spend.json','session_budget.json','savings_log.jsonl','session_id.txt',
+  'north_star_units.jsonl','agent_calls.json','usage_refresh_spawn.txt','usage_outcomes.jsonl','session_start.txt',
+  'session_prompt_counts.json','response-router.log','pins.json','models.json','model_tracking.jsonl','learned_routes.json',
+  'last_summary.ansi','examples.jsonl','edit_outcomes.jsonl','current_session.json','codex_session.json','codex_last_flush.txt',
+  'gemini_session.json','gemini_last_flush.txt','opencode_session.json','opencode_last_flush.txt','auto-route-debug.log',
+  'agent_route_codex_refusals.json','agent_route_codex_budget.json','agent_calls_ledger.jsonl','router.log','proxy.log',
+  'live','logs','projects','models','backups','workspace','verify_queue','source','rules','quarantine','hooks','agent-results','claude-home','venv','bin')
+# Get-NpmPkgVersion: version of the npm package that owns a command, read from its package.json
+# ('' = not found). Reads files only; the command itself is never executed.
+function Get-NpmPkgVersion([string]$cmdPath, [string]$name) {
+  try {
+    $d = Split-Path -Parent $cmdPath
+    $cands = @()
+    foreach ($g in @((Join-Path $d "node_modules\@*\$name*\package.json"), (Join-Path $d "node_modules\$name*\package.json"))) {
+      foreach ($x in @(Get-Item -Path $g -ErrorAction SilentlyContinue)) { $cands += $x.FullName }
+    }
+    $u = $d
+    for ($k = 0; ($k -lt 4) -and $u; $k++) {
+      $pj = Join-Path $u 'package.json'
+      if (Test-Path -LiteralPath $pj) { $cands += $pj }
+      $u = Split-Path -Parent $u
+    }
+    foreach ($pj in $cands) {
+      $j = Get-Json $pj
+      if ($j -and ("$($j.name)" -like "*$name*") -and ("$($j.version)" -match '^[0-9A-Za-z.+-]{1,40}$')) { return "$($j.version)" }
+    }
+  } catch { }
+  return ''
+}
 
 # ---------------------------------------------------------------------------------------------
+# Self-test of the redaction, before anything is collected. A fixed line with a fake key, a fake
+# e-mail, other-user paths, a URL host, a password and fake user / host / home literals goes in; the
+# exact redacted line must come out. A forced error must give the "line dropped" marker (fail closed).
+# On any difference the script stops: it never prints a report that it could not redact.
+$stSave = @($script:UserLits, $script:HostLits, $script:HomeLits, $script:NetHosts)
+$script:UserLits = @('lrdselfuser'); $script:HostLits = @('lrdselfhost'); $script:HomeLits = @('C:\lrd\selfhome'); $script:NetHosts = @()
+$stIn = 'k sk-ant-api03-LRDselfTEST0123456789abcd m jane.doe@corp.example p /home/jane.doe/x C:\Users\Jane.Doe\y C:\lrd\selfhome\z u http://proxy.corp.example:3128/q w password=hunter2 b Basic dXNlcjpwYXNzd29yZA== i lrdselfuser@lrdselfhost'
+$stWant = 'k [REDACTED] m [EMAIL] p /home/[USER]/x C:\Users\[USER]\y ~\z u http://[NET-HOST]:3128/q w password=[REDACTED] b Basic [REDACTED] i [USER]@[HOST]'
+$stGot = Protect-Line $stIn
+$stProbe = Protect-Line 'probe' $true
+$script:UserLits = $stSave[0]; $script:HostLits = $stSave[1]; $script:HomeLits = $stSave[2]; $script:NetHosts = $stSave[3]
+$stOk = (($stGot -ceq $stWant) -and ($stProbe -ceq '[REDACTION-ERROR line dropped]'))
+$stHomeOk = $true
+if ($UserHome) { $stHomeOk = ((Protect-Line "$UserHome\x").IndexOf($UserHome, [System.StringComparison]::OrdinalIgnoreCase) -lt 0) }
+if (-not ($stOk -and $stHomeOk)) {
+  Write-Output 'llm-router-diag: the redaction self-test FAILED on this PowerShell. Refusing to run, because the output could not be redacted. Nothing was collected.'
+  Write-Output "self-test detail (the fixed test line only; no data of this machine): got=[$stGot] probe=[$stProbe] home_check=$stHomeOk"
+  Write-Output '== END == lines=3 complete=NO (redaction self-test failed)'
+  return
+}
+
 Out-L ("llm-router diagnostic v$LrdVersion (PowerShell)  (read-only, no network)  run at " + (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mmZ'))
-Out-L 'Redacted: keys/tokens -> [REDACTED], e-mail -> [EMAIL], home -> ~, user -> [USER], host -> [HOST]. Env values are not printed.'
+Out-L $LrdFileHint
+Out-L 'Redacted: keys/tokens -> [REDACTED], e-mail -> [EMAIL], home -> ~, any user name in a path -> [USER], host -> [HOST], URL host -> [NET-HOST]. Env values are not printed.'
 
 # ------------------------------------------------------------------------------------------- 1
 Out-H '1 SYSTEM'
@@ -474,7 +668,14 @@ foreach ($t in @('llm-router','claude','codex','gemini','ollama')) {
   $all = Get-AllCmd $t
   if ($all.Count -eq 0) { Out-L ("{0,-10} not on PATH" -f $t); continue }
   $first = $all[0]
-  if ($t -eq 'ollama') { $OllamaPresent = 'yes'; Out-L ("{0,-10} {1}  (version not run: 'ollama list' is the only Ollama command this script runs)" -f $t, $first) }
+  if ($t -eq 'ollama') { $OllamaPresent = 'yes'; Out-L ("{0,-10} {1}  (version not run: 'ollama list' is the only Ollama command this script runs; see section 12)" -f $t, $first) }
+  elseif (@('codex','gemini') -contains $t) {
+    # Never executed: 'codex --version' writes under ~/.codex. The version comes from package metadata.
+    if ($t -eq 'codex') { $CodexPresent = 'yes' }
+    $pv = Get-NpmPkgVersion $first $t
+    if ($pv) { Out-L ("{0,-10} {1} -> version {2} (read from package.json; the command was not run)" -f $t, $first, $pv) }
+    else { Out-L ("{0,-10} {1} -> version: not run (would write state)" -f $t, $first) }
+  }
   elseif (($t -eq 'llm-router') -and ($WrongPkg -eq 'yes') -and (-not $RightVer)) { Out-L ("{0,-10} {1}  (--version not run: the command belongs to the wrong package)" -f $t, $first) }
   else {
     $lim = 10
@@ -485,7 +686,6 @@ foreach ($t in @('llm-router','claude','codex','gemini','ollama')) {
     $verOnly = ($txt -replace ' \[rc=.*$', '')
     if ($t -eq 'llm-router') { $RouterVersionLine = $verOnly }
     if ($t -eq 'claude') { $ClaudeVer = $verOnly }
-    if ($t -eq 'codex') { $CodexPresent = 'yes' }
   }
   foreach ($o in @($all | Select-Object -Skip 1 | Select-Object -First 4)) { Out-L "           also: $o" }
 }
@@ -587,9 +787,10 @@ foreach ($n in @('SSL_CERT_FILE','SSL_CERT_DIR','REQUESTS_CA_BUNDLE','CURL_CA_BU
   if ($null -eq $v) { continue }
   $anyCa = $true
   if ($Allow -contains $n) { Out-L ("  {0,-22} {1}" -f $n, (Get-EnvState $n)); continue }
+  # The value is a path that usually carries the organisation name: it is never printed.
   $ex = 'PATH DOES NOT EXIST'
-  if (Test-Path -LiteralPath $v) { $ex = 'exists' }
-  Out-L ("  {0,-22} set -> {1} ({2})" -f $n, $v, $ex)
+  if ($v -and (Test-Path -LiteralPath $v)) { $ex = 'exists' }
+  Out-L ("  {0,-22} set -> [PATH] ({1})" -f $n, $ex)
 }
 if (-not $anyCa) { Out-L '  custom CA variables: none set' }
 foreach ($n in @('PIP_INDEX_URL','PIP_EXTRA_INDEX_URL','UV_INDEX_URL','UV_DEFAULT_INDEX','UV_INDEX','NPM_CONFIG_REGISTRY')) {
@@ -615,13 +816,15 @@ Out-H '7 REGISTRATION (hooks / MCP / statusline)'
 Out-L ("Claude Code config dir: $CcDir   llm-router installs into: $RtClaudeDir" + $(if ($CcDir -ne $RtClaudeDir) { '   <-- FINDING: DIFFERENT DIRECTORIES (hooks are written where Claude Code does not read them)' } else { '' }))
 $HookInterp = ''
 $dirsDone = @()
+$SettingsSeen = $false
 foreach ($sd in @($CcDir, $RtClaudeDir)) {
   if ($dirsDone -contains $sd.ToLower()) { continue }
   $dirsDone += $sd.ToLower()
   $sf = Join-Path $sd 'settings.json'
   if (-not (Test-Path -LiteralPath $sf)) { Out-L "${sf}: absent"; continue }
+  $SettingsSeen = $true
   $d = Get-Json $sf
-  if ($null -eq $d) { Out-L "${sf}: present but not readable as JSON (a broken settings.json disables every hook in it)"; continue }
+  if ($null -eq $d) { $script:Facts['config_unread'] = 'yes'; Out-L "${sf}: present but not readable as JSON (a broken settings.json disables every hook in it)"; continue }
   Out-L ("${sf}: top-level keys: " + ((Get-Props $d | Sort-Object | ForEach-Object { Get-NameOk $_ }) -join ', '))
   $nRouter = 0; $nOther = 0; $bad = 0; $stale = 0; $prefixes = @(); $evs = @()
   foreach ($ev in (Get-Props $d.hooks | Sort-Object)) {
@@ -634,7 +837,9 @@ foreach ($sd in @($CcDir, $RtClaudeDir)) {
         if (-not (Test-RouterText $cmd)) { $nOther++; continue }
         $nRouter++
         if ($evs -notcontains $ev) { $evs += $ev }
-        $toks = Split-Cmd $cmd
+        $toks = @(Split-Cmd $cmd)
+        # leading VAR=value words are not the interpreter (and they can hold a secret)
+        while (($toks.Count -gt 0) -and ($toks[0] -match '^[A-Za-z_][A-Za-z0-9_]*=')) { $toks = @($toks | Select-Object -Skip 1) }
         $interp = ''
         if ($toks.Count -gt 0) { $interp = $toks[0] }
         $runhook = (($toks.Count -gt 1) -and ($toks[1] -eq 'run-hook'))
@@ -657,7 +862,7 @@ foreach ($sd in @($CcDir, $RtClaudeDir)) {
         if ((-not $fOk) -or (-not $iOk)) { $bad++ }
         $pfx = $interp + $(if ($runhook) { ' run-hook' } else { '' }) + ' ' + $(if ($hf) { (Split-Path -Parent $hf) + '\' } else { '' })
         if ($prefixes -notcontains $pfx) { $prefixes += $pfx }
-        if (-not $HookInterp) { $HookInterp = $interp }
+        if (-not $HookInterp) { if ($interp -match '^[A-Za-z0-9_./:@~ \\-]{1,300}$') { $HookInterp = $interp } else { $HookInterp = '[CMD]' } }
         $mtxt = ''
         if ($matcher) { $mtxt = '[' + ([regex]::Replace($matcher, '[^A-Za-z0-9_|.*^$()-]', '?')) + ']' }
         $line = "  $(Get-NameOk $ev)$mtxt " + $(if ($hf) { Split-Path -Leaf $hf } else { '?' }) + " file=" + $(if ($fOk) { 'ok' } else { 'MISSING' }) + " interp=" + $(if ($iOk) { 'ok' } else { 'MISSING' }) + " stamp=$st pkg=$pk $verdict"
@@ -691,7 +896,7 @@ Out-L "expected for llm-routing ${AuditedRouterVersion}: 15 hook registrations o
 foreach ($f in $ClaudeJsons) {
   if (-not (Test-Path -LiteralPath $f)) { Out-L "${f}: absent"; continue }
   $j = $ClaudeJsonObjs[$f]
-  if ($null -eq $j) { Out-L "  ${f}: present but not readable as JSON"; continue }
+  if ($null -eq $j) { $script:Facts['config_unread'] = 'yes'; Out-L "  ${f}: present but not readable as JSON"; continue }
   $msNames = Get-Props $j.mcpServers
   $hit = @($msNames | Where-Object { $RouterNames -contains $_ })
   Out-L ("  ${f}: user-scope mcpServers=$($msNames.Count) server(s); llm_router entry=" + $(if ($hit.Count) { 'yes' } else { 'no' }))
@@ -704,13 +909,18 @@ foreach ($f in $ClaudeJsons) {
   }
   Out-L "  ${f}: projects=$($projNames.Count) with a project-scope llm_router=$nScope with llm_router DISABLED=$nDis"
 }
-foreach ($mf in @((Join-Path (Get-Location).Path '.mcp.json'), "$env:APPDATA\Claude\claude_desktop_config.json")) {
+$cwdMcp = Join-Path (Get-Location).Path '.mcp.json'
+foreach ($mf in @($cwdMcp, "$env:APPDATA\Claude\claude_desktop_config.json")) {
   if ($mf -and (Test-Path -LiteralPath $mf)) {
+    # the current directory is not printed: it can name a project or a client
+    $ml = $mf
+    if ($mf -eq $cwdMcp) { $ml = '.\.mcp.json' }
     $j = Get-Json $mf
+    if ($null -eq $j) { Out-L "  ${ml}: present but not readable as JSON"; continue }
     $msNames = Get-Props $j.mcpServers
     $hit = @($msNames | Where-Object { $RouterNames -contains $_ })
-    Out-L ("  ${mf}: mcpServers=$($msNames.Count) server(s); llm_router entry=" + $(if ($hit.Count) { 'yes' } else { 'no' }))
-    foreach ($k in $hit) { Show-Mcp $k $j.mcpServers.$k $mf }
+    Out-L ("  ${ml}: mcpServers=$($msNames.Count) server(s); llm_router entry=" + $(if ($hit.Count) { 'yes' } else { 'no' }))
+    foreach ($k in $hit) { Show-Mcp $k $j.mcpServers.$k $ml }
   }
 }
 $McpCmd = $script:Facts['mcp_cmd']
@@ -749,6 +959,7 @@ foreach ($rk in @('HKLM:\SOFTWARE\Policies\ClaudeCode', 'HKCU:\SOFTWARE\Policies
       try { $obj = ($val | ConvertFrom-Json -ErrorAction Stop) } catch { $obj = $null }
       Show-Managed $obj "registry $rk (Settings)"
     } else {
+      $script:Facts['managed_unread'] = 'yes'
       Out-L ("  registry ${rk}: key PRESENT, no readable Settings value; value names: " + ((Get-Props (Get-ItemProperty -Path $rk) | Where-Object { $_ -notlike 'PS*' } | ForEach-Object { Get-NameOk $_ }) -join ', '))
     }
   } else { Out-L "  registry ${rk}: absent" }
@@ -782,12 +993,20 @@ Out-L ("state dir: $StateDir (" + $(if ($env:LLM_ROUTER_HOME) { 'from LLM_ROUTER
 $EnvEnforce = ''; $YamlEnforce = ''
 if ($stateExists) {
   $items = @(Get-ChildItem -LiteralPath $StateDir -Force -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending)
-  Out-L "top-level entries: $($items.Count) (newest first, up to 30; size in bytes)"
-  foreach ($it in @($items | Select-Object -First 30)) {
-    $sz = '-'
-    if (-not $it.PSIsContainer) { $sz = "$($it.Length)" }
-    Out-L ("  {0,11}  {1}  {2}{3}" -f $sz, $it.LastWriteTime.ToString('MMM dd HH:mm'), $it.Name, $(if ($it.PSIsContainer) { '\' } else { '' }))
+  Out-L "top-level entries: $($items.Count) (newest first; size in bytes). A name is printed only when it is a file name llm-router itself uses; any other name is counted, not printed."
+  $shownN = 0; $otherF = 0; $otherD = 0
+  foreach ($it in $items) {
+    if ($StateNames -ccontains $it.Name) {
+      $shownN++
+      if ($shownN -gt 40) { continue }
+      $sz = '-'
+      if (-not $it.PSIsContainer) { $sz = "$($it.Length)" }
+      Out-L ("  {0,11}  {1}  {2}{3}" -f $sz, $it.LastWriteTime.ToString('MMM dd HH:mm', [System.Globalization.CultureInfo]::InvariantCulture), $it.Name, $(if ($it.PSIsContainer) { '\' } else { '' }))
+    } elseif ($it.PSIsContainer) { $otherD++ } else { $otherF++ }
   }
+  if ($shownN -gt 40) { Out-L "  ... $shownN known names in total, first 40 shown" }
+  if ($otherF -gt 0) { Out-L "  [other-file] x$otherF" }
+  if ($otherD -gt 0) { Out-L "  [other-dir] x$otherD" }
   $envf = Join-Path $StateDir '.env'
   if (Test-Path -LiteralPath $envf) {
     $names = @()
@@ -804,11 +1023,15 @@ if ($stateExists) {
   } else { Out-L '.env: absent' }
   $ry = Join-Path $StateDir 'routing.yaml'
   if (Test-Path -LiteralPath $ry) {
+    $yamlSeen = $false
     foreach ($line in @(Get-Content -LiteralPath $ry -ErrorAction SilentlyContinue)) {
-      $m = [regex]::Match($line, '^\s*enforce:\s*["'']?([A-Za-z0-9_-]{1,20})')
-      if ($m.Success -and (-not $YamlEnforce)) { $YamlEnforce = $m.Groups[1].Value }
+      $m = [regex]::Match($line, '^\s*enforce:\s*["'']?([^"''#\s]*)')
+      if ($m.Success -and (-not $yamlSeen)) { $yamlSeen = $true; $YamlEnforce = $m.Groups[1].Value }
     }
-    Out-L ("routing.yaml enforce: " + $(if ($YamlEnforce) { $YamlEnforce } else { 'not set' }))
+    # only a known mode name is printed
+    if (-not $yamlSeen -or (-not $YamlEnforce)) { $YamlEnforce = ''; Out-L 'routing.yaml enforce: not set' }
+    elseif (@('smart','hard','soft','advise','suggest','shadow','off') -ccontains $YamlEnforce) { Out-L "routing.yaml enforce: $YamlEnforce" }
+    else { $YamlEnforce = ''; Out-L 'routing.yaml enforce: set, but not a known mode name (value not printed)' }
   }
   $af = Join-Path $StateDir 'authority'
   if (Test-Path -LiteralPath $af) {
@@ -852,8 +1075,8 @@ if ($stateExists) {
       if ($m.Success) { $cls = ' class=' + $m.Value }
       $mod = ''
       $m2 = [regex]::Match($err, 'No module named [''"]?([A-Za-z0-9_.]+)')
-      if ($m2.Success) { $mod = ' module=' + $m2.Groups[1].Value }
-      Out-L ("  " + (Get-Tok $row.timestamp) + " hook=" + (Get-Tok $row.hook) + " category=" + (Get-LogCategory $err) + $cls + $mod + " tool=" + (Get-Tok $row.context.tool_name) + " task=" + (Get-Tok $row.context.task_type) + " error_len=" + $err.Length)
+      if ($m2.Success) { $mod = ' module=' + (Get-OkMod $m2.Groups[1].Value) }
+      Out-L ("  " + (Get-OkTs $row.timestamp) + " hook=" + (Get-OkName $row.hook) + " category=" + (Get-LogCategory $err) + $cls + $mod + " tool=" + (Get-OkTool $row.context.tool_name) + " task=" + (Get-OkName $row.context.task_type) + " error_len=" + $err.Length)
     }
   } else { Out-L 'hook_errors.log: absent' }
   $hl = Join-Path $StateDir 'hook_latency.jsonl'
@@ -865,7 +1088,7 @@ if ($stateExists) {
       try { $row = ($line | ConvertFrom-Json -ErrorAction Stop) } catch { $row = $null }
       if ($null -eq $row) { continue }
       $total++
-      $hk = Get-Tok $row.hook
+      $hk = Get-OkName $row.hook
       if (-not $agg.ContainsKey($hk)) { $agg[$hk] = @{ n = 0; sum = 0.0; max = 0.0; slow = 0; to = 0 } }
       $ms = 0.0
       try { $ms = [double]$row.elapsed_ms } catch { $ms = 0.0 }
@@ -883,20 +1106,31 @@ if ($stateExists) {
     foreach ($line in @(Get-Content -LiteralPath $fo -Tail 500 -ErrorAction SilentlyContinue)) {
       $m = [regex]::Match($line, '"code":\s*"([^"]*)"')
       $c = '?'
-      if ($m.Success) { $c = Get-Tok $m.Groups[1].Value }
+      if ($m.Success) { $c = Get-OkName $m.Groups[1].Value }
       if ($codes.ContainsKey($c)) { $codes[$c]++ } else { $codes[$c] = 1 }
     }
     Out-L 'fail_open.jsonl: count by code in the last 500 rows:'
     foreach ($c in ($codes.Keys | Sort-Object { -$codes[$_] } | Select-Object -First 16)) { Out-L "  code=$c n=$($codes[$c])" }
   } else { Out-L 'fail_open.jsonl: absent' }
   $logs = @(Get-ChildItem -Path (Join-Path $StateDir '*.log'), (Join-Path $StateDir 'logs\*.log') -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'hook_errors.log' } | Select-Object -First 6)
+  $lk = 0
   foreach ($lf in $logs) {
-    Out-L "$($lf.FullName): shape of the last 50 lines:"
+    # a log file name is printed only when it is a name llm-router itself uses
+    $lk++
+    $ll = "[other-log #$lk]"
+    if ($StateNames -ccontains $lf.Name) { $ll = $lf.Name }
+    if ($lf.DirectoryName -and ((Split-Path -Leaf $lf.DirectoryName) -eq 'logs')) { $ll = "logs\$ll" }
+    Out-L "${ll}: shape of the last 50 lines:"
     $shown = 0; $withheld = 0; $outLines = @()
     foreach ($line in @(Get-Content -LiteralPath $lf.FullName -Tail 50 -ErrorAction SilentlyContinue)) {
-      $m = [regex]::Match($line, '^\s+File "([^"]*)", (line \d+, in [A-Za-z0-9_<>.]+)')
+      $m = [regex]::Match($line, '^\s+File "([^"]*)", (line \d+)(, in [A-Za-z0-9_<>.]+)')
       if ($line -match '^Traceback') { $outLines += '  Traceback'; $shown++ }
-      elseif ($m.Success) { $outLines += ('  File ".../' + ([regex]::Replace((Split-Path -Leaf $m.Groups[1].Value), '[^A-Za-z0-9_.-]', '')) + '", ' + $m.Groups[2].Value); $shown++ }
+      elseif ($m.Success) {
+        # file name and function name only for the router package; other code can be private
+        if ($m.Groups[1].Value -match '[\\/]llm_router[\\/]') { $outLines += ('  File ".../llm_router/.../' + ([regex]::Replace(($m.Groups[1].Value -replace '^.*[\\/]', ''), '[^A-Za-z0-9_.-]', '')) + '", ' + $m.Groups[2].Value + $m.Groups[3].Value) }
+        else { $outLines += ('  File "[not llm_router]", ' + $m.Groups[2].Value) }
+        $shown++
+      }
       elseif ($line -match '^([A-Za-z_.]+(Error|Exception|Expired|Warning|Exit|Interrupt))') { $outLines += ('  ' + $Matches[1] + ' (category=' + (Get-LogCategory $line) + ', message withheld)'); $shown++ }
       elseif ($line -match '^\[?(\d{4}-\d{2}-\d{2}[T ][0-9:.,+Z-]+).*?(WARNING|WARN|ERROR|CRITICAL|FATAL)') { $outLines += ('  ' + $Matches[1] + ' ' + $Matches[2] + ' category=' + (Get-LogCategory $line) + ' (message withheld)'); $shown++ }
       else { $withheld++ }
@@ -910,27 +1144,46 @@ if ($stateExists) {
 
 # ------------------------------------------------------------------------------------------ 12
 Out-H '12 OLLAMA'
-$OllamaModels = 0
+# unknown until 'ollama list' really ran and ended with rc=0
+$OllamaModels = 'unknown'
 $ol = Get-AllCmd 'ollama'
 $ohClass = Get-UrlClass ([Environment]::GetEnvironmentVariable('OLLAMA_HOST'))
 if (($ol.Count -gt 0) -and ($ohClass -ne 'empty') -and (-not $ohClass.StartsWith('localhost:'))) {
   # 'ollama list' asks the Ollama server named by OLLAMA_HOST. Run it only when that is this machine.
   Out-L "ollama list NOT run: OLLAMA_HOST points to another machine ($ohClass), so the command would make a network request."
-  $OllamaModels = 'not-checked (remote OLLAMA_HOST)'
+  $OllamaModels = 'unknown (remote OLLAMA_HOST, not checked)'
 } elseif ($ol.Count -gt 0) {
-  $r = Invoke-Limited $ol[0] 'list' 10
-  if ($r.TimedOut) { Out-L '$ ollama list  -> TIMED OUT after 10s (killed)' }
-  else {
-    Out-L ('$ ollama list  [rc={0} {1:N2}s]' -f $r.Rc, ($r.Ms / 1000.0))
-    $k = 0
-    foreach ($line in @($r.Out -split "`r?`n")) {
-      if ($line.Trim() -eq '') { continue }
-      $k++
-      if ($k -le 25) { Out-L "  | $line" }
-      if (($k -gt 1) -and ($line -match '^\S+\s+[0-9a-f]{6,}\s')) { $OllamaModels++ }
+  # 'ollama list' STARTS the Ollama app when no server answers. So it runs only when a server
+  # process (ollama.exe) already exists. This is a read-only look at the process table.
+  $srv = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -eq 'ollama' })
+  if ($srv.Count -eq 0) {
+    Out-L 'ollama list: not run (no Ollama process). The command would start the Ollama app.'
+  } else {
+    $r = Invoke-Limited $ol[0] 'list' 10
+    if ($r.Err) { Out-L "ollama list: could not start ($($r.Err))" }
+    elseif ($r.TimedOut) { Out-L '$ ollama list  -> TIMED OUT after 10s (killed)' }
+    else {
+      Out-L ('$ ollama list  [rc={0} {1:N2}s{2}]' -f $r.Rc, ($r.Ms / 1000.0), $(if ($r.Cut) { ' OUTPUT-CUT-AT-64KB' } else { '' }))
+      # Only model rows are printed, and only a plain model name. A name with a registry host or
+      # a namespace, and every other line of the output, is counted, not printed.
+      $rows = 0; $plain = 0; $priv = 0; $other = 0; $k = 0
+      foreach ($line in @($r.Out -split "`r?`n")) {
+        if ($line.Trim() -eq '') { continue }
+        $k++
+        $f = @($line.Trim() -split '\s+')
+        if (($k -eq 1) -and ($f[0] -ceq 'NAME')) { continue }
+        if (($f.Count -ge 3) -and ($f[1] -cmatch '^[0-9a-f]{6,16}$')) {
+          $rows++
+          if ($f[0] -cmatch '^[a-z0-9][a-z0-9._-]{0,59}(:[A-Za-z0-9._-]{1,40})?$') { $plain++; if ($plain -le 25) { Out-L ("  | " + $f[0]) } } else { $priv++ }
+        } else { $other++ }
+      }
+      if ($plain -gt 25) { Out-L "  | ... $plain plain model names in total, first 25 shown" }
+      if ($priv -gt 0) { Out-L "  | [model with a registry host or namespace] x$priv" }
+      if ($other -gt 0) { Out-L "  | [other output line] x$other (not printed)" }
+      if ($r.Rc -eq 0) { $OllamaModels = "$rows" }
     }
   }
-} else { Out-L 'ollama: not on PATH (no HTTP probe is made)' }
+} else { Out-L 'ollama: not on PATH (no HTTP probe is made)'; $OllamaModels = 'n/a (ollama not on PATH)' }
 
 # ------------------------------------------------------------------------------------------ 13
 Out-H '13 SUMMARY'
@@ -961,16 +1214,24 @@ Out-L "n_installs: $NInst"
 Out-L "same_install_path_hooks_mcp: $Same"
 Out-L ("claude_present: " + $(if ($ClaudeVer) { 'yes' } else { 'no' }))
 Out-L ("claude_config_dir_mismatch: " + $(if ($CcDir -ne $RtClaudeDir) { 'yes' } else { 'no' }))
-Out-L ("hooks_registered: " + (Get-Fact 'hooks_registered' '0'))
+# A count or a "no" is printed only when the files were really read. Otherwise: unknown.
+$cfgUnread = ((Get-Fact 'config_unread' 'no') -eq 'yes')
+$hrDefault = '0'
+if ($SettingsSeen) { $hrDefault = 'unknown (settings.json exists but could not be read)' }
+$mrDefault = 'no'
+if ($cfgUnread) { $mrDefault = 'unknown (a config file could not be read)' }
+$polDefault = 'no'
+if ((Get-Fact 'managed_unread' 'no') -eq 'yes') { $polDefault = 'unknown (a managed settings source exists but could not be read)' }
+Out-L ("hooks_registered: " + (Get-Fact 'hooks_registered' $hrDefault))
 Out-L ("hooks_broken: " + (Get-Fact 'hooks_broken' 'n/a'))
 Out-L ("hooks_stale: " + (Get-Fact 'hooks_stale' 'n/a'))
-Out-L ("mcp_registered: " + (Get-Fact 'mcp_registered' 'no'))
+Out-L ("mcp_registered: " + (Get-Fact 'mcp_registered' $mrDefault))
 Out-L ("mcp_command_exists: " + (Get-Fact 'mcp_cmd_exists' 'n/a'))
 Out-L ("statusline: " + (Get-Fact 'statusline' 'n/a'))
 Out-L "managed_settings_present: $ManagedAny"
-Out-L ("hooks_disabled_by_policy: " + (Get-Fact 'hooks_disabled_by_policy' 'no'))
+Out-L ("hooks_disabled_by_policy: " + (Get-Fact 'hooks_disabled_by_policy' $polDefault))
 Out-L ("hooks_disabled_by_user_setting: " + (Get-Fact 'user_disable_all_hooks' 'n/a'))
-Out-L ("mcp_blocked_by_policy: " + (Get-Fact 'mcp_blocked_by_policy' 'no'))
+Out-L ("mcp_blocked_by_policy: " + (Get-Fact 'mcp_blocked_by_policy' $polDefault))
 Out-L "proxy_set: $ProxySet"
 Out-L ("system_proxy_set: " + (Get-Fact 'system_proxy' 'no'))
 Out-L "no_proxy_covers_localhost: $NpLocal"
@@ -981,7 +1242,7 @@ Out-L "codex_present: $CodexPresent"
 Out-L "enforce_mode: $Enforce"
 Out-L ("state_dir_exists: " + $(if ($stateExists) { 'yes' } else { 'no' }))
 Out-L 'json_parser: powershell'
+Out-L $LrdFileHint
 $n = $script:Lines.Count
-if ($n -gt 400) { $script:Lines.Add("NOTE: this report is long ($($n + 2) lines); send it as a file if the chat cuts it."); $n++ }
 $script:Lines.Add("== END == lines=$($n + 1) complete=yes")
 $script:Lines | ForEach-Object { Write-Output $_ }
