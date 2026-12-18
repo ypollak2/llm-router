@@ -394,7 +394,7 @@ jobs:
           enable-cache: false
       - run: uv python install 3.11
       - run: uv sync --extra dev
-      - run: uv run pytest tests/test_claude_creds.py -q -p no:xdist
+      - run: uv run pytest tests/test_claude_creds.py tests/test_aud1218_hook_cmd_quoting.py -q -p no:xdist -rfEx
         shell: bash
 
   timing:
