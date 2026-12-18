@@ -456,7 +456,14 @@ def hook_stamp(p):
 def split_cmd(cmd):
     try:
         import shlex
-        return shlex.split(str(cmd), posix=(os.name != "nt"))
+        s = str(cmd)
+        # A Windows-style path (drive letter or UNC) must keep its backslashes: POSIX splitting
+        # strips them, and the path redaction then misses the user segment (WSL, MSYS python).
+        win = bool(re.search(r"(^|[\s\"=])[A-Za-z]:\\|\\\\[^\\]", s))
+        if (os.name != "nt") and not win:
+            return shlex.split(s, posix=True)
+        toks = shlex.split(s, posix=False)
+        return [t[1:-1] if len(t) >= 2 and t[0] == "\"" and t[-1] == "\"" else t for t in toks]
     except Exception:
         return str(cmd).split()
 
