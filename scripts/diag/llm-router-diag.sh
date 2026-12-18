@@ -872,7 +872,8 @@ fmt_ms() { printf '%d.%02ds' $(($1 / 1000)) $((($1 % 1000) / 10)); }
 # No `timeout` binary and no temporary file. The command and a relay (`dd bs=1`, which copies
 # byte by byte and so loses nothing when it is killed) run as one background job in their own
 # process group. The script reads only the relay, never the command:
-#   - the relay copies at most LRD_CAP bytes, so a flooding command cannot fill memory;
+#   - the relay copies at most LRD_CAP bytes, so a flooding command cannot fill memory; a command
+#     that still writes after the cap is killed 1 s later (also when SIGPIPE is ignored);
 #   - a plain `sleep SECS` is the timer. When the command ends, the job kills the timer;
 #   - when the timer ends (limit reached or command ended) the whole process group is killed:
 #     TERM then KILL after 1 s at the limit, KILL at most 1 s after a normal end. So a child that
@@ -887,7 +888,13 @@ run_tl() {
       _w=$!
       set -m 2>/dev/null
       (
-        { "$@" </dev/null 2>&1; _r=$?; kill "$_w" 2>/dev/null; printf '\n@@RC=%s\n' "$_r"; } | LC_ALL=C dd bs=1 count="$LRD_CAP" 2>/dev/null
+        { "$@" </dev/null 2>&1; _r=$?; kill "$_w" 2>/dev/null; printf '\n@@RC=%s\n' "$_r"; } | {
+          LC_ALL=C dd bs=1 count="$LRD_CAP" 2>/dev/null
+          # One more byte after the cap = the command is still writing. It is not ended by the
+          # closed pipe when SIGPIPE is ignored (a CI runner, some IDE terminals), so the timer is
+          # stopped here: the group is then killed 1 s later, not at the full time limit.
+          if [ "$(( $(LC_ALL=C dd bs=1 count=1 2>/dev/null | wc -c) + 0 ))" -gt 0 ] 2>/dev/null; then kill "$_w" 2>/dev/null; fi
+        }
       ) &
       _j=$!
       set +m 2>/dev/null

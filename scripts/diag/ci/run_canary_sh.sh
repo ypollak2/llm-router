@@ -18,22 +18,33 @@ case "$kern" in MINGW*|MSYS*|CYGWIN*) bound=120; FBP=$(cygpath -u "$FB"); OUP=$(
 # A process NAMED ollama, so that the script takes its `ollama list` branch (it runs the FAKE ollama
 # from fakebin). This is not Ollama: it is a copy of `sleep` (or, on Windows, a 3-line .exe that sleeps).
 mkdir -p "$SRV"; srvpid=""; ob=no
+# the same reading of the process table as the script makes (names only, spaces and path cut off)
+seen_ollama() {
+  case "$kern" in
+    MINGW*|MSYS*|CYGWIN*) ps -W 2>/dev/null ;;
+    Darwin) ps -A -o ucomm= 2>/dev/null ;;
+    *) ps -A -o comm= 2>/dev/null ;;
+  esac | awk '{ n = $0; sub(/[ \t\r]+$/, "", n); sub(/^.*[\/\\]/, "", n); sub(/^[ \t]+/, "", n); n = tolower(n); if (n == "ollama" || n == "ollama.exe") f = 1 } END { exit(f ? 0 : 1) }'
+}
+wait_seen() { for _i in 1 2 3 4 5 6 7 8; do if seen_ollama; then return 0; fi; sleep 1; done; return 1; }
 case "$kern" in
   MINGW*|MSYS*|CYGWIN*)
     if [ ! -f "$SRV/ollama.exe" ]; then
       powershell.exe -NoProfile -Command "Add-Type -TypeDefinition 'public class P { public static void Main() { System.Threading.Thread.Sleep(900000); } }' -OutputAssembly '$(cygpath -w "$SRV/ollama.exe")' -OutputType ConsoleApplication" || echo "NOTE: could not build the fake ollama.exe"
     fi
     if [ -f "$SRV/ollama.exe" ]; then "$SRV/ollama.exe" & srvpid=$!; fi
-    sleep 2
-    if ps -W 2>/dev/null | grep -i -q '[\\/]ollama\.exe'; then ob=yes; fi ;;
-  Darwin)
-    cp /bin/sleep "$SRV/ollama" && { "$SRV/ollama" 900 & srvpid=$!; }
-    sleep 1
-    if ps -A -o ucomm= | grep -q -x 'ollama'; then ob=yes; fi ;;
+    if wait_seen; then ob=yes; fi ;;
   *)
-    cp "$(command -v sleep)" "$SRV/ollama" && { "$SRV/ollama" 900 & srvpid=$!; }
+    # 1st try: a copy of `sleep` named ollama. 2nd try (a multi-call `sleep` cannot be renamed):
+    # a script named ollama; Linux shows the script name as the process name.
+    if cp "$(command -v sleep)" "$SRV/ollama" 2>/dev/null; then "$SRV/ollama" 900 >/dev/null 2>&1 & srvpid=$!; fi
     sleep 1
-    if ps -A -o comm= | grep -q -x 'ollama'; then ob=yes; fi ;;
+    if seen_ollama; then ob=yes; else
+      if [ -n "$srvpid" ]; then kill "$srvpid" 2>/dev/null; fi
+      printf '#!/bin/sh\nsleep 900 &\nc=$!\ntrap "kill $c" TERM\nwait\n' > "$SRV/ollama"; chmod +x "$SRV/ollama"
+      "$SRV/ollama" >/dev/null 2>&1 & srvpid=$!
+      if wait_seen; then ob=yes; fi
+    fi ;;
 esac
 echo "fake process named ollama: pid=${srvpid:-none} seen in the process table: $ob"
 [ "$ob" = yes ] || echo "NOTE: the 'ollama list' branch is NOT exercised on this runner"

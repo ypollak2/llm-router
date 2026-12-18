@@ -325,7 +325,9 @@ function Get-AllCmd([string]$name) {
   foreach ($c in @(Get-Command -Name $name -All -CommandType Application -ErrorAction SilentlyContinue)) {
     if ($c.Source -and ($res -notcontains $c.Source)) { $res += $c.Source }
   }
-  return $res
+  # the comma keeps a list of ONE path a list: without it PowerShell hands back a bare string and
+  # $all[0] is then its first character (found by the CI canary run, 2026-12-18)
+  return ,$res
 }
 function Test-StoreStub([string]$p) { return ($p -match '\\WindowsApps\\') }
 function Get-Ge311([string]$text) {
