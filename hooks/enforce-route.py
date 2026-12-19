@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# llm_router-hook-version: 28
+# llm_router-hook-version: 29
 """PreToolUse[*] hook — enforce routing compliance.
 
 When auto-route.py issues a ⚡ MANDATORY ROUTE directive, it writes a
@@ -24,8 +24,8 @@ This hook fires before every tool call and:
   6. Track violations and auto-pivot: Counter increments on each blocked tool call.
      Session counter: escalation warning at 3 violations; at 4 → auto-downgrade to
      soft enforcement for the rest of the session (disabled under strict).
-     Separately, a per-turn trap fires faster: 2 blocks of the SAME tool within a
-     single user turn → immediate auto-pivot (see _record_turn_block).
+     Separately, a per-turn trap fires faster: the 2nd block within a single
+     user turn, of any tool → immediate auto-pivot (see _record_turn_block).
      A sub-agent's call (agent_id in the payload) counts towards these valves but is
      never denied itself (strict keeps its denials).
   7. If the tool IS in the task-specific blocklist → enforce based on LLM_ROUTER_ENFORCE:
@@ -1504,11 +1504,12 @@ def _turn_block_counter_path(session_id: str) -> Path:
 
 
 def _record_turn_block(session_id: str, tool_name: str, turn_id: int) -> int:
-    """Increment the per-turn per-tool block counter and return the new count.
+    """Increment the per-turn block counter for *tool_name*; return the turn's TOTAL blocks.
 
     Resets the counter when a new turn arrives (turn_id changes), so each
-    user prompt starts fresh and the trap-detection only fires on a
-    genuine same-turn loop.
+    user prompt starts fresh. The total counts every tool (WRAPUP-1219): a hold
+    may cost one retry, never one per tool. Before, a turn that held Write and
+    then Bash paid two denials before the trap released either.
     """
     try:
         path = _turn_block_counter_path(session_id)
@@ -1520,7 +1521,7 @@ def _record_turn_block(session_id: str, tool_name: str, turn_id: int) -> int:
         blocks = data.setdefault("blocks", {})
         blocks[tool_name] = int(blocks.get(tool_name, 0)) + 1
         _write_json_atomic(path, data)
-        return blocks[tool_name]
+        return sum(int(v) for v in blocks.values())
     except OSError:
         return 0
 
@@ -2232,22 +2233,22 @@ def _main() -> None:
         _hold_event("released", session_id, tool_use_id=_tuid, how="loop", tool=tool_name, task=task_type)
         sys.exit(0)
 
-    # ── Trap-detection: 2 same-tool blocks in the same turn → auto-pivot ────
+    # ── Trap-detection: the 2nd block in the same turn (any tool) → auto-pivot ────
     # The 4-violation auto-pivot below is too slow for interactive use — by
     # the time it fires the agent has visibly stalled and the user feels
     # the conversation "stuck". This tighter counter resets every turn and
     # fires at 2 same-tool blocks, catching the trap before the user has
     # to manually intervene. Strict mode disables this escape valve.
     _turn_id = int(pending.get("turn_id", 0)) if pending else 0
-    _same_tool_blocks = _record_turn_block(session_id, tool_name, _turn_id)
-    if _same_tool_blocks >= 2 and not _strict:
+    _turn_blocks = _record_turn_block(session_id, tool_name, _turn_id)
+    if _turn_blocks >= 2 and not _strict:
         try:
             _router_dir().mkdir(parents=True, exist_ok=True)
             ts = time.strftime("%Y-%m-%d %H:%M:%S")
             with _priv_open(_log_path(), "a", encoding="utf-8") as f:
                 f.write(
                     f"[{ts}] AUTO-PIVOT (trap) session={session_id[:12]} "
-                    f"tool={tool_name} same_turn_blocks={_same_tool_blocks}\n"
+                    f"tool={tool_name} same_turn_blocks={_turn_blocks}\n"
                 )
         except OSError:
             pass
@@ -2312,7 +2313,7 @@ def _main() -> None:
     else:
         _release = (f"call {_call} with the user's request as the prompt to release it; "
                     f"if routing cannot help (the task needs local files or the shell), "
-                    f"retry {tool_name} and the second block releases it.")
+                    f"retry {tool_name} (or any held tool) and the second block releases it.")
     block_reason = (
         f"[llm-router] Routing directive BLOCKED: {tool_name} is held for this "
         f"{task_type}/{complexity} turn.\n"

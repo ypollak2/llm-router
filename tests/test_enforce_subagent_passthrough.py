@@ -109,17 +109,14 @@ def test_the_pass_is_logged(tmp_path, hook):
     assert "ALLOWED(subagent)" in (tmp_path / ".llm-router" / "enforcement.log").read_text()
 
 
-def test_sub_agent_calls_still_count_towards_the_count_release(tmp_path, hook):
-    # Four held calls of different tools: no same-tool block in one turn, so only the count valve can release at the 4th.
+def test_sub_agent_calls_still_count_towards_the_turn_release(tmp_path, hook):
+    # The turn valve counts blocks of any tool (WRAPUP-1219): a sub-agent's first call is one block, its second releases.
     pending = _pending(tmp_path, "s8")
-    calls = [WRITE, {"tool_name": "Edit", "tool_input": {"file_path": "x", "old_string": "a", "new_string": "b"}},
-             {"tool_name": "MultiEdit", "tool_input": {"file_path": "x", "edits": []}}, BASH]
-    for call in calls[:3]:
-        assert not _denied(_run(hook, {"session_id": "s8", **SUB, **call}, tmp_path))
-        assert pending.exists()
-    assert not _denied(_run(hook, {"session_id": "s8", **SUB, **calls[3]}, tmp_path))
+    assert not _denied(_run(hook, {"session_id": "s8", **SUB, **WRITE}, tmp_path))
+    assert pending.exists()
+    assert not _denied(_run(hook, {"session_id": "s8", **SUB, **BASH}, tmp_path))
     assert not pending.exists()
-    assert "AUTO-PIVOT (count)" in (tmp_path / ".llm-router" / "enforcement.log").read_text()
+    assert "AUTO-PIVOT (trap)" in (tmp_path / ".llm-router" / "enforcement.log").read_text()
 
 
 def test_sub_agent_calls_still_count_towards_the_loop_release(tmp_path, hook):

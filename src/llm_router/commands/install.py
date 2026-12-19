@@ -229,6 +229,10 @@ def _flag_value(args: list[str], flag: str) -> str | None:
     return args[idx + 1].strip().lower() if idx + 1 < len(args) and not args[idx + 1].startswith("--") else None
 
 
+# Returned by the `--check` branch of _run_install when a problem was printed (A1L-2).
+_CHECK_FAILED = object()
+
+
 def cmd_install(args: list[str]) -> int:
     """Entry point for install command."""
     # CHZ-PKG-007: `--help`/`-h` must be inert — previously it fell straight
@@ -268,6 +272,8 @@ def cmd_install(args: list[str]) -> int:
             return 2
         return _install_authority(value)
     result = _run_install(args)
+    if result is _CHECK_FAILED:
+        return 1  # A1L-2: `install --check` exits non-zero when a hook cannot run
     rc = _after_plain_install(args)
     if "--check" not in args and "--project" not in args:
         _local_check_nudge()
@@ -416,6 +422,17 @@ def _run_install(flags: list[str]) -> InstalledHosts | None:
                 ))
                 all_ok = False
 
+        # A1L-2: the files alone do not make a hook run; settings.json decides.
+        from llm_router.install_hooks import settings_hook_problems
+
+        _problems = settings_hook_problems(plugin_provides_hooks=claude_plugin_root() is not None)
+        for _problem in _problems:
+            print(_fail(_problem, fix="llm-router install"))
+        if _problems:
+            all_ok = False
+        else:
+            print(_ok("settings.json registers every hook and hooks are enabled"))
+
         rules_dst = _RULES_DST / "llm_router.md"
         if rules_dst.exists():
             print(_ok("llm_router.md  (routing rules)"))
@@ -458,7 +475,7 @@ def _run_install(flags: list[str]) -> InstalledHosts | None:
         else:
             print(_yellow("  Run `llm-router install` to fix the issues above."))
         print()
-        return
+        return _CHECK_FAILED if not all_ok else None
 
     headless  = "--headless"  in flags
 

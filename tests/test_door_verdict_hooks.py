@@ -190,7 +190,7 @@ def test_a_quiet_prompt_gets_no_door_note_and_the_row_says_so(tmp_path, fake):
     """A Q&A prompt shown as a passive observation (QA routing off) has no hint to carry the note."""
     fake.probs = SONNET
     env = hook_env(tmp_path, LLM_ROUTER_ENFORCE="suggest", LLM_ROUTER_DIRECT_EXECUTION="0",
-                   CODEX_PATH=_codex(tmp_path), **_classifier_env(fake.url, "on"))
+                   LLM_ROUTER_QA_ROUTING="off", CODEX_PATH=_codex(tmp_path), **_classifier_env(fake.url, "on"))
     payload = {"hook_event_name": "UserPromptSubmit", "prompt": PROMPT, "session_id": "door-s9", "cwd": str(tmp_path)}
     proc = run_hook(AUTO_ROUTE, payload, env)
     assert proc.returncode == 0 and "VERDICT" not in proc.stdout

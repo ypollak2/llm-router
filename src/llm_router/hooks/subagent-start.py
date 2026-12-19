@@ -1,5 +1,5 @@
 """SubagentStart hook — inject routing context into every new agent's initial messages.
-# llm_router-hook-version: 11
+# llm_router-hook-version: 12
 
 Fires once when Claude spawns an agent (Agent tool call completes the PreToolUse
 gate and runAgent() starts). The hook's additionalContext is prepended to the
@@ -65,10 +65,11 @@ def _qa_routing_on() -> bool:
     """True when the owner has re-enabled Q&A routing (LLM_ROUTER_QA_ROUTING=on).
 
     Same switch, same parsing as session-start.py and auto-route.py. Off by
-    default since 2026-10-01: questions and analysis are answered directly.
+    default 2026-10-01 .. 2026-12-19; ON by default since (owner answer 1א),
+    an explicit off/0/false/no keeps it off.
     """
-    return os.environ.get("LLM_ROUTER_QA_ROUTING", "off").strip().lower() in (
-        "1", "on", "true", "yes",
+    return os.environ.get("LLM_ROUTER_QA_ROUTING", "").strip().lower() not in (
+        "0", "off", "false", "no",
     )
 
 

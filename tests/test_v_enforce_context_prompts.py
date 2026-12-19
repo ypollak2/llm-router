@@ -60,7 +60,10 @@ def _run(monkeypatch, tmp_path, env):
 
 
 def test_context_prompt_is_enforced_when_qa_routing_is_on(monkeypatch, tmp_path):
-    """Q&A routing is off by default (2026-10-01); with it on, the V behaviour holds."""
+    """Q&A routing is on by default (2026-12-19); a Q&A hold needs a cheap backend (WRAPUP-1219).
+    The fake map here reports one, so the V behaviour is what is under test."""
+    import llm_router.task_availability as ta
+    monkeypatch.setattr(ta, "cheap_servable", lambda task: True)
     out, pending = _run(monkeypatch, tmp_path, {"LLM_ROUTER_ENFORCE": "smart"})
     assert "CONTEXT" in out, "premise: classified context-dependent"
     assert pending, "no pending route written — enforce-route has nothing to enforce"

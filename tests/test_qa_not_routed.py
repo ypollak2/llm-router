@@ -64,7 +64,8 @@ def _env(monkeypatch, tmp_path, mode, **extra):
         "LLM_ROUTER_ENFORCE": mode,
         "LLM_ROUTER_ZERO_CLAUDE": "off",
         "LLM_ROUTER_ZERO_CLAUDE_SCOPE": "",
-        "LLM_ROUTER_QA_ROUTING": "",
+        # WRAPUP-1219: unset now means ON; these tests are about the off path.
+        "LLM_ROUTER_QA_ROUTING": "off",
     }
     base.update(extra)
     for k, v in base.items():
@@ -165,6 +166,9 @@ def test_qa_routing_env_restores_the_previous_behaviour(monkeypatch, tmp_path):
     # prompt of ten words or fewer writes no hold. The switch is shown on a longer question.
     prompt = QA_PROMPT + " Include one short example of the cache size parameter."
     assert len(prompt.split()) > 10
+    # WRAPUP-1219: a Q&A hold needs a fresh cheap (non-Claude) backend; the fake map reports one.
+    import llm_router.task_availability as ta
+    monkeypatch.setattr(ta, "cheap_servable", lambda task: True)
     out, decisions, _, _ = _run_prompt(monkeypatch, tmp_path, prompt, "smart",
                                        LLM_ROUTER_QA_ROUTING="on")
     assert decisions[0]["task_type"] in QA_TYPES

@@ -147,7 +147,7 @@ def test_the_rules_version_is_bumped_so_installed_rules_refresh(home):
     installed = home / "rules" / "llm_router.md"
     installed.write_text("<!-- llm_router-rules-version: 11 -->\n# old rules\n")
     msg = ih.check_and_update_rules()
-    assert msg and "11" in msg and "12" in msg
+    assert msg and "11" in msg and str(ih._rules_version(RULES)) in msg
     body = installed.read_text(encoding="utf-8")
     assert '"${LLM_TEXT:?}"' in body, "the install-time rewrite of tool names must not touch the placeholder"
     assert ih._rules_version(installed) == ih._rules_version(RULES)

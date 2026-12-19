@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# llm_router-hook-version: 51
+# llm_router-hook-version: 52
 """SessionStart hook — inject routing banner, start Ollama, refresh Claude usage.
 
 Fires once when a new Claude Code session begins. Four jobs:
@@ -230,9 +230,9 @@ _CHAIN_TIERS = (
 
 
 def _qa_routing_on() -> bool:
-    """True when the owner has re-enabled Q&A routing (LLM_ROUTER_QA_ROUTING=on)."""
-    return os.environ.get("LLM_ROUTER_QA_ROUTING", "off").strip().lower() in (
-        "1", "on", "true", "yes",
+    """True unless Q&A routing is switched off (LLM_ROUTER_QA_ROUTING=off). ON by default since 2026-12-19."""
+    return os.environ.get("LLM_ROUTER_QA_ROUTING", "").strip().lower() not in (
+        "0", "off", "false", "no",
     )
 
 
@@ -262,7 +262,7 @@ def _chain_rows() -> list[str]:
     return rows
 
 
-def _enforce_sentence(qa_routing: bool) -> str:
+def _enforce_sentence(qa_routing: bool, backend: bool = True) -> str:
     """One sentence on what the RESOLVED enforcement mode holds (the same resolver the
     PreToolUse enforcer uses, so the banner cannot disagree with it)."""
     try:
@@ -272,9 +272,12 @@ def _enforce_sentence(qa_routing: bool) -> str:
     except Exception:  # noqa: BLE001 -- a banner must never fail the hook
         mode = "smart"
     if mode == "smart":
+        if qa_routing and backend:
+            return ("Enforce smart: on a Q&A turn a cheap backend here can serve, a write tool is held "
+                    "until you call the routing tool; a retry of any held tool releases it. "
+                    "Elsewhere routing is a suggestion.")
         if qa_routing:
-            return ("Enforce smart: on Q&A turns tools are held until you call the routing tool; "
-                    "elsewhere routing is a suggestion.")
+            return "Enforce smart: nothing is held: no cheap backend found; routing is a suggestion."
         return "Enforce smart: nothing is held while Q&A routing is off; routing is a suggestion."
     if mode == "hard":
         return "Enforce hard: write tools are held until you route the turn."
@@ -287,12 +290,13 @@ def _routing_banner(mode: str, qa_routing: bool) -> str:
     """The session context: mode title, the chains (Q&A routing on) or the direct-answer rule
     (default), and one line that matches the resolved enforcement mode. Plain lines, no box."""
     lines = [f"\u26a1 llm-router active \u2014 {_BANNER_MODE_TITLES[mode]}"]
+    rows = []
     if qa_routing:
         rows = _chain_rows()
         lines.extend(rows or ["No external provider found (no Ollama, Codex or API key); run `llm-router setup`."])
     else:
         lines.extend(_QUIET_BANNER_BODY)
-    lines.append(_enforce_sentence(qa_routing))
+    lines.append(_enforce_sentence(qa_routing, backend=bool(rows)))
     return _localize_banner("\n".join(lines))
 
 

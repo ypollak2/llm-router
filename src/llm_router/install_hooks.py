@@ -1435,6 +1435,48 @@ def _runs_the_same_script(registered: str, command: str) -> bool:
         return False
 
 
+def settings_hook_problems(*, plugin_provides_hooks: bool = False) -> list[str]:
+    """Why Claude Code would NOT run the installed hooks, read from settings.json (A1L-2).
+
+    ``install --check`` used to look only at the hook files on disk, so a settings.json with
+    ``disableAllHooks: true``, with no ``hooks`` key, or with a command whose interpreter is
+    gone (the unquoted ``<python with a space> <script>`` form of 16.7.0 and older) printed
+    "Everything looks good." and exited 0 while no hook could run. Empty list = no problem.
+    With ``plugin_provides_hooks`` the registrations live in the plugin, not in settings.json.
+    """
+    settings = _load_settings()
+    problems: list[str] = []
+    if settings.get("disableAllHooks") is True:
+        problems.append(f"disableAllHooks is true in {settings_path()}: Claude Code runs no hook")
+    if plugin_provides_hooks:
+        return problems
+    hooks = settings.get("hooks")
+    hooks = hooks if isinstance(hooks, dict) else {}
+    for _src, dst_name, event, _matcher in _HOOK_DEFS:
+        commands = [
+            h.get("command", "")
+            for entry in (hooks.get(event) or []) if isinstance(entry, dict)
+            for h in (entry.get("hooks") or []) if isinstance(h, dict)
+        ]
+        mine = [c for c in commands if (_command_script_path(c) or Path()).name == dst_name]
+        if not mine:
+            problems.append(f"{dst_name} ({event}) is not registered in {settings_path()}")
+            continue
+        for command in mine:
+            if re.search(r"[A-Za-z]:\\", command) and '"' not in command:
+                continue  # an unquoted Windows path: no shell-style split is reliable here
+            try:
+                words = shlex.split(command)
+            except ValueError:
+                words = []
+            launcher = words[0] if words else ""
+            if not launcher or (os.sep in launcher or "/" in launcher) and not os.path.exists(
+                    os.path.expanduser(launcher)):
+                problems.append(
+                    f"{dst_name} ({event}) cannot start: launcher {launcher or '(none)'!r} does not exist")
+    return problems
+
+
 def _register_hook(
     settings: dict, event: str, matcher: str, command: str, timeout: int | None = None,
     if_rule: str | None = None,

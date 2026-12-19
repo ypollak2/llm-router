@@ -168,7 +168,8 @@ class TestMissingUsageData:
 
 
 class TestQaNotRoutedByDefault:
-    """Owner decision 2026-10-01: a spawned agent is not taught to route Q&A.
+    """With LLM_ROUTER_QA_ROUTING=off a spawned agent is not taught to route Q&A
+    (the default 2026-10-01 .. 2026-12-19; ON by default since, owner answer 1א).
 
     The hook runs as a subprocess and inherits the environment, so the switch is
     exercised exactly as the real hook reads it (LLM_ROUTER_QA_ROUTING).
@@ -183,8 +184,8 @@ class TestQaNotRoutedByDefault:
         assert code == 0 and out is not None
         return out["hookSpecificOutput"]["additionalContext"]
 
-    def test_default_has_no_routing_table_at_any_pressure(self, tmp_path, monkeypatch):
-        monkeypatch.delenv("LLM_ROUTER_QA_ROUTING", raising=False)
+    def test_explicit_off_has_no_routing_table_at_any_pressure(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("LLM_ROUTER_QA_ROUTING", "off")
         for name, usage in (("low", self.LOW), ("high", self.HIGH), ("critical", self.CRITICAL)):
             ctx = self._ctx(usage, tmp_path / name)
             for forbidden in ("llm(", "research→", "external", "llm_query", "llm_analyze",
@@ -192,8 +193,8 @@ class TestQaNotRoutedByDefault:
                 assert forbidden not in ctx, (name, forbidden, ctx)
             assert "answer directly" in ctx and "complex→Opus" in ctx, (name, ctx)
 
-    def test_default_keeps_the_pressure_line(self, tmp_path, monkeypatch):
-        monkeypatch.delenv("LLM_ROUTER_QA_ROUTING", raising=False)
+    def test_explicit_off_keeps_the_pressure_line(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("LLM_ROUTER_QA_ROUTING", "off")
         ctx = self._ctx(self.HIGH, tmp_path)
         assert "Pressure: session=90%" in ctx and "HIGH" in ctx
 

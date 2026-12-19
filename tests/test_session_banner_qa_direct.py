@@ -49,7 +49,7 @@ _MODES = [
 
 
 @pytest.mark.parametrize("subscription,cloud_key", _MODES)
-@pytest.mark.parametrize("qa_routing", [None, "", "off", "0"])
+@pytest.mark.parametrize("qa_routing", ["off", "0", "false", "no"])
 def test_default_banner_says_qa_is_answered_directly(monkeypatch, subscription, cloud_key, qa_routing):
     banner = _banner(monkeypatch, subscription=subscription, cloud_key=cloud_key, qa_routing=qa_routing)
     assert "answer them directly" in banner, banner
@@ -59,7 +59,7 @@ def test_default_banner_says_qa_is_answered_directly(monkeypatch, subscription, 
 
 
 @pytest.mark.parametrize("subscription,cloud_key", _MODES)
-@pytest.mark.parametrize("qa_routing", ["on", "1", "true", "yes"])
+@pytest.mark.parametrize("qa_routing", ["on", "1", "true", "yes", None, ""])
 def test_qa_routing_on_restores_the_routing_table(monkeypatch, subscription, cloud_key, qa_routing):
     banner = _banner(monkeypatch, subscription=subscription, cloud_key=cloud_key, qa_routing=qa_routing)
     assert "answer them directly" not in banner
@@ -71,7 +71,7 @@ def test_qa_routing_on_restores_the_routing_table(monkeypatch, subscription, clo
 
 @pytest.mark.parametrize("subscription,cloud_key", _MODES)
 def test_default_banner_is_short_plain_lines_and_names_the_mode(monkeypatch, subscription, cloud_key):
-    banner = _banner(monkeypatch, subscription=subscription, cloud_key=cloud_key, qa_routing=None)
+    banner = _banner(monkeypatch, subscription=subscription, cloud_key=cloud_key, qa_routing="off")
     lines = banner.splitlines()
     assert len(lines) == 4 and "╔" not in banner, lines
     assert len(banner) < 300, len(banner)                      # the box version was ~560 chars

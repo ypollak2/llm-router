@@ -12,7 +12,7 @@ and the user couldn't reach Edit/Write/Bash without burning a useless
   ``update docstring in Y``, ``write a section for Z``), the directive
   downgrades to soft regardless of classifier confidence — user
   intent wins.
-* **Pattern 3** — same-tool-blocked-twice-in-one-turn auto-pivot:
+* **Pattern 3** — blocked-twice-in-one-turn (any tool) auto-pivot:
   faster trigger than the existing 4-violation pivot, so the agent
   doesn't visibly stall before the escape valve fires.
 """
@@ -194,7 +194,7 @@ def test_non_edit_shapes_still_hard_block(tmp_path, prompt):
     )
 
 
-# ── Pattern 3 · same-tool 2-blocks-in-one-turn auto-pivot ─────────────
+# ── Pattern 3 · 2-blocks-in-one-turn (any tool) auto-pivot ─────────────
 
 
 def test_two_same_turn_blocks_trigger_autopivot(tmp_path):
@@ -243,8 +243,10 @@ def test_counter_resets_on_new_turn(tmp_path):
     )
 
 
-def test_different_tool_does_not_inherit_count(tmp_path):
-    """Blocking Bash then trying Edit — Edit's counter is independent."""
+def test_a_hold_costs_at_most_one_retry_across_tools(tmp_path):
+    """WRAPUP-1219: Bash blocked, then Edit in the same turn is released (the 2nd block of
+    the turn, any tool). Before, each tool had its own count, so a turn paid one denial
+    per held tool (seen live 2026-12-19: Write and Bash both held on one research turn)."""
     session_id = "sess-trap-multi-tool"
     _write_pending(tmp_path, session_id, method="heuristic", turn_id=12345)
 
@@ -255,18 +257,15 @@ def test_different_tool_does_not_inherit_count(tmp_path):
     )
     assert json.loads(r1.stdout)["decision"] == "block"
 
-    # Now a different tool — its same-turn count is 1, not 2.
     _write_pending(tmp_path, session_id, method="heuristic", turn_id=12345)
     r2 = _run_hook(
         {"session_id": session_id, "tool_name": "Edit",
          "tool_input": {"file_path": "x.py", "old_string": "a", "new_string": "b"}},
         home=tmp_path, extra_env={"LLM_ROUTER_ENFORCE": "hard"},
     )
-    out = json.loads(r2.stdout)
-    assert out["decision"] == "block", (
-        "Edit's counter is independent of Bash's; first Edit block must "
-        "still fire"
-    )
+    assert r2.returncode == 0
+    assert r2.stdout.strip() == "", f"2nd block of the turn must release; got {r2.stdout!r}"
+    assert "AUTO-PIVOT (trap)" in _log(tmp_path)
 
 
 def test_strict_mode_disables_trap_autopivot(tmp_path):
