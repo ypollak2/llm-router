@@ -1,1 +1,0 @@
-Two wall-clock tests of the proxy shadow mode (`tests/test_proxy_local_shadow.py`) no longer fail in the serial timing lane with the product unchanged (SHADOW-TIMING-1; test-only, no behaviour change).

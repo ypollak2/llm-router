@@ -12,6 +12,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [16.7.1] - 2026-12-19
+
+### Changed
+- Q&A routing is now ON unless `LLM_ROUTER_QA_ROUTING=off` (or `0`/`false`/`no`) is set, so a fresh install routes questions and analysis too; an explicit off is kept (owner decision 2026-12-19, WRAPUP-1219). Coordination prompts ("should we push now?") and the routing note added to Agent spawns still need an explicit `on`. Holds stay small: in `smart`, a Q&A turn is held only when the fresh resource map says a cheap (non-Claude) backend can serve it (an unknown or stale map, or a Claude subscription alone, gives the route as a one-line suggestion and holds nothing), and the second held call in a turn, of any tool, releases the hold (before, each tool had its own count). The installed rules text (version 13) and the session banner say this. `llm-router install --check` now reads `settings.json`: it fails and exits 1 when `disableAllHooks` is true, when a hook is not registered, or when a registered command's launcher does not exist (A1L-2: it printed "Everything looks good." with exit 0). `llm-router doctor` splits a quoted hook command shell-style, so it no longer reports quoted hooks as NOT FOUND.
+
+### Fixed
+- `llm-router install` now quotes the hook and statusline commands it writes to `settings.json`, so a space in the home directory or in the interpreter path no longer makes every hook fail (on such a machine a hook exited 2, which blocks the prompt), and on Windows the commands use forward slashes so they run in Git Bash (AUD1218-HOOK-CMD-QUOTING). Run `llm-router install` again to rewrite an existing entry. Known limit: on Windows with no Git Bash, an interpreter path with a space still fails in PowerShell.
+
+### Internal
+- Two wall-clock tests of the proxy shadow mode (`tests/test_proxy_local_shadow.py`) no longer fail in the serial timing lane with the product unchanged (SHADOW-TIMING-1; test-only, no behaviour change).
+
 ## [16.7.0] - 2026-12-13
 
 ### Changed

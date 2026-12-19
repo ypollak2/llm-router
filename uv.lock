@@ -1377,7 +1377,7 @@ wheels = [
 
 [[package]]
 name = "llm-routing"
-version = "16.7.0"
+version = "16.7.1"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },
