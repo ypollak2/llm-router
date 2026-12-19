@@ -60,6 +60,61 @@ def _python_exe() -> str:
     return "python"
 
 
+# A Windows path part that needs no quotes in Git Bash, cmd or PowerShell. Unicode
+# `\w` on purpose: a non-ASCII letter in a user name is not special in any of them.
+_WINDOWS_PART_IS_PLAIN = re.compile(r"[\w@%+=:,./-]+")
+_RUN_HOOK = " run-hook"
+
+
+def _quote_command_part(part: str, windows: bool | None = None) -> str:
+    """One word of a registered command, quoted for the shell the host hands it to.
+
+    AUD1218-HOOK-CMD-QUOTING. The commands were written unquoted, so a space in the
+    home directory made every hook exit 2 (`can't open file '.../Jane'`), which is
+    the BLOCKING exit code for UserPromptSubmit and PreToolUse.
+
+    POSIX: ``shlex.quote``. It adds quotes only when they are needed, so a path with
+    no special character gives the same string as before.
+
+    Windows: forward slashes, because Git Bash (the shell Claude Code uses for hooks
+    and the statusline when it is installed) eats an unquoted backslash; and double
+    quotes only around a part that holds a space or a shell-special character. This
+    form runs in Git Bash and in ``cmd /c``.
+
+    What still fails, and is not hidden: PowerShell does not run a command whose
+    FIRST word is quoted, so on a Windows machine with no Git Bash an interpreter
+    path with a space still fails there (a quoted script path is fine). And a path
+    that holds ``$``, a backtick or ``%VAR%`` is expanded inside double quotes by
+    Git Bash or cmd.
+    """
+    if windows is None:
+        windows = sys.platform == "win32"
+    if not windows:
+        return shlex.quote(part)
+    part = part.replace("\\", "/")
+    return part if _WINDOWS_PART_IS_PLAIN.fullmatch(part) else f'"{part}"'
+
+
+def _hook_command(script: Path | str, *, exe: str | None = None, windows: bool | None = None) -> str:
+    """The command string registered for a hook script: ``<launcher> <script>``.
+
+    The one place that builds it (install, uninstall, claw-code), so the string a
+    host runs and the string the installer looks for cannot drift apart. ``exe``
+    defaults to ``_python_exe()``; under the standalone binary that is
+    ``<binary> run-hook``, and only the binary is quoted.
+    """
+    launcher = _python_exe() if exe is None else exe
+    suffix = ""
+    if launcher.endswith(_RUN_HOOK):
+        launcher, suffix = launcher[: -len(_RUN_HOOK)], _RUN_HOOK
+    return f"{_quote_command_part(launcher, windows)}{suffix} {_quote_command_part(str(script), windows)}"
+
+
+def _statusline_command(script: Path | str, windows: bool | None = None) -> str:
+    """The statusLine command: ``bash <script>``, the path quoted like a hook's."""
+    return f"bash {_quote_command_part(str(script), windows)}"
+
+
 # Where bundled hook scripts and rules live inside the package
 _PACKAGE_DIR = Path(__file__).resolve().parent
 _HOOKS_SRC = _PACKAGE_DIR / "hooks"
@@ -512,16 +567,55 @@ def _files_differ(src: Path, dst: Path) -> bool:
         return True
 
 
-def _command_script_path(command: str) -> Path | None:
-    """Extract the script path from a Python hook command, if present."""
-    try:
-        parts = shlex.split(command)
-    except ValueError:
-        return None
+def _is_python(launcher: str) -> bool:
+    """True when the last path component (either separator) starts with ``python``."""
+    return re.split(r"[\\/]", launcher)[-1].startswith("python")
 
-    if len(parts) >= 2 and Path(parts[0]).name.startswith("python") and parts[1].endswith(".py"):
-        return Path(os.path.expanduser(parts[1]))
+
+def _script_word(words: list[str]) -> str | None:
+    """The script in ``<python> <script>.py ...`` or ``<binary> run-hook <script>.py ...``."""
+    if len(words) >= 2 and _is_python(words[0]) and words[1].endswith(".py"):
+        return words[1]
+    if len(words) >= 3 and words[1] == _RUN_HOOK.strip() and words[2].endswith(".py"):
+        return words[2]
     return None
+
+
+# In an unquoted command, the launcher ends where an absolute script path begins.
+_UNQUOTED_SCRIPT_START = re.compile(r" (run-hook )?(?=[/~]|[A-Za-z]:[\\/])")
+
+
+def _command_script_path(command: str) -> Path | None:
+    """Extract the script path from a hook command, if present.
+
+    Reads both forms (AUD1218-HOOK-CMD-QUOTING): the quoted one ``_hook_command``
+    writes, and the unquoted one older installs wrote, where a space in a path or a
+    Windows backslash makes a shell-style split return the wrong words. Without the
+    second, a re-install could not find its own broken entry and added a second one.
+    """
+    script: str | None = None
+    quoted = '"' in command or "'" in command
+    windows_style = re.search(r"[A-Za-z]:\\", command) is not None
+    if quoted or not windows_style:
+        try:
+            script = _script_word(shlex.split(command))
+        except ValueError:
+            return None
+    if script is None and not quoted:
+        # Nothing is quoted. Split on spaces as written (shlex eats the backslashes
+        # of a Windows path), then allow for a space inside a path.
+        script = _script_word(command.split()) if windows_style else None
+        if script is None:
+            for match in _UNQUOTED_SCRIPT_START.finditer(command):
+                launcher, rest = command[: match.start()], command[match.end():]
+                if rest.endswith(".py") and (match.group(1) or _is_python(launcher)):
+                    script = rest
+                    break
+    if script is None:
+        return None
+    if re.match(r"[A-Za-z]:\\", script):
+        script = script.replace("\\", "/")  # one spelling for a Windows path, on any OS
+    return Path(os.path.expanduser(script))
 
 
 def _backup_before_overwrite(dst: Path) -> Path | None:
@@ -1320,8 +1414,25 @@ def _hook_is_registered(
                     return False
                 if if_rule is not None and hook.get("if") != if_rule:
                     return False
+                if not _runs_the_same_script(hook.get("command", ""), command):
+                    return False
                 return True
     return False
+
+
+def _runs_the_same_script(registered: str, command: str) -> bool:
+    """True when a shell hands the launcher the same words for both commands.
+
+    ``_normalize_command`` recognises an entry an older install wrote unquoted on a
+    path with a space (or, on Windows, with backslashes) as ours. That entry cannot
+    run. This is what tells install() to rewrite it instead of reporting it as
+    already correct (AUD1218-HOOK-CMD-QUOTING). A different interpreter in front of
+    the same, intact script path is still the same registration.
+    """
+    try:
+        return shlex.split(registered)[1:] == shlex.split(command)[1:]
+    except ValueError:
+        return False
 
 
 def _register_hook(
@@ -1716,7 +1827,7 @@ def install(force: bool = False, via_plugin: bool = False) -> list[str]:
             try:
                 if src.read_bytes() == dst.read_bytes():
                     # Check if registration is also correct
-                    command = f"{_python_exe()} {dst}"
+                    command = _hook_command(dst)
                     already_registered = _hook_is_registered(settings, event, matcher, command, timeout, if_rule)
                     if already_registered:
                         continue
@@ -1740,7 +1851,7 @@ def install(force: bool = False, via_plugin: bool = False) -> list[str]:
             dst.chmod(0o755)
         actions.append(f"Copied {src_name} → {dst}")
 
-        command = f"{_python_exe()} {dst}"
+        command = _hook_command(dst)
         old_timeout = _existing_hook_timeout(settings, event, matcher, command)
         old_if = _existing_hook_if(settings, event, matcher, command)
         status = _register_hook(settings, event, matcher, command, timeout, if_rule)
@@ -1864,7 +1975,7 @@ def install(force: bool = False, via_plugin: bool = False) -> list[str]:
         if sys.platform == "win32" and not _shutil_sl.which("bash"):
             actions.append("statusLine skipped on Windows (bash not in PATH — install Git Bash or WSL)")
         else:
-            statusline_cmd = f"bash {statusline_dst}"
+            statusline_cmd = _statusline_command(statusline_dst)
             current_sl = settings3.get("statusLine")
             _already_ours = (
                 isinstance(current_sl, dict) and current_sl.get("command") == statusline_cmd
@@ -1996,7 +2107,7 @@ def uninstall() -> list[str]:
         hooks = settings.get("hooks", {})
         event_hooks = hooks.get(event, [])
         # Build expected normalized command for this hook
-        expected_cmd = f"{_python_exe()} {dst}"
+        expected_cmd = _hook_command(dst)
         normalized_expected = _normalize_command(expected_cmd)
         
         filtered = [
@@ -2167,7 +2278,7 @@ def install_claw_code() -> list[str]:
             dst.chmod(0o755)
         actions.append(f"Copied {src_name} → {dst}")
 
-        command = f"{_python_exe()} {dst}"
+        command = _hook_command(dst)
         old_timeout = _existing_hook_timeout(settings, event, matcher, command)
         status = _register_hook(settings, event, matcher, command, timeout)
         if status == "added":
@@ -2267,7 +2378,7 @@ def uninstall_claw_code() -> list[str]:
         hooks = settings.get("hooks", {})
         event_hooks = hooks.get(event, [])
         # Build expected normalized command for this hook
-        expected_cmd = f"{_python_exe()} {dst}"
+        expected_cmd = _hook_command(dst)
         normalized_expected = _normalize_command(expected_cmd)
         
         filtered = [
