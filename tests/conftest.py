@@ -287,11 +287,12 @@ def _isolate_llm_router_writes(tmp_path, monkeypatch):
     # failed carrying the text of the Write call from the session running it:
     # a test that passes or fails according to what you were doing.
     monkeypatch.setenv("LLM_ROUTER_HOME", str(tmp_path / "home"))
-    # Q&A routing is OFF by default since 2026-10-01 (owner decision), and the
-    # suite runs against that default. A Q&A-routing machinery suite opts in
-    # explicitly with the `qa_routing_on` fixture below. Clear any inherited value
-    # so a developer's shell cannot flip the default under test.
-    monkeypatch.delenv("LLM_ROUTER_QA_ROUTING", raising=False)
+    # Q&A routing was OFF by default 2026-10-01 .. 2026-12-19 and is ON by default
+    # since (owner answer 1א). The suite was written against the off state, so it
+    # pins LLM_ROUTER_QA_ROUTING=off explicitly; a Q&A-routing machinery suite opts in
+    # with the `qa_routing_on` fixture below, and the default itself is tested by
+    # tests/test_wrapup1219_qa_default_on.py (which deletes the variable).
+    monkeypatch.setenv("LLM_ROUTER_QA_ROUTING", "off")
 
 
 @pytest.fixture(autouse=True)

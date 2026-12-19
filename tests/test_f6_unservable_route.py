@@ -144,21 +144,25 @@ def test_live_shape_falls_back_to_query(tmp_path):
 
 # ── a research provider is present: unchanged behaviour ──────────────────────
 
-@pytest.mark.parametrize("rows,extra", [
-    ([ANTHROPIC_KEY, OLLAMA], {}),
-    ([CLAUDE_LOGIN, OLLAMA], {"LLM_ROUTER_CLAUDE_SUBSCRIPTION": "true"}),
-    ([OLLAMA], {"PERPLEXITY_API_KEY": "x"}),
+@pytest.mark.parametrize("rows,extra,cheap", [
+    ([ANTHROPIC_KEY, OLLAMA], {}, False),
+    ([CLAUDE_LOGIN, OLLAMA], {"LLM_ROUTER_CLAUDE_SUBSCRIPTION": "true"}, False),
+    ([OLLAMA], {"PERPLEXITY_API_KEY": "x"}, True),
 ])
-def test_research_provider_present_keeps_research_directive(tmp_path, rows, extra):
+def test_research_provider_present_keeps_research_directive(tmp_path, rows, extra, cheap):
     write_map(tmp_path, rows)
     out = route(tmp_path, **extra)
     assert 'llm(task=\\"research\\")' in out
+    assert "F6 UNSERVABLE" not in debug_log(tmp_path)
+    if not cheap:
+        # WRAPUP-1219: research served only by Claude is named, never held (Claude is not a cheap backend).
+        assert pending(tmp_path) is None
+        return
     assert pending(tmp_path)["task_type"] == "research"
     assert "unservable" not in pending(tmp_path)["method"]
-    assert "F6 UNSERVABLE" not in debug_log(tmp_path)
 
 
-# ── unknown availability fails open to today's directive ─────────────────────
+# ── unknown availability fails open to today's directive (named, not held) ──
 
 @pytest.mark.parametrize("kind", ["missing", "corrupt", "stale", "other-schema"])
 def test_unknown_map_keeps_todays_directive(tmp_path, kind):
@@ -175,7 +179,8 @@ def test_unknown_map_keeps_todays_directive(tmp_path, kind):
         (state / "resource_map.json").write_text(json.dumps(data))
     out = route(tmp_path)
     assert 'llm(task=\\"research\\")' in out
-    assert pending(tmp_path)["task_type"] == "research"
+    # WRAPUP-1219: an unknown map still names the route, but arms no hold.
+    assert pending(tmp_path) is None
     assert "F6 UNSERVABLE" not in debug_log(tmp_path)
 
 

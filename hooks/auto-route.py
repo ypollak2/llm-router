@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# llm_router-hook-version: 85
+# llm_router-hook-version: 86
 """UserPromptSubmit hook — scoring classifier with Ollama + API fallback chain.
 
 Classification chain (stops at first success):
@@ -247,7 +247,7 @@ def route_call(logical: str, *args: str) -> str:
 # Cursor/Windsurf/Codex never start the MCP server so check_and_update_hooks()
 # never fires. This check emits a stderr warning when the installed hook is
 # older than the bundled one. The user sees it in their IDE's output panel.
-_THIS_VERSION_LINE = "# llm_router-hook-version: 85"
+_THIS_VERSION_LINE = "# llm_router-hook-version: 86"
 try:
     _PKG_HOOK = Path(__file__).resolve()
     _INSTALLED_HOOK = Path.home() / ".claude" / "hooks" / "llm_router-auto-route.py"
@@ -5907,10 +5907,16 @@ def main() -> None:
     # See _is_conversational_coordination for the signal and why it is the narrowest.
     if task_type == "coordination" and _is_conversational_coordination(prompt):
         _conversational_task = True
+    # Owner decision 2026-12-19 (answer 1א): Q&A routing is ON unless the flag says off,
+    # so a fresh install routes questions too; an explicit LLM_ROUTER_QA_ROUTING=off is kept.
     _qa_routing_on = os.environ.get(
-        "LLM_ROUTER_QA_ROUTING", "off").strip().lower() in ("1", "on", "true", "yes")
+        "LLM_ROUTER_QA_ROUTING", "").strip().lower() not in ("0", "off", "false", "no")
     _qa_quiet = _qa_task and not _qa_routing_on and not _forced
-    _conversational_quiet = _conversational_task and not _qa_routing_on and not _forced
+    # WRAPUP-1219: coordination/introspection prompts ("should we push now?") need this
+    # conversation, so the default-on above does not route them; only an explicit on does.
+    _qa_explicit_on = os.environ.get(
+        "LLM_ROUTER_QA_ROUTING", "").strip().lower() in ("1", "on", "true", "yes")
+    _conversational_quiet = _conversational_task and not _qa_explicit_on and not _forced
     # W10: join the local model's verdict. Only an applied "claude" door (mode on, opus-confident) quiets the
     # hint, the same passive display a quiet Q&A task gets; no verdict changes nothing.
     _verdict_quiet = False
@@ -6954,6 +6960,18 @@ def main() -> None:
     if write_pending and session_id and not _forced and _resolved_enforce == "smart":
         _hp = _hold_policy()
         _hold_exempt = _hp.hold_exempt_reason(prompt) if _hp is not None else None
+        # WRAPUP-1219: a Q&A turn is held only when the fresh resource map shows a cheap
+        # (non-Claude) backend that can serve it. An unknown or stale map, or a Claude
+        # subscription alone, names the route as advice and holds nothing.
+        if not _hold_exempt and _qa_task:
+            try:
+                from llm_router import task_availability as _ta_hold
+                if not _ta_hold.cheap_servable(task_type):
+                    _hold_exempt = "no_cheap_backend"
+            except Exception as _exc:  # noqa: BLE001 -- fail open: no hold
+                from llm_router import failopen as _fo
+                _fo.record("LR-FO-HOOK-QA-CHEAP-SERVABLE", _exc)
+                _hold_exempt = "no_cheap_backend"
         if _hold_exempt:
             write_pending = False
             _sel = f" → 🧠 {selected_model}" if selected_model else ""

@@ -1422,8 +1422,13 @@ def _run_doctor(host: Optional[str] = None, fix: bool = False) -> tuple[int, lis
                         _cmd = _hook.get("command", "")
                         if "llm_router" not in _cmd:
                             continue
-                        # Extract Python interpreter path (first token)
-                        _parts = _cmd.split()
+                        # Extract Python interpreter path (first token). Hook commands are
+                        # quoted since #1081 (a path with a space), so split shell-style.
+                        try:
+                            import shlex as _shlex
+                            _parts = _shlex.split(_cmd)
+                        except ValueError:
+                            _parts = _cmd.split()
                         if _parts:
                             _interp = _parts[0]
                             if os.path.exists(_interp):

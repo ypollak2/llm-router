@@ -163,6 +163,24 @@ def servable(
     return bool(candidate_providers(task, policy_chains) & available)
 
 
+def cheap_servable(task: str) -> bool:
+    """True only when the fresh map shows a provider other than Claude that can serve *task*.
+
+    WRAPUP-1219: a Q&A hold must never happen when no cheap backend is reachable. A Claude
+    subscription alone (``anthropic``) is not a cheap backend, and an unknown or stale map
+    proves nothing, so both give False. Any error gives False: the hold is the thing to skip.
+    """
+    try:
+        if task not in TEXT_TASKS:
+            return False
+        available = available_providers()
+        if available is None:
+            return False
+        return bool(servable(task, frozenset(available - {"anthropic"})))
+    except Exception:  # noqa: BLE001 -- fail open: no hold
+        return False
+
+
 def resolve(task: str) -> tuple[str | None, str]:
     """The door to name for *task*, and a reason code.
 

@@ -84,7 +84,8 @@ def test_session_start_is_short_true_and_names_no_unconfigured_provider(home):
     for absent in ("Gemini", "GPT-4o", "o3", "Perplexity", "OpenAI"):
         assert absent not in ctx, (absent, ctx)                 # no key for any of them in this env
     assert "p50" not in ctx
-    assert "Enforce smart: on Q&A turns tools are held" in ctx, ctx   # the resolved mode, said as it is
+    # WRAPUP-1219: no cheap backend in this env, so the banner says nothing is held (the resolved mode, as it is).
+    assert "Enforce smart: nothing is held: no cheap backend found" in ctx, ctx
 
 
 def test_session_start_names_a_provider_only_when_its_key_is_set(home):
@@ -96,8 +97,10 @@ def test_session_start_names_a_provider_only_when_its_key_is_set(home):
 def test_session_start_enforce_sentence_follows_the_resolved_mode(home):
     assert "Enforce hard" in _session_start(home, LLM_ROUTER_ENFORCE="hard")
     assert "nothing is held" in _session_start(home, LLM_ROUTER_ENFORCE="off")
-    default = _session_start(home)                              # Q&A routing off by default
-    assert "answer them directly" in default and "nothing is held" in default
+    off = _session_start(home, LLM_ROUTER_QA_ROUTING="off")      # an explicit off is respected
+    assert "answer them directly" in off and "nothing is held" in off
+    default = _session_start(home)                              # WRAPUP-1219: Q&A routing on by default
+    assert "answer them directly" not in default and "no cheap backend found" in default
 
 
 def _load(path: Path, name: str):
@@ -147,7 +150,18 @@ def _ups(home: Path, prompt: str, **extra) -> str:
     return _context(out)
 
 
+def _cheap_backend_map(home: Path) -> None:
+    """A fresh resource map with a connected Ollama model: a cheap backend that can serve Q&A (WRAPUP-1219)."""
+    from datetime import datetime, timezone
+    row = {"resource": "qwen2.5:7b", "kind": "local", "chain_id": "ollama/qwen2.5:7b", "status": "connected",
+           "capabilities": ["generate"], "effective_priority": 1}
+    (home / ".llm-router" / "resource_map.json").write_text(json.dumps(
+        {"schema": 1, "generated_at": datetime.now(timezone.utc).isoformat(), "policy": "balanced",
+         "resources": [row]}), encoding="utf-8")
+
+
 def test_hold_box_is_three_lines_titled_by_mode_and_names_the_real_binary(home):
+    _cheap_backend_map(home)                                    # WRAPUP-1219: smart holds only with one
     ctx = _ups(home, QA_LONG)
     assert "ROUTE DIRECTIVE" in ctx and "SMART ENFORCEMENT (Q&A turn)" in ctx, ctx
     assert len(ctx.splitlines()) == 3, ctx

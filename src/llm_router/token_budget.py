@@ -11,6 +11,7 @@ on unnecessarily bloated prompts.
 
 from __future__ import annotations
 
+import importlib.util as _importlib_util
 import os
 from dataclasses import dataclass
 from typing import Literal
@@ -203,12 +204,10 @@ def calculate_budget(
 # under-counts Anthropic by ~5–10% on English text, which is acceptable
 # for budget sizing.
 
-try:
-    import tiktoken as _tiktoken  # type: ignore[import-not-found]
-    _HAS_TIKTOKEN = True
-except ImportError:  # pragma: no cover — defensive for stripped installs
-    _tiktoken = None  # type: ignore[assignment]
-    _HAS_TIKTOKEN = False
+# Imported lazily in _get_encoding: tiktoken costs ~10 ms, and the UserPromptSubmit
+# hook reaches truncate_to_budget (chars/4, no tokenizer) on every routed Q&A prompt
+# now that Q&A routing is on by default (WRAPUP-1219; test_l1_auto_route_latency).
+_HAS_TIKTOKEN = _importlib_util.find_spec("tiktoken") is not None
 
 # Per-model encoding map. Models not listed fall back to cl100k_base,
 # which is accurate enough for budget arithmetic.
@@ -243,6 +242,8 @@ def _get_encoding(model: str | None):
     if cached is not None:
         return cached
     try:
+        import tiktoken as _tiktoken  # type: ignore[import-not-found]
+
         enc = _tiktoken.get_encoding(enc_name)
     except Exception:  # tiktoken data not cached locally, offline, etc.
         return None

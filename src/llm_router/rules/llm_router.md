@@ -1,11 +1,14 @@
-<!-- llm_router-rules-version: 12 -->
+<!-- llm_router-rules-version: 13 -->
 # LLM Router — Global Routing Rules
 
 > Installed by llm_router. These rules help you route each task to the cheapest capable
 > model. **What actually happens depends on the enforcement mode** (default:
-> `smart`). In `smart` (default), the PreToolUse hook *holds* the blocklisted
-> reasoning/Q&A tools for Q&A tasks until you call a routing tool; code tasks let
-> Edit/Write/Bash proceed. In `hard`, Bash/Edit/Write/MultiEdit/NotebookEdit are
+> `smart`). In `smart` (default), on a question/analysis turn that a cheap backend on
+> this machine can serve, the PreToolUse hook *holds* a write tool (Bash/Edit/Write/MultiEdit/NotebookEdit)
+> until you call a routing tool. A hold costs at most one retry: the second held call
+> in the same turn, of any tool, releases it. Nothing is held when no cheap backend is
+> known to be reachable, when `LLM_ROUTER_QA_ROUTING=off`, or for code tasks.
+> Read/Glob/Grep/LS always proceed. In `hard`, Bash/Edit/Write/MultiEdit/NotebookEdit are
 > ALL held until you route (only Read/Glob/Grep/LS proceed). In
 > `advise`/`suggest`/`soft`/`shadow`/`off`, nothing is blocked. You can satisfy
 > the route, use an escape valve, or run `llm-router set-enforce off`. Whether a tool
