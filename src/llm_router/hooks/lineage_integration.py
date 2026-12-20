@@ -54,7 +54,7 @@ def init_session_lineage() -> None:
     # Create marker file to indicate lineage tracking is active
     try:
         marker = router_dir / ".lineage_active"
-        marker.write_text("1")
+        marker.write_text("1", encoding="utf-8")
     except OSError:
         pass
 

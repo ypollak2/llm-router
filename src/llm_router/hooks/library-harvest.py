@@ -96,7 +96,7 @@ def _outcome(hook_input: dict) -> tuple[str, int | None]:
 def _current_book(store: LibraryStore) -> str | None:
     marker = store.root / "working-memory" / "current_book"
     if marker.exists():
-        name = marker.read_text().strip()
+        name = marker.read_text(encoding="utf-8").strip()
         if (store.root / "books" / name).exists():
             return name
     return None
@@ -108,7 +108,7 @@ def open_book(store: LibraryStore, session_id: str) -> str:
     (store.root / "books" / name / "chapters").mkdir(parents=True, exist_ok=True)
     (store.root / "books" / name / "raw").mkdir(parents=True, exist_ok=True)
     (store.root / "working-memory").mkdir(parents=True, exist_ok=True)
-    (store.root / "working-memory" / "current_book").write_text(name)
+    (store.root / "working-memory" / "current_book").write_text(name, encoding="utf-8")
     return name
 
 
@@ -125,7 +125,7 @@ def _regen_delta(store: LibraryStore, book: str) -> None:
     covers_since = ""
     if seal_marker.exists():
         try:
-            covers_since = json.loads(seal_marker.read_text()).get("sealed_at", "")
+            covers_since = json.loads(seal_marker.read_text(encoding="utf-8")).get("sealed_at", "")
         except Exception:
             covers_since = ""
     if covers_since:
@@ -153,7 +153,7 @@ def _regen_delta(store: LibraryStore, book: str) -> None:
 
     entities = sorted(by_file)
     (store.root / "working-memory" / "entities.json").write_text(
-        json.dumps({"files": entities, "updated_at": now_utc()}, indent=1))
+        json.dumps({"files": entities, "updated_at": now_utc()}, indent=1), encoding="utf-8")
 
     store.write_doc(
         "working-memory/delta.md",
@@ -174,7 +174,7 @@ def harvest(hook_input: dict) -> None:
     raw = store.root / "books" / book / "raw" / "events.jsonl"
     prev = 0
     if raw.exists():
-        prev = sum(1 for _ in raw.open())
+        prev = sum(1 for _ in raw.open(encoding="utf-8"))
     tool = str(hook_input.get("tool_name", ""))
     tool_input = hook_input.get("tool_input") or {}
     outcome, code = _outcome(hook_input)

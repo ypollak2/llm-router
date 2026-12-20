@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# llm_router-hook-version: 3
+# llm_router-hook-version: 4
 """Print the session's statusline snapshot line after a Codex turn, without ending its session.
 
 P35-3. The line is the one ``llm-router statusline`` prints as its second row and the Pi summary
@@ -50,7 +50,7 @@ def _parse_env(path: str) -> dict[str, str]:
     try:
         if not stat.S_ISREG(os.stat(path).st_mode):
             return {}
-        with open(path) as fh:
+        with open(path, encoding="utf-8") as fh:
             text = fh.read()
     except FileNotFoundError:
         return {}

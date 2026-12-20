@@ -38,7 +38,7 @@ async def get_session_summary() -> dict:
         import os
         start_file = str(_router_home() / "session_start.txt")
         if os.path.exists(start_file):
-            with open(start_file) as f:
+            with open(start_file, encoding="utf-8") as f:
                 session_start = float(f.read().strip())
     except Exception:
         pass

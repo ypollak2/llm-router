@@ -92,7 +92,7 @@ def _maybe_enable_claude_subscription(found) -> None:
     if env_path.exists():
         # Hand-rolled on purpose, matching `commands/setup.py`'s existing .env
         # parsing — no new third-party dependency for one key lookup.
-        for line in env_path.read_text().splitlines():
+        for line in env_path.read_text(encoding="utf-8").splitlines():
             line = line.strip()
             # A shell-style `export VAR=value` line still counts as the user
             # having set VAR. Without stripping this, `export
@@ -118,7 +118,7 @@ def _maybe_enable_claude_subscription(found) -> None:
 
     try:
         env_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(env_path, "a") as f:
+        with open(env_path, "a", encoding="utf-8") as f:
             f.write(f"\n{_SUBSCRIPTION_ENV_VAR}=true\n")
     except OSError as exc:
         from llm_router import failopen
@@ -218,7 +218,7 @@ def _fresh_for_proxy_default() -> bool:
     if not path.exists():
         return True
     try:
-        env = json.loads(path.read_text()).get("env")
+        env = json.loads(path.read_text(encoding="utf-8")).get("env")
     except (OSError, ValueError, AttributeError):
         return False  # unreadable: never treat as fresh
     return not (isinstance(env, dict) and env.get("ANTHROPIC_BASE_URL"))
@@ -450,7 +450,7 @@ def _run_install(flags: list[str]) -> InstalledHosts | None:
             registered = False
             if desktop_path.exists():
                 try:
-                    cfg = _json.loads(desktop_path.read_text())
+                    cfg = _json.loads(desktop_path.read_text(encoding="utf-8"))
                     registered = "llm_router" in cfg.get("mcpServers", {})
                 except Exception:
                     pass
@@ -631,7 +631,12 @@ def _unregistered(files: dict[str, Path], registry: Path) -> list[str]:
         strings = list(_json_strings(json.loads(registry.read_text(encoding="utf-8"))))
     except (OSError, ValueError):
         strings = []
-    return sorted(src for src, dst in files.items() if not any(str(dst) in s for s in strings))
+    # A Windows command is registered with forward slashes (install_hooks._quote_command_part), so
+    # compare in one spelling: str(dst) has backslashes there (the receipt said "error" on every
+    # Windows install, FIX1220-WINDOWS).
+    strings = [s.replace("\\", "/") for s in strings]
+    return sorted(src for src, dst in files.items()
+                  if not any(str(dst).replace("\\", "/") in s for s in strings))
 
 
 _DEFAULT_REGISTRY = object()
@@ -795,7 +800,7 @@ def claude_plugin_root() -> Path | None:
 
     def _read(path: Path) -> dict:
         try:
-            data = json.loads(path.read_text("utf-8"))
+            data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return {}
         return data if isinstance(data, dict) else {}
@@ -854,7 +859,7 @@ def _settings_hooks_registered() -> bool:
     from llm_router import install_hooks as ih
 
     try:
-        hooks = json.loads(ih.settings_path().read_text("utf-8")).get("hooks") or {}
+        hooks = json.loads(ih.settings_path().read_text(encoding="utf-8")).get("hooks") or {}
     except (OSError, ValueError, AttributeError):
         return False
     return any("llm_router" in s or "llm-router" in s for s in _json_strings(hooks))
@@ -1454,7 +1459,7 @@ def _install_codex_gateway_config(codex_dir) -> list[str]:
     actions: list[str] = []
     config_toml = pathlib.Path(codex_dir) / "config.toml"
     config_toml.parent.mkdir(parents=True, exist_ok=True)
-    original = config_toml.read_text() if config_toml.exists() else ""
+    original = config_toml.read_text(encoding="utf-8") if config_toml.exists() else ""
     updated = original
 
     # Self-heal: undo a previous install's forced global default, if present.
@@ -1481,7 +1486,7 @@ def _install_codex_gateway_config(codex_dir) -> list[str]:
             if config_toml.exists() and not (config_toml.parent / "config.toml.llm_router-bak").exists():
                 _shutil.copy2(config_toml, config_toml.parent / "config.toml.llm_router-bak")
                 actions.append(f"✓ Backed up Codex config to {config_toml.parent / 'config.toml.llm_router-bak'}")
-            config_toml.write_text(updated)
+            config_toml.write_text(updated, encoding="utf-8")
             try:
                 from llm_router import install_manifest
                 install_manifest.record("toml_table", config_toml, header="model_providers.llm_router")
@@ -1673,7 +1678,7 @@ def _install_codex_files(mode: str = "mcp") -> list[str]:
     hooks_json = codex_dir / "hooks.json"
     agents_md = codex_dir / "AGENTS.md"
 
-    original = config_toml.read_text() if config_toml.exists() else ""
+    original = config_toml.read_text(encoding="utf-8") if config_toml.exists() else ""
     text = original
 
     actions.extend(_router_command_warning())
@@ -1777,7 +1782,7 @@ def _install_codex_files(mode: str = "mcp") -> list[str]:
     doc: dict = {}
     if hooks_json.exists():
         try:
-            doc = _json.loads(hooks_json.read_text())
+            doc = _json.loads(hooks_json.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             actions.append(f"  {hooks_json} is not valid JSON -- leaving it alone; hooks not installed")
             doc = None
@@ -1831,7 +1836,7 @@ def _install_codex_files(mode: str = "mcp") -> list[str]:
             bak = _backup_with_timestamp(hooks_json)
             if bak:
                 actions.append(f"✓ Backed up {hooks_json} to {bak}")
-            hooks_json.write_text(_json.dumps(doc, indent=2) + "\n")
+            hooks_json.write_text(_json.dumps(doc, indent=2) + "\n", encoding="utf-8")
             install_manifest.record("codex_hooks", hooks_json)
             actions.append(f"✓ Registered hooks in {hooks_json}")
         else:
@@ -1852,7 +1857,7 @@ def _install_codex_files(mode: str = "mcp") -> list[str]:
         live_doc = doc
         if hooks_json.exists():
             try:
-                live_doc = _json.loads(hooks_json.read_text())
+                live_doc = _json.loads(hooks_json.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 live_doc = None
         live = set(codex_host.read_trust_records(text))
@@ -1881,7 +1886,7 @@ def _install_codex_files(mode: str = "mcp") -> list[str]:
             stamped = _backup_with_timestamp(config_toml)
             if stamped:
                 actions.append(f"✓ Backed up {config_toml} to {stamped}")
-            config_toml.write_text(text)
+            config_toml.write_text(text, encoding="utf-8")
         except OSError as e:
             actions.append(f"  Could not update {config_toml}: {e}")
 
@@ -1889,10 +1894,10 @@ def _install_codex_files(mode: str = "mcp") -> list[str]:
     rules_src = pathlib.Path(__file__).parent.parent / "rules" / "codex-rules.md"
     if rules_src.exists():
         rules_text = _localized_rules_text(rules_src)
-        existing = agents_md.read_text() if agents_md.exists() else ""
+        existing = agents_md.read_text(encoding="utf-8") if agents_md.exists() else ""
         updated = codex_host.upsert_marked_block(existing, rules_text)
         if updated != existing:
-            agents_md.write_text(updated)
+            agents_md.write_text(updated, encoding="utf-8")
             actions.append(f"✓ Wrote routing rules block to {agents_md}")
         else:
             actions.append(f"  Routing rules already current in {agents_md} (skipped)")
@@ -1934,10 +1939,10 @@ def _install_project_files(root, *, use_symlink: bool | None = None) -> list[str
         use_symlink = os.name != "nt"
 
     agents = root / "AGENTS.md"
-    existing = agents.read_text() if agents.exists() else ""
+    existing = agents.read_text(encoding="utf-8") if agents.exists() else ""
     updated = codex_host.upsert_marked_block(existing, body)
     if updated != existing:
-        agents.write_text(updated)
+        agents.write_text(updated, encoding="utf-8")
         actions.append(f"✓ {'Updated' if existing else 'Created'} {agents}")
     else:
         actions.append(f"  {agents} already current (skipped)")
@@ -1954,10 +1959,10 @@ def _install_project_files(root, *, use_symlink: bool | None = None) -> list[str
         else:
             actions.append(f"  {claude} is a link elsewhere — left alone")
     elif claude.exists():
-        text = claude.read_text()
+        text = claude.read_text(encoding="utf-8")
         new_text = codex_host.upsert_marked_block(text, body)
         if new_text != text:
-            claude.write_text(new_text)
+            claude.write_text(new_text, encoding="utf-8")
             actions.append(f"✓ Added the rules block to existing {claude} (kept as a file)")
         else:
             actions.append(f"  {claude} already current (skipped)")
@@ -1970,7 +1975,7 @@ def _install_project_files(root, *, use_symlink: bool | None = None) -> list[str
         install_manifest.record("claude_link", agents, link=str(claude.absolute()))
         actions.append(f"✓ Linked {claude} -> AGENTS.md")
     else:
-        claude.write_text(updated)
+        claude.write_text(updated, encoding="utf-8")
         install_manifest.record("codex_agents_block", claude)
         actions.append(f"✓ Copied the rules into {claude} (symlinks unavailable here)")
     return actions
@@ -1995,11 +2000,11 @@ def _cleanup_codex_legacy(codex_dir) -> list[str]:
     yaml_path = codex_dir / "config.yaml"
     if yaml_path.exists():
         try:
-            y = yaml_path.read_text()
+            y = yaml_path.read_text(encoding="utf-8")
             if _CODEX_LEGACY_YAML_BLOCK in y:
                 y = y.replace(_CODEX_LEGACY_YAML_BLOCK, "", 1)
                 if y.strip():
-                    yaml_path.write_text(y)
+                    yaml_path.write_text(y, encoding="utf-8")
                 else:
                     yaml_path.unlink()
                 actions.append(f"✓ Removed legacy MCP block from {yaml_path} (Codex never read it)")
@@ -2009,7 +2014,7 @@ def _cleanup_codex_legacy(codex_dir) -> list[str]:
     json_path = codex_dir / "config.json"
     if json_path.exists():
         try:
-            data = _json.loads(json_path.read_text())
+            data = _json.loads(json_path.read_text(encoding="utf-8"))
             servers = data.get("mcpServers") if isinstance(data, dict) else None
             if isinstance(servers, dict):
                 removed = False
@@ -2023,7 +2028,7 @@ def _cleanup_codex_legacy(codex_dir) -> list[str]:
                         removed = True
                 if removed:
                     if servers or len(data) > 1:
-                        json_path.write_text(_json.dumps(data, indent=2))
+                        json_path.write_text(_json.dumps(data, indent=2), encoding="utf-8")
                     else:
                         json_path.unlink()
                     actions.append(f"✓ Removed legacy MCP entry from {json_path} (Codex never read it)")
@@ -2033,7 +2038,7 @@ def _cleanup_codex_legacy(codex_dir) -> list[str]:
     rules_md = codex_dir / "rules" / "llm_router.md"
     if rules_md.exists():
         try:
-            if rules_md.read_text().lstrip().startswith("<!-- llm_router-rules-version"):
+            if rules_md.read_text(encoding="utf-8").lstrip().startswith("<!-- llm_router-rules-version"):
                 rules_md.unlink()
                 actions.append(f"✓ Removed legacy {rules_md} (Codex reads AGENTS.md, not rules/*.md)")
         except OSError:
@@ -2044,11 +2049,11 @@ def _cleanup_codex_legacy(codex_dir) -> list[str]:
         try:
             rec = install_manifest.find("text_block", instructions)
             created = install_manifest.find("created_file", instructions)
-            content = instructions.read_text()
+            content = instructions.read_text(encoding="utf-8")
             if rec and rec.get("block") and rec["block"] in content:
                 remaining = content.replace(rec["block"], "", 1)
                 if remaining.strip():
-                    instructions.write_text(remaining)
+                    instructions.write_text(remaining, encoding="utf-8")
                 else:
                     instructions.unlink()
                 actions.append(f"✓ Removed legacy routing rules from {instructions}")
@@ -2075,14 +2080,14 @@ def _merge_json_mcp_block(
     existing = {}
     if config_path.exists():
         try:
-            existing = _json.loads(config_path.read_text())
+            existing = _json.loads(config_path.read_text(encoding="utf-8"))
         except Exception:
             existing = {}
 
     servers = existing.setdefault(root_key, {})
     if server_name not in servers:
         servers[server_name] = server_entry
-        config_path.write_text(_json.dumps(existing, indent=2))
+        config_path.write_text(_json.dumps(existing, indent=2), encoding="utf-8")
         actions.append(f"✓ Added llm_router MCP server to {config_path}")
         # RED2-9-*: record so uninstall reverses it automatically.
         try:
@@ -2108,7 +2113,7 @@ def _remove_json_mcp_block(
     if not config_path.exists():
         return actions
     try:
-        existing = _json.loads(config_path.read_text())
+        existing = _json.loads(config_path.read_text(encoding="utf-8"))
     except Exception:
         return actions
     servers = existing
@@ -2117,7 +2122,7 @@ def _remove_json_mcp_block(
     if isinstance(servers, dict) and server_name in servers:
         del servers[server_name]
         try:
-            config_path.write_text(_json.dumps(existing, indent=2))
+            config_path.write_text(_json.dumps(existing, indent=2), encoding="utf-8")
             actions.append(f"✓ Removed llm_router MCP server from {config_path}")
         except OSError as e:
             actions.append(f"  Could not update {config_path}: {e}")
@@ -2236,23 +2241,23 @@ def uninstall_host_integrations() -> list[str]:
         codex_dir = home / ".codex"
         config_toml = codex_dir / "config.toml"
         if config_toml.exists():
-            original = config_toml.read_text()
+            original = config_toml.read_text(encoding="utf-8")
             updated = _remove_toml_table_block(original, "model_providers.llm_router")
             if updated != original:
                 # RED2-10-05: no persistent .llm_router-bak (uninstall leaves nothing
                 # llm_router-authored); the removal regex is ^-anchored + tested.
-                config_toml.write_text(updated)
+                config_toml.write_text(updated, encoding="utf-8")
                 actions.append(f"✓ Removed [model_providers.llm_router] from {config_toml}")
             # Tool-approval tables outlive a manifest replay when Codex wrote
             # them; with the server table gone they make Codex refuse to start.
-            text = config_toml.read_text()
+            text = config_toml.read_text(encoding="utf-8")
             cleaned, cleanup = _clear_codex_orphan_tables(text, config_toml)
             if cleaned != text:
-                config_toml.write_text(cleaned)
+                config_toml.write_text(cleaned, encoding="utf-8")
             actions.extend(cleanup)
         config_yaml = codex_dir / "config.yaml"
         if config_yaml.exists():
-            y = config_yaml.read_text()
+            y = config_yaml.read_text(encoding="utf-8")
             mcp_block = (
                 "\nmcp:\n"
                 "  servers:\n"
@@ -2261,7 +2266,7 @@ def uninstall_host_integrations() -> list[str]:
                 "      args: []\n"
             )
             if mcp_block in y:
-                config_yaml.write_text(y.replace(mcp_block, ""))
+                config_yaml.write_text(y.replace(mcp_block, ""), encoding="utf-8")
                 actions.append(f"✓ Removed llm_router MCP block from {config_yaml}")
         # RED2-9-02: strip the LIVE llm_router PostToolUse entry from ~/.codex/hooks.json
         # (it invokes codex-post-tool.py on every Bash call — a phantom hook after
@@ -2270,7 +2275,7 @@ def uninstall_host_integrations() -> list[str]:
         hooks_json = codex_dir / "hooks.json"
         if hooks_json.exists():
             try:
-                cur = _json.loads(hooks_json.read_text())
+                cur = _json.loads(hooks_json.read_text(encoding="utf-8"))
                 ptu = cur.get("hooks", {}).get("PostToolUse", [])
                 kept = [
                     entry for entry in ptu
@@ -2281,7 +2286,7 @@ def uninstall_host_integrations() -> list[str]:
                 ]
                 if len(kept) != len(ptu):
                     cur.setdefault("hooks", {})["PostToolUse"] = kept
-                    hooks_json.write_text(_json.dumps(cur, indent=2))
+                    hooks_json.write_text(_json.dumps(cur, indent=2), encoding="utf-8")
                     actions.append(f"✓ Removed llm_router PostToolUse hook from {hooks_json}")
             except (OSError, ValueError):
                 pass
@@ -2322,10 +2327,10 @@ def _append_routing_rules(dest_path, rules_filename: str) -> list[str]:
         return actions
     rules_text = _localized_rules_text(rules_src)
     if dest_path.exists():
-        existing = dest_path.read_text()
+        existing = dest_path.read_text(encoding="utf-8")
         if "llm_router" not in existing:
             block = f"\n\n{rules_text}"
-            with dest_path.open("a") as f:
+            with dest_path.open("a", encoding="utf-8") as f:
                 f.write(block)
             actions.append(f"✓ Appended routing rules to {dest_path}")
             try:
@@ -2337,7 +2342,7 @@ def _append_routing_rules(dest_path, rules_filename: str) -> list[str]:
             actions.append(f"  Routing rules already in {dest_path} (skipped)")
     else:
         dest_path.parent.mkdir(parents=True, exist_ok=True)
-        dest_path.write_text(rules_text)
+        dest_path.write_text(rules_text, encoding="utf-8")
         actions.append(f"✓ Created {dest_path} with routing rules")
         try:
             from llm_router import install_manifest
@@ -2649,7 +2654,7 @@ def _install_gemini_cli_files() -> list[str]:
             "description": "Route tasks to cheapest capable model — 20+ providers",
             "mcpServers": {"llm_router": server_entry},
         }
-        ext_manifest.write_text(_json.dumps(manifest, indent=2))
+        ext_manifest.write_text(_json.dumps(manifest, indent=2), encoding="utf-8")
         actions.append(f"✓ Created Gemini CLI extension manifest at {ext_manifest}")
     else:
         actions.append(f"  Extension manifest already exists at {ext_manifest} (skipped)")
@@ -2702,13 +2707,13 @@ def _install_gemini_cli_files() -> list[str]:
         }
     }
     if not hooks_json.exists():
-        hooks_json.write_text(_json.dumps(hook_entry, indent=2))
+        hooks_json.write_text(_json.dumps(hook_entry, indent=2), encoding="utf-8")
         actions.append(f"✓ Created Gemini CLI hooks.json at {hooks_json}")
     else:
         # Merge if missing
         try:
-            current = _json.loads(hooks_json.read_text())
-            original_text = hooks_json.read_text()
+            current = _json.loads(hooks_json.read_text(encoding="utf-8"))
+            original_text = hooks_json.read_text(encoding="utf-8")
             hooks = current.setdefault("hooks", {})
             if any(isinstance(v, dict) and v.get("enabled") is False for v in hooks.values()):
                 # The user switched the hooks off by hand; honour it, register nothing.

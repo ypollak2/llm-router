@@ -25,10 +25,14 @@ from typing import Iterator
 
 _IS_WINDOWS = sys.platform.startswith("win")
 
-if not _IS_WINDOWS:  # pragma: no cover - platform-specific import
+try:  # POSIX only; absent on Windows (msvcrt is used there)
     import fcntl
-else:  # pragma: no cover - platform-specific import
+except ImportError:  # pragma: no cover - platform-specific import
+    fcntl = None  # type: ignore[assignment]
+try:  # Windows only
     import msvcrt
+except ImportError:  # pragma: no cover - platform-specific import
+    msvcrt = None  # type: ignore[assignment]
 
 _DEFAULT_TIMEOUT_SECONDS = 30.0
 _POLL_INTERVAL_SECONDS = 0.02

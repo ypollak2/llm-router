@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# llm_router-hook-version: 3
+# llm_router-hook-version: 4
 """PostToolUse[Agent] hook — intercept agent failures and suggest fallbacks.
 
 When an Agent tool call fails (timeout, OOM, unparseable output), this hook:
@@ -139,7 +139,7 @@ def _read_last_agent_call() -> dict | None:
     """Get the most recent agent call from history."""
     calls_file = _router_home() / "agent_calls.json"
     try:
-        data = json.loads(calls_file.read_text())
+        data = json.loads(calls_file.read_text(encoding="utf-8"))
         calls = data.get("calls", [])
         return calls[-1] if calls else None
     except (FileNotFoundError, json.JSONDecodeError):
@@ -339,7 +339,7 @@ def _reconcile_budget(failure_type: str) -> None:
     budget_file = _router_home() / "session_budget.json"
 
     try:
-        data = json.loads(budget_file.read_text())
+        data = json.loads(budget_file.read_text(encoding="utf-8"))
     except (FileNotFoundError, json.JSONDecodeError):
         return  # Budget not initialized, skip reconciliation
 
@@ -357,7 +357,7 @@ def _reconcile_budget(failure_type: str) -> None:
         data["last_reconciliation"] = time.time()
         data["last_reconciliation_type"] = f"refund_{failure_type}"
 
-        budget_file.write_text(json.dumps(data))
+        budget_file.write_text(json.dumps(data), encoding="utf-8")
 
     # On success, no adjustment needed (provisional becomes final)
 

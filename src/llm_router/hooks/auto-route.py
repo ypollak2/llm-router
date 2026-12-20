@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# llm_router-hook-version: 86
+# llm_router-hook-version: 87
 """UserPromptSubmit hook — scoring classifier with Ollama + API fallback chain.
 
 Classification chain (stops at first success):
@@ -247,13 +247,13 @@ def route_call(logical: str, *args: str) -> str:
 # Cursor/Windsurf/Codex never start the MCP server so check_and_update_hooks()
 # never fires. This check emits a stderr warning when the installed hook is
 # older than the bundled one. The user sees it in their IDE's output panel.
-_THIS_VERSION_LINE = "# llm_router-hook-version: 86"
+_THIS_VERSION_LINE = "# llm_router-hook-version: 87"
 try:
     _PKG_HOOK = Path(__file__).resolve()
     _INSTALLED_HOOK = Path.home() / ".claude" / "hooks" / "llm_router-auto-route.py"
     if _INSTALLED_HOOK.exists() and _PKG_HOOK != _INSTALLED_HOOK:
         import re as _re
-        _inst_match = _re.search(r"llm_router-hook-version:\s*(\d+)", _INSTALLED_HOOK.read_text()[:200])
+        _inst_match = _re.search(r"llm_router-hook-version:\s*(\d+)", _INSTALLED_HOOK.read_text(encoding="utf-8")[:200])
         _pkg_match = _re.search(r"llm_router-hook-version:\s*(\d+)", _THIS_VERSION_LINE)
         if _inst_match and _pkg_match:
             _inst_ver = int(_inst_match.group(1))
@@ -287,7 +287,7 @@ def _load_dotenv(load_into: "dict[str, str] | None" = None) -> None:
     target = os.environ if load_into is None else load_into
     for env_path in (_router_home() / ".env", Path.home() / ".env"):
         try:
-            text = env_path.read_text()
+            text = env_path.read_text(encoding="utf-8")
         except (OSError, ValueError):
             continue
         for line in text.splitlines():
@@ -550,7 +550,7 @@ def _get_pressure() -> dict[str, float]:
         return v / 100.0 if v > 1.0 else v  # normalise: percent→fraction
 
     try:
-        raw = json.loads(usage_path.read_text())
+        raw = json.loads(usage_path.read_text(encoding="utf-8"))
         age_s = time.time() - float(raw.get("updated_at", 0))
         if age_s != age_s or age_s in (float("inf"), float("-inf")):
             # NaN / inf updated_at: no usable age, so the reading is UNKNOWN.
@@ -3490,7 +3490,7 @@ def _pending_state_path(session_id: str) -> Path:
 def _read_pending_state(session_id: str) -> dict | None:
     path = _pending_state_path(session_id)
     try:
-        data = json.loads(path.read_text())
+        data = json.loads(path.read_text(encoding="utf-8"))
         if time.time() - float(data.get("issued_at", 0)) > _PENDING_ROUTE_TTL_SEC:
             path.unlink(missing_ok=True)
             return None
@@ -3700,7 +3700,7 @@ def _load_last_route(session_id: str) -> dict | None:
         return None
     path = _last_route_path(session_id)
     try:
-        data = json.loads(path.read_text())
+        data = json.loads(path.read_text(encoding="utf-8"))
         if time.time() - float(data.get("saved_at", 0)) > _LAST_ROUTE_TTL:
             path.unlink(missing_ok=True)
             return None
@@ -4492,7 +4492,7 @@ def _estimate_prompt_tokens(prompt: str) -> int:
 def _session_paid_spend() -> float:
     """Total paid-API dollars spent this session (from session_spend.json)."""
     try:
-        data = json.loads((_router_home() / "session_spend.json").read_text())
+        data = json.loads((_router_home() / "session_spend.json").read_text(encoding="utf-8"))
         return float(data.get("total_usd", 0.0) or 0.0)
     except Exception:
         return 0.0
@@ -4773,7 +4773,7 @@ def _load_learned_routes() -> dict[str, dict]:
         learned_path = _router_home() / "learned_routes.json"
         if not learned_path.exists():
             return {}
-        return json.loads(learned_path.read_text())
+        return json.loads(learned_path.read_text(encoding="utf-8"))
     except Exception:
         return {}
 
@@ -4925,7 +4925,7 @@ def _bump_session_prompt_count(session_id: str) -> int:
     """
     try:
         if _prompt_counts().exists():
-            counts = json.loads(_prompt_counts().read_text())
+            counts = json.loads(_prompt_counts().read_text(encoding="utf-8"))
         else:
             counts = {}
     except Exception:
@@ -5983,7 +5983,7 @@ def main() -> None:
             prompt_sequence = 0
             if os.path.exists(session_spend_path):
                 try:
-                    with open(session_spend_path, "r") as f:
+                    with open(session_spend_path, "r", encoding="utf-8") as f:
                         spend_data = json.load(f)
                         prompt_sequence = spend_data.get("prompt_sequence", 0)
                 except Exception:
@@ -5994,7 +5994,7 @@ def main() -> None:
             # Update session_spend.json with new prompt_sequence
             if os.path.exists(session_spend_path):
                 try:
-                    with open(session_spend_path, "r") as f:
+                    with open(session_spend_path, "r", encoding="utf-8") as f:
                         spend_data = json.load(f)
                     spend_data["prompt_sequence"] = prompt_sequence
                     tmp = session_spend_path + ".tmp"

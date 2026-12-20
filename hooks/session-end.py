@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# llm_router-hook-version: 56
+# llm_router-hook-version: 57
 """Stop hook — unified session summary: CC subscription delta + external routing costs.
 
 Also registered on SessionEnd, where it only archives the session context store.
@@ -266,7 +266,7 @@ def _fetch_live_usage() -> dict | None:
 
 def _read_json(path: str) -> dict | None:
     try:
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             return json.load(f)
     except Exception:
         return None
@@ -371,7 +371,7 @@ def _render_quota_timeline(session_id: str | None, db_path: str) -> str:
 
 def _read_session_start() -> float:
     try:
-        with open(_session_start_file()) as f:
+        with open(_session_start_file(), encoding="utf-8") as f:
             return float(f.read().strip())
     except (FileNotFoundError, ValueError, OSError):
         return time.time() - 3600
@@ -491,7 +491,7 @@ def _sync_import_savings_log() -> None:
     except OSError:
         return  # no live log, or another drainer claimed it first
     try:
-        with open(claim) as f:
+        with open(claim, encoding="utf-8") as f:
             raw = f.read().strip()
     except OSError:
         return
@@ -610,7 +610,7 @@ def _sync_import_savings_log() -> None:
         # Insert failed — append the claimed rows back to the live log for a
         # later retry (append, never clobber newly-arrived lines), then drop it.
         try:
-            with open(claim) as _cf, _priv_open(_savings_log_path(), "a") as _lf:
+            with open(claim, encoding="utf-8") as _cf, _priv_open(_savings_log_path(), "a") as _lf:
                 _lf.write(_cf.read())
         except OSError:
             pass
@@ -1300,7 +1300,7 @@ def _query_routing_logic(session_start: float | None = None) -> list[dict]:
         _today = _dt.datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
         cutoff = _today.timestamp()
 
-        with open(tracking_path) as f:
+        with open(tracking_path, encoding="utf-8") as f:
             for line in f:
                 line = line.strip()
                 if not line:
@@ -1935,7 +1935,7 @@ def _collect_report_data(
     """
     session_id = None
     try:
-        with open(_session_id_file()) as f:
+        with open(_session_id_file(), encoding="utf-8") as f:
             session_id = f.read().strip()
     except Exception:
         pass
@@ -1971,7 +1971,7 @@ def _read_session_spend() -> dict | None:
     P09-SE-1).
     """
     try:
-        with open(_session_spend_file()) as f:
+        with open(_session_spend_file(), encoding="utf-8") as f:
             return json.load(f)
     except (FileNotFoundError, json.JSONDecodeError, OSError):
         return None
@@ -2287,7 +2287,7 @@ def _read_session_id() -> str | None:
     if _STOP_SESSION_ID:
         return _STOP_SESSION_ID
     try:
-        with open(_session_id_file()) as f:
+        with open(_session_id_file(), encoding="utf-8") as f:
             return f.read().strip() or None
     except Exception:  # noqa: BLE001
         return None
@@ -3299,7 +3299,7 @@ def main() -> None:
     try:
         session_id = None
         try:
-            with open(_session_id_file()) as f:
+            with open(_session_id_file(), encoding="utf-8") as f:
                 session_id = f.read().strip()
         except Exception:
             pass

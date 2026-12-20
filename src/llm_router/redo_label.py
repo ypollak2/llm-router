@@ -17,15 +17,20 @@ import shutil
 import subprocess
 import tempfile
 import sys
-import termios
 import textwrap
 import time
-import tty
 import unicodedata
 from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
+
+try:  # POSIX only: the interactive labeller needs a tty in cbreak mode
+    import termios
+    import tty
+except ImportError:  # pragma: no cover - Windows
+    termios = None  # type: ignore[assignment]
+    tty = None  # type: ignore[assignment]
 
 from llm_router import northstar, paths, redo_signal, shadow_frontier
 from llm_router.file_lock import exclusive_lock
@@ -644,6 +649,10 @@ def run_owner(options: argparse.Namespace, *, stdin=None, stdout=None) -> int:
                                getattr(options, "force_unresolved", False))
         if refusal:
             print(refusal, file=stdout, flush=True)
+            return 2
+        if termios is None:
+            print("The owner labelling screen needs a POSIX terminal (termios); run it on macOS or Linux.",
+                  file=stdout, flush=True)
             return 2
         sample_path = options.run_dir / "owner_sample.json"
         seed, recorded = options.seed, None

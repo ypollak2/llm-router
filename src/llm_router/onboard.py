@@ -66,6 +66,9 @@ def main() -> None:
         5. Print a summary of configured vs. skipped providers and next
            steps.  Exit with code 1 if no providers were configured.
     """
+    from llm_router.cli import _make_output_encoding_safe
+
+    _make_output_encoding_safe()  # AUD1218 A2-12: a cp1252 console must not kill the wizard
     from llm_router.cli_help import handle_help
 
     # GH#51: before ANY other work - this used to run the interactive

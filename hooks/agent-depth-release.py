@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# llm_router-hook-version: 10
+# llm_router-hook-version: 11
 """PostToolUse[Agent] hook — release the agent nesting-depth slot.
 
 The circuit breaker in agent-route.py (PreToolUse[Agent]) increments a
@@ -80,7 +80,7 @@ def _get_session_id() -> str:
         return env_session
     session_file = _router_home() / "session_id.txt"
     try:
-        return session_file.read_text().strip()
+        return session_file.read_text(encoding="utf-8").strip()
     except FileNotFoundError:
         return "unknown"
 
@@ -290,7 +290,7 @@ def main() -> None:
     lock_fh = _lock(depth_file)
     try:
         try:
-            data = json.loads(depth_file.read_text())
+            data = json.loads(depth_file.read_text(encoding="utf-8"))
             if not isinstance(data, dict):
                 data = {}
         except FileNotFoundError:
