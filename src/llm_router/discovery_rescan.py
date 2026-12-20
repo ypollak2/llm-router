@@ -254,15 +254,19 @@ def rescan(force=False, *, probe=probe_tags, detect=None, now=None,
 
 def _claim_attempt(now: float, gap: float) -> bool:
     # A nonblocking advisory lock makes checking and updating one atomic claim.
-    import fcntl
+    try:
+        import fcntl
+    except ImportError:  # Windows: no flock; the retry gap alone limits the rescans
+        fcntl = None  # type: ignore[assignment]
 
     path = paths.state_path("discovery.rescan_attempt")
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a+", encoding="ascii") as stream:
-        try:
-            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return False
+        if fcntl is not None:
+            try:
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False
         try:
             stream.seek(0)
             try:
@@ -277,7 +281,8 @@ def _claim_attempt(now: float, gap: float) -> bool:
             stream.flush()
             return True
         finally:
-            fcntl.flock(stream, fcntl.LOCK_UN)
+            if fcntl is not None:
+                fcntl.flock(stream, fcntl.LOCK_UN)
 
 
 def maybe_rescan_async() -> bool:

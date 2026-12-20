@@ -146,11 +146,11 @@ def _write_json_idempotent(file_path: Path | str, data: dict) -> str:
 
     # Check if file exists with same content
     if file_path.exists():
-        existing = json.loads(file_path.read_text())
+        existing = json.loads(file_path.read_text(encoding="utf-8"))
         if existing == data:
             return f"skipped: {file_path.name} already has current content"
 
-    file_path.write_text(json.dumps(data, indent=2))
+    file_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
     return f"Created: {file_path}"
 
 
@@ -179,7 +179,7 @@ def _merge_json_mcp_block(
 
     # Load existing config or create new
     if config_path.exists():
-        data = json.loads(config_path.read_text())
+        data = json.loads(config_path.read_text(encoding="utf-8"))
     else:
         data = {}
 
@@ -191,12 +191,12 @@ def _merge_json_mcp_block(
     if server_name in data[root_key]:
         if data[root_key][server_name] == config_dict:
             actions.append(f"skipped: {server_name} already configured in {config_path.name}")
-            config_path.write_text(json.dumps(data, indent=2))
+            config_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
             return actions
 
     # Add/update server config
     data[root_key][server_name] = config_dict
-    config_path.write_text(json.dumps(data, indent=2))
+    config_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
     actions.append(f"Added: {server_name} to {config_path}")
 
     return actions
@@ -534,9 +534,9 @@ Never skip routing for non-trivial tasks. LLM Router routes to the cheapest capa
     # written text and therefore cannot drift away from it.
     _KIMI_MARKER = "## LLM Router routing"
     if kimi_md.exists():
-        content = kimi_md.read_text()
+        content = kimi_md.read_text(encoding="utf-8")
         if _KIMI_MARKER not in content:
-            kimi_md.write_text(content + kimi_rules)
+            kimi_md.write_text(content + kimi_rules, encoding="utf-8")
             actions.append(f"Appended: LLM Router routing rules to {kimi_md}")
             # It also recorded nothing, so uninstall had no way to strip what it
             # wrote and every copy survived `llm_router uninstall`.
@@ -548,7 +548,7 @@ Never skip routing for non-trivial tasks. LLM Router routes to the cheapest capa
         else:
             actions.append(f"Skipped: {kimi_md} already has LLM Router rules")
     else:
-        kimi_md.write_text(f"# Project Instructions\n{kimi_rules}")
+        kimi_md.write_text(f"# Project Instructions\n{kimi_rules}", encoding="utf-8")
         actions.append(f"Created: {kimi_md} with LLM Router routing rules")
         try:
             from llm_router import install_manifest

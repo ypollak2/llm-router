@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# llm_router-hook-version: 15
+# llm_router-hook-version: 16
 """UserPromptSubmit hook — enhanced savings + routing status bar.
 
 Displays a two-mode status line (no money segment: UX-MONEY-1, owner decision 2026-12-08; the one savings
@@ -161,7 +161,7 @@ SEP = f"{DIM} │ {RST}"
 def _read_claude_credits() -> tuple[float | None, float | None, float | None, bool]:
     """Return (session_pct, weekly_pct, sonnet_pct, is_stale)."""
     try:
-        with open(_usage_json()) as f:
+        with open(_usage_json(), encoding="utf-8") as f:
             data = json.load(f)
         stale = (time.time() - data.get("updated_at", 0)) > 1800
         return (
@@ -184,7 +184,7 @@ def _read_provider_health() -> dict[str, str] | None:
     visible automatically once the background health checker writes this file.
     """
     try:
-        with open(_health_json()) as f:
+        with open(_health_json(), encoding="utf-8") as f:
             data = json.load(f)
         if time.time() - data.get("updated_at", 0) > 300:
             return None  # stale — checker may have stopped
@@ -465,7 +465,7 @@ def _claim_refresh(now: float | None = None) -> bool:
         except OSError:
             pass
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w") as f:
+        with open(path, "w", encoding="utf-8") as f:
             f.write(str(now))
         return True
     except Exception:  # noqa: BLE001
@@ -511,11 +511,11 @@ def _should_show() -> bool:
         return True
 
     try:
-        count = int(open(_prompt_count_file()).read().strip()) + 1 if os.path.exists(_prompt_count_file()) else 1
+        count = int(open(_prompt_count_file(), encoding="utf-8").read().strip()) + 1 if os.path.exists(_prompt_count_file()) else 1
     except (ValueError, OSError):
         count = 1
     try:
-        with open(_prompt_count_file(), "w") as f:
+        with open(_prompt_count_file(), "w", encoding="utf-8") as f:
             f.write(str(count))
     except OSError:
         pass

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# llm_router-hook-version: 6
+# llm_router-hook-version: 7
 """Stop hook (claw-code variant) — session summary: external routing costs + free-model savings.
 
 Identical to session-end.py but omits Claude Code subscription pressure sections
@@ -70,7 +70,7 @@ WIDTH = 64
 
 def _read_session_start() -> float:
     try:
-        with open(_session_start_file()) as f:
+        with open(_session_start_file(), encoding="utf-8") as f:
             return float(f.read().strip())
     except (FileNotFoundError, ValueError, OSError):
         return time.time() - 3600
@@ -265,7 +265,7 @@ def _should_show_star_cta(session_saved: float) -> bool:
     lifetime = _lifetime_saved()
     if lifetime >= STAR_CTA_THRESHOLD_USD:
         try:
-            with open(_star_cta_file(), "w") as f:
+            with open(_star_cta_file(), "w", encoding="utf-8") as f:
                 f.write(f"{lifetime:.4f}")
         except OSError:
             pass

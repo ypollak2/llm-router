@@ -260,7 +260,7 @@ def log_direct_savings(
 
         path = _savings_log_path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a") as f:
+        with path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(record) + "\n")
 
         # Mirror this DIRECT routing into the SESSION-scoped ledger
@@ -340,7 +340,7 @@ def log_receipt_savings(
         }
         path = _savings_log_path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a") as f:
+        with path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(record) + "\n")
     except Exception:
         # Silent — savings logging must never break the routing path.

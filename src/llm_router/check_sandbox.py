@@ -101,7 +101,10 @@ def resource_limiter():
     Inherited through sandbox-exec and bwrap; binds only the check's tree. Not a CPU/memory
     limit (60 s wall clock only). Without a process count, FSIZE alone is applied.
     """
-    import resource
+    try:
+        import resource
+    except ImportError:  # Windows: no rlimits; the sandbox is unavailable there anyway
+        return lambda: None
 
     count = _uid_process_count()
     nproc = count + NPROC_HEADROOM if count is not None and platform.system() == "Darwin" else None
@@ -184,12 +187,20 @@ def _path(value):
     return resolved
 
 
+def _account_home():
+    """The account's own home directory; ``$HOME`` alone where there is no passwd database (Windows)."""
+    try:
+        import pwd
+
+        return pwd.getpwuid(os.getuid()).pw_dir
+    except (ImportError, AttributeError, KeyError, OSError):
+        return str(Path.home())
+
+
 def _runtime_grant(path):
     """Reject directory grants that could expose a user's entire home."""
-    import pwd
-
     path = Path(_path(path))
-    homes = {Path(_path(Path.home())), Path(_path(pwd.getpwuid(os.getuid()).pw_dir))}
+    homes = {Path(_path(Path.home())), Path(_path(_account_home()))}
     if (not path.is_dir() or path in {Path(p).resolve() for p in ("/", "/Users", "/home")}
             or any(path == home or path in home.parents for home in homes)):
         raise SandboxUnavailable(f"runtime dir too broad: {path}")
@@ -215,8 +226,6 @@ def _check_root(root):
     names the same directory as '/Users/me'. Fewer than 2 path components
     ('/', '/usr', '/etc', '/Users', '/home', '/opt', ...) is always refused.
     """
-    import pwd
-
     refusal = "root covers HOME or a system directory"
     named = Path(os.path.abspath(os.fspath(root)))  # lexical: /etc stays /etc, no symlink followed
     if len(named.parts) < 3:
@@ -231,7 +240,7 @@ def _check_root(root):
     if len(path.parts) < floor:
         raise SandboxUnavailable(f"{refusal}: {path}")
     homes = {Path(_path(os.environ.get("HOME") or Path.home())),
-             Path(_path(pwd.getpwuid(os.getuid()).pw_dir))}
+             Path(_path(_account_home()))}
     bare = _strip_data_volume(path)
     for home in homes:
         if _inside(_strip_data_volume(home), bare):  # firmlink view of the same tree

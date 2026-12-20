@@ -194,7 +194,7 @@ def get_current_pressure() -> tuple[str, float]:
     """
     usage_path = _router_home() / "usage.json"
     try:
-        data = json.loads(usage_path.read_text())
+        data = json.loads(usage_path.read_text(encoding="utf-8"))
         session_pct = float(data.get("session_pct", 0.0))
         resets_at = data.get("session_resets_at", "")
         zone = pressure_zone(session_pct, resets_at)

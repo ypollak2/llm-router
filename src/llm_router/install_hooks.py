@@ -81,18 +81,46 @@ def _quote_command_part(part: str, windows: bool | None = None) -> str:
     quotes only around a part that holds a space or a shell-special character. This
     form runs in Git Bash and in ``cmd /c``.
 
-    What still fails, and is not hidden: PowerShell does not run a command whose
-    FIRST word is quoted, so on a Windows machine with no Git Bash an interpreter
-    path with a space still fails there (a quoted script path is fine). And a path
-    that holds ``$``, a backtick or ``%VAR%`` is expanded inside double quotes by
-    Git Bash or cmd.
+    PowerShell does not run a command whose FIRST word is quoted (it needs ``& "..."``,
+    which Git Bash and cmd reject). So a part with a space is first replaced by its 8.3
+    short path (``C:/PROGRA~1/...``), which has no space and runs in all three shells.
+    Only where the volume has no 8.3 names does the quoted form remain, and then an
+    interpreter path with a space still fails in PowerShell (a quoted script path is
+    fine). A path that holds ``$``, a backtick or ``%VAR%`` is expanded inside double
+    quotes by Git Bash or cmd.
     """
     if windows is None:
         windows = sys.platform == "win32"
     if not windows:
         return shlex.quote(part)
     part = part.replace("\\", "/")
-    return part if _WINDOWS_PART_IS_PLAIN.fullmatch(part) else f'"{part}"'
+    if _WINDOWS_PART_IS_PLAIN.fullmatch(part):
+        return part
+    short = _windows_short_path(part)
+    if short != part and _WINDOWS_SHORT_PART_IS_PLAIN.fullmatch(short):
+        return short
+    return f'"{part}"'
+
+
+_WINDOWS_SHORT_PART_IS_PLAIN = re.compile(r"[\w@%+=:,./~-]+")
+
+
+def _windows_short_path(path: str) -> str:
+    """The 8.3 short form of an existing Windows path with forward slashes, else ``path``.
+
+    A no-op off Windows, for a path that does not exist, and on a volume where 8.3 names
+    are switched off (the API then returns the long path unchanged).
+    """
+    if sys.platform != "win32":
+        return path
+    try:
+        import ctypes
+
+        buf = ctypes.create_unicode_buffer(32768)
+        n = ctypes.windll.kernel32.GetShortPathNameW(path.replace("/", "\\"), buf, len(buf))  # type: ignore[attr-defined]
+    except (AttributeError, OSError):
+        return path
+    return buf.value.replace("\\", "/") if 0 < n < len(buf) else path
 
 
 def _hook_command(script: Path | str, *, exe: str | None = None, windows: bool | None = None) -> str:
@@ -329,7 +357,7 @@ def seed_usage_json() -> Path:
     path = _state_dir() / "usage.json"
     if path.exists():
         try:
-            existing = json.loads(path.read_text())
+            existing = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(existing, dict) and not existing.get("pending"):
                 return path  # real data already present — never clobber it
         except (json.JSONDecodeError, OSError):
@@ -2633,6 +2661,9 @@ def uninstall_ide_configs(project_dir: Path | None = None) -> list[str]:
 
 def main() -> None:
     """CLI entry point for llm_router-install-hooks."""
+    from llm_router.cli import _make_output_encoding_safe
+
+    _make_output_encoding_safe()  # AUD1218 A2-12: a cp1252 console must not kill the wizard
 
     args = sys.argv[1:]
     cmd = args[0] if args else "install"

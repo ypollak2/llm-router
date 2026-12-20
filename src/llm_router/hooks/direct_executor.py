@@ -661,7 +661,7 @@ def _log_direct_reason(msg: str) -> None:
         base = os.environ.get("LLM_ROUTER_HOME", "").strip()
         root = _Path(base).expanduser() if base else _Path.home() / ".llm-router"
         root.mkdir(parents=True, exist_ok=True)
-        with (root / name).open("a") as fh:
+        with (root / name).open("a", encoding="utf-8") as fh:
             fh.write(f"[{_time.strftime('%Y-%m-%d %H:%M:%S')}] DIRECT MODEL SKIPPED: {msg}\n")
     except Exception:                                        # noqa: BLE001
         pass

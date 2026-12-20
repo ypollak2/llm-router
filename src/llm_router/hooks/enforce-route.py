@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# llm_router-hook-version: 29
+# llm_router-hook-version: 30
 """PreToolUse[*] hook — enforce routing compliance.
 
 When auto-route.py issues a ⚡ MANDATORY ROUTE directive, it writes a
@@ -1173,7 +1173,7 @@ def _read_json_retry(path: Path, retries: int = 3, retry_delay_sec: float = 0.01
     """Read JSON from *path*, retrying transient decode failures from concurrent writes."""
     for attempt in range(retries):
         try:
-            return json.loads(path.read_text())
+            return json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             return None
         except json.JSONDecodeError:
@@ -1395,7 +1395,7 @@ def _read_pressure() -> dict[str, float]:
     Returns: Dict with 'sonnet' and 'weekly' keys as fractions 0.0–1.0.
     """
     try:
-        data = json.loads((_router_home() / "usage.json").read_text())
+        data = json.loads((_router_home() / "usage.json").read_text(encoding="utf-8"))
 
         def _frac(k: str) -> float:
             v = float(data.get(k, 0.0))
@@ -1606,7 +1606,7 @@ def _main() -> None:
         enforce = os.environ.get("LLM_ROUTER_ENFORCE", "").strip().lower()
         if not enforce:
             try:
-                for _line in (_router_dir() / "routing.yaml").read_text().splitlines():
+                for _line in (_router_dir() / "routing.yaml").read_text(encoding="utf-8").splitlines():
                     if _line.strip().startswith("enforce:"):
                         enforce = _line.split(":", 1)[1].strip().strip("'\"").lower()
                         break

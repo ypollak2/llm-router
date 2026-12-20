@@ -18,7 +18,6 @@ anything that is not the throwaway workspace?"
 from __future__ import annotations
 
 import os
-import resource
 import shutil
 import signal
 import socket
@@ -28,6 +27,11 @@ import tempfile
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
+
+try:  # POSIX only; the sandbox is off on Windows, so no limit is ever applied there
+    import resource
+except ImportError:  # pragma: no cover - Windows
+    resource = None  # type: ignore[assignment]
 
 from llm_router import paths
 
@@ -277,6 +281,8 @@ def make_preexec(cpu_s: int, nproc_headroom: int, fsize_bytes: int):
     nproc = _count_user_processes() + nproc_headroom if nproc_headroom > 0 else None
 
     def _apply() -> None:
+        if resource is None:
+            return
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
         resource.setrlimit(resource.RLIMIT_CPU, (cpu_s, cpu_s))
         resource.setrlimit(resource.RLIMIT_FSIZE, (fsize_bytes, fsize_bytes))

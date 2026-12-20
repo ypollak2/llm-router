@@ -1,5 +1,5 @@
 """SubagentStart hook — inject routing context into every new agent's initial messages.
-# llm_router-hook-version: 12
+# llm_router-hook-version: 13
 
 Fires once when Claude spawns an agent (Agent tool call completes the PreToolUse
 gate and runAgent() starts). The hook's additionalContext is prepended to the
@@ -145,7 +145,7 @@ def _read_pressure() -> dict[str, float]:
     """
     usage_path = _router_home() / "usage.json"
     try:
-        data = json.loads(usage_path.read_text())
+        data = json.loads(usage_path.read_text(encoding="utf-8"))
 
         def _norm(k: str) -> float:
             v = float(data.get(k, 0.0))
@@ -218,7 +218,7 @@ def _claim_nesting_depth(payload: dict) -> None:
         sid = os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip()
         if not sid:
             try:
-                sid = (_router_home() / "session_id.txt").read_text().strip()
+                sid = (_router_home() / "session_id.txt").read_text(encoding="utf-8").strip()
             except OSError:
                 sid = "unknown"
         safe = re.sub(r"[^A-Za-z0-9._-]", "_", sid) or "unknown"
@@ -228,7 +228,7 @@ def _claim_nesting_depth(payload: dict) -> None:
         lock_fh = None
         try:
             import fcntl
-            lock_fh = open(os.open(f"{path}.lock", os.O_RDWR | os.O_CREAT, 0o600), "a+")
+            lock_fh = open(os.open(f"{path}.lock", os.O_RDWR | os.O_CREAT, 0o600), "a+", encoding="utf-8")
             deadline = time.monotonic() + _lock_wait_s()  # default 0.25 s, then fail open
             while True:
                 try:
@@ -247,7 +247,7 @@ def _claim_nesting_depth(payload: dict) -> None:
                 lock_fh.close()
                 lock_fh = None
         try:
-            data = json.loads(path.read_text())
+            data = json.loads(path.read_text(encoding="utf-8"))
             now = time.time()
             pending = [p for p in data.get("pending", []) if isinstance(p, list) and len(p) >= 2
                        and now - float(p[0]) < 120.0]
