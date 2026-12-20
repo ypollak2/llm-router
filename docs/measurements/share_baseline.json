@@ -2,8 +2,9 @@
   "exempt_share_pct": 77.89,
   "fixture": "requests.jsonl",
   "fixture_sha256": "069c0dd5075710e2850e8f59a8e753ba388be8ae2dfd2025b3848344696924c7",
-  "git_sha": "7f0d6c15cb3704da696bceed6efd0118b1ba6bcb",
+  "git_sha": "b258f2d1315720136207bb424d894f1ededc59d4",
   "n": 308,
+  "overrides_assumption": "code defaults + an empty session_kind_overrides.json, as `llm-router install` writes it after PR #1090; with the file missing every step is exempt_session/missing",
   "reasons": {
     "exempt_session": 236,
     "not_eligible": 5,
@@ -12,6 +13,6 @@
   },
   "routable_n": 303,
   "share_pct": 2.64,
-  "tolerance_pts": 2.0,
-  "tolerance_why": "2.0 points is about 6 of the routable rows of this fixed set (2% of 303): a release that moves fewer rows is noise for this set; the PR gate holds each PR to 0.5 points"
+  "tolerance_pts": 0.0,
+  "tolerance_why": "0 points: the replay is deterministic (3 runs byte-identical), so there is no noise to absorb; any served row lost fails (8 of 303 routable rows served; one row = 0.33 points)"
 }

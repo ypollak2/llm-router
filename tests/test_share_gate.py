@@ -117,6 +117,29 @@ def test_release_passes_at_the_floor_and_at_baseline():
     assert sg.check_release(_meas(20.0, 0.0), base)[0] is True
 
 
+def test_the_recorded_baseline_has_no_tolerance_so_one_served_row_lost_fails():
+    recorded = json.loads((REPO / "docs" / "measurements" / "share_baseline.json").read_text(encoding="utf-8"))
+    assert recorded["tolerance_pts"] == 0.0 and "empty" in recorded["overrides_assumption"]
+    served, routable = recorded["routable_n"] and round(recorded["share_pct"] * recorded["routable_n"] / 100), \
+        recorded["routable_n"]
+    one_row_less = round((served - 1) / routable * 100, 2)
+    head = _meas(one_row_less, 0.0)
+    head["fixture_sha256"] = recorded["fixture_sha256"]
+    assert sg.check_release(head, recorded)[0] is False
+    head["share_pct"] = recorded["share_pct"]
+    assert sg.check_release(head, recorded)[0] is True
+
+
+def test_release_fails_when_the_fixture_differs_from_the_baselines():
+    base = {"share_pct": 20.0, "tolerance_pts": 0.0, "fixture_sha256": "aaa"}
+    head = _meas(20.0, 0.0)
+    head["fixture_sha256"] = "bbb"
+    ok, report = sg.check_release(head, base)
+    assert ok is False and any("fixture" in p for p in report["problems"])
+    head["fixture_sha256"] = "aaa"
+    assert sg.check_release(head, base)[0] is True
+
+
 # -- PR mode: a widened exemption must state the measured share ---------------------------------------------------
 
 
@@ -204,6 +227,26 @@ def test_release_mode_end_to_end_against_a_recorded_baseline(tmp_path):
 
     assert check(measured["share_pct"]) == 0
     assert check(measured["share_pct"] + 2.5) == 1
+
+
+def test_a_pr_that_deletes_served_rows_from_the_fixture_fails_without_a_stated_line(tmp_path):
+    """Base is measured with BASE's fixture (the committed one), head with HEAD's: dropping served rows moves only
+    the head, so the PR needs its stated line."""
+    lines = FIXTURE.read_text(encoding="utf-8").splitlines(keepends=True)
+    served = {r["id"] for r in sg.replay(sg.load_fixture(FIXTURE)) if r.get("decision") == "served"}
+    assert served
+    head_fixture = tmp_path / "head.jsonl"
+    head_fixture.write_text("".join(x for x in lines if json.loads(x)["id"] not in served), encoding="utf-8")
+    base_sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=REPO, capture_output=True, text=True,
+                              check=True).stdout.strip()
+    body = tmp_path / "body.txt"
+    body.write_text("no share line", encoding="utf-8")
+    proc = _run(["--check-pr", "--base-ref", base_sha, "--pr-body-file", str(body), "--fixture", str(head_fixture)],
+                REPO)
+    out = json.loads(proc.stdout)
+    assert proc.returncode == 1 and out["pass"] is False
+    assert out["base"]["routable_served"] == len(served) and out["head"]["routable_served"] == 0
+    assert any("share falls" in f for f in out["findings"])
 
 
 def test_check_pr_without_its_inputs_is_a_usage_error_not_a_pass():

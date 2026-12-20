@@ -3,7 +3,7 @@
 
 Replays a fixed set of request contexts (tests/fixtures/share_gate/requests.jsonl) through the PRODUCTION
 proxy (``llm_router.proxy.server.build_app``, ``--serve local-agent``, code defaults, a fake local backend that
-is available, a mocked Anthropic upstream) and reads the decision, reason and step_class that the server writes
+is available, a mocked Anthropic upstream, an EMPTY session_kind_overrides.json as `llm-router install` writes it) and reads the decision, reason and step_class that the server writes
 to its ledger row. Nothing re-implements the exemption or the serve rules.
 
 Share formula copied from llm-router-audits/canary-2026-12-19/bin/canary.py lines 7-9:
@@ -14,12 +14,14 @@ Share formula copied from llm-router-audits/canary-2026-12-19/bin/canary.py line
 
 Modes:
   share_gate.py                       print the measurement as JSON (n, routable, share, exempt, reasons)
-  share_gate.py --check-release       FAIL when share_pct < baseline - tolerance (docs/measurements/share_baseline.json)
+  share_gate.py --check-release       FAIL when share_pct < baseline - tolerance (docs/measurements/share_baseline.json;
+                                      tolerance 0: the gate is deterministic, so any served row lost fails) or when
+                                      the fixture's sha256 differs from the baseline's (re-record with --write-baseline)
   share_gate.py --write-baseline      print the current measurement as a baseline; save it as
                                       docs/measurements/share_baseline.json with the release
   share_gate.py --check-pr --base-ref <sha> --pr-body-file <f>
                                       measure base and head; FAIL when exempt share rises or share falls by more
-                                      than 0.5 points unless the PR body states "Share gate: <base>% -> <head>%"
+                                      than 0.5 points (base measured with the BASE fixture, head with the HEAD fixture) unless the PR body states "Share gate: <base>% -> <head>%"
                                       with both numbers within 0.5 of the measured ones.
 Exit 0 = PASS, 1 = FAIL. An empty set (n == 0) or no routable row (routable == 0) is always a FAIL.
 """
@@ -205,7 +207,10 @@ def replay(contexts: list[dict]) -> list[dict]:
                                     "shape_ok": row.get("step_class") == ctx["step"]
                                     and row.get("is_main_thread") is bool(ctx["main"])})
 
-            asyncio.run(run())
+            # The server prints one "SENT TO ANTHROPIC" notice per exempt step to stderr: ~600 lines here. Silenced
+            # for the replay only; a crash still reaches the caller as an exception.
+            with open(os.devnull, "w") as devnull, contextlib.redirect_stderr(devnull):
+                asyncio.run(run())
     return out
 
 
@@ -312,8 +317,11 @@ def check_pr(base: dict, head: dict, body: str) -> tuple[bool, list[str], str]:
 def check_release(head: dict, base: dict, tolerance: float | None = None) -> tuple[bool, dict]:
     """Release gate: FAIL when the head share is below the baseline share minus the tolerance, or when the
     measurement itself has a problem (empty set, no routable row). ``tolerance`` defaults to the baseline's."""
-    tol = float(base["tolerance_pts"]) if tolerance is None else float(tolerance)
+    tol = float(base.get("tolerance_pts", 0.0)) if tolerance is None else float(tolerance)
     problems = list(head["problems"])
+    if base.get("fixture_sha256") and head.get("fixture_sha256") != base["fixture_sha256"]:
+        problems.append("the fixture differs from the one the baseline was recorded on (fixture_sha256): a changed "
+                        "fixture changes the number; re-record with --write-baseline as a deliberate release decision")
     floor = None
     if base.get("share_pct") is not None:
         floor = round(float(base["share_pct"]) - tol, 2)
@@ -351,9 +359,13 @@ def main(argv: list[str] | None = None) -> int:
             sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=REPO, capture_output=True, text=True).stdout.strip()
             data = {"share_pct": head["share_pct"], "exempt_share_pct": head["exempt_share_pct"],
                     "n": head["n"], "routable_n": head["routable_n"], "reasons": head["reasons"],
-                    "tolerance_pts": 2.0,
-                    "tolerance_why": "2.0 points is about 6 of the routable rows of this fixed set (2% of 303): a "
-                    "release that moves fewer rows is noise for this set; the PR gate holds each PR to 0.5 points",
+                    "tolerance_pts": 0.0,
+                    "tolerance_why": f"0 points: the replay is deterministic (3 runs byte-identical), so there is no "
+                    f"noise to absorb; any served row lost fails ({head['routable_served']} of {head['routable_n']} "
+                    f"routable rows served; one row = {100 / head['routable_n']:.2f} points)",
+                    "overrides_assumption": "code defaults + an empty session_kind_overrides.json, as "
+                    "`llm-router install` writes it after PR #1090; with the file missing every step is "
+                    "exempt_session/missing",
                     "git_sha": sha, "fixture": args.fixture.name, "fixture_sha256": head["fixture_sha256"]}
             if head["problems"]:
                 print(json.dumps({"FAIL": head["problems"]}))
@@ -376,8 +388,14 @@ def main(argv: list[str] | None = None) -> int:
         body = args.pr_body_file.read_text(encoding="utf-8")
         head_src = (args.head_src or REPO / "src").resolve()
         with tempfile.TemporaryDirectory(prefix="share-gate-base-") as tmp:
-            base_src = export_tree(args.base_ref, Path(tmp) / "base") / "src"
-            base = _measure_subprocess(base_src, Path(__file__), args.fixture, args.limit)
+            base_tree = export_tree(args.base_ref, Path(tmp) / "base")
+            base_src = base_tree / "src"
+            # BASE's own fixture for the base measurement: a PR that edits the fixture (drops served rows) moves
+            # the head number, not both. A base without the fixture (first PR of the gate) uses the head's.
+            base_fixture = base_tree / FIXTURE.relative_to(REPO)
+            if not base_fixture.exists():
+                base_fixture = args.fixture
+            base = _measure_subprocess(base_src, Path(__file__), base_fixture, args.limit)
             head = _measure_subprocess(head_src, Path(__file__), args.fixture, args.limit)
         ok, findings, line = check_pr(base, head, body)
         print(json.dumps({"pass": ok, "base": base, "head": head, "findings": findings,

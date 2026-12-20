@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, edited]
 
 env:
   UV_HTTP_TIMEOUT: 30
@@ -67,10 +68,13 @@ jobs:
           enable-cache: true
       - run: uv python install 3.11
       - run: uv sync --extra dev
+      # Read at run time (an `edited` event reruns the job): the event payload holds the body as of the event, and a
+      # rerun of an old run would reuse a stale one. The body goes gh -> file; it is never interpolated into a shell.
       - name: Write the PR body to a file
         env:
-          PR_BODY: ${{ github.event.pull_request.body }}
-        run: printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body.txt"
+          GH_TOKEN: ${{ github.token }}
+          PR_API: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}
+        run: gh api "$PR_API" --jq .body > "$RUNNER_TEMP/pr-body.txt"
       - name: Share gate, base against head
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
