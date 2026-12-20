@@ -854,8 +854,8 @@ PUBLIC: dict[str, PublicSetting] = {
         PublicSetting(
             "OLLAMA_BASE_URL",
             "URL",
-            "http://localhost:11434",
-            "Ollama server used for local models.",
+            "http://127.0.0.1:11434",
+            "Ollama server used for local models. The other Ollama URL settings are read in one fixed order, and this default applies when none is set.",
         ),
         PublicSetting(
             "LLM_ROUTER_DIRECT_EXECUTION",

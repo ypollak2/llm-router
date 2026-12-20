@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-# llm_router-hook-version: 53
-"""SessionStart hook — inject routing banner, start Ollama, refresh Claude usage.
+# llm_router-hook-version: 54
+"""SessionStart hook — inject routing banner, check Ollama, refresh Claude usage.
 
 Fires once when a new Claude Code session begins. Four jobs:
-  1. Auto-start Ollama via start-ollama.sh (free local routing tier).
+  1. Report whether Ollama answers (never starts it; free local routing tier).
   2. Refresh Claude subscription usage from the OAuth API (subscription mode only).
   3. Inject a compact routing table at position 0 of the context window,
      so routing rules are always salient regardless of session length.
@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sqlite3
 import hashlib
 import subprocess
@@ -618,30 +619,43 @@ def _reset_stale_health() -> None:
         pass
 
 
-def _ensure_ollama_running() -> str:
-    """Start Ollama via start-ollama.sh. Returns a status line for the banner."""
-    script = os.path.join(os.path.dirname(__file__), "start-ollama.sh")
-    if not os.path.exists(script):
-        # Fallback: look next to the installed hook
-        script = os.path.join(os.path.expanduser("~/.claude/hooks"), "start-ollama.sh")
-    if not os.path.exists(script):
-        return "\n⚠️  start-ollama.sh not found — Ollama not managed"
-
+def _ollama_session_url() -> str:
+    """The endpoint the router uses for Ollama (``config.resolve_ollama_url``); localhost when unavailable."""
+    default = "http://127.0.0.1:11434"
     try:
-        result = subprocess.run(
-            ["bash", script],
-            capture_output=True, text=True, timeout=subprocess_timeout(),
-        )
-        stdout = result.stdout.strip()
-        if result.returncode != 0:
-            stderr = result.stderr.strip()
-            msg = stderr or stdout or "unknown error"
-            return f"\n⚠️  Ollama: {msg}"
-        return f"\n{stdout}" if stdout else ""
-    except subprocess.TimeoutExpired:
-        return "\n⚠️  Ollama start timed out — first routing call may be slow"
-    except Exception as e:
-        return f"\n⚠️  Ollama start failed: {e}"
+        from llm_router.config import resolve_ollama_url
+    except Exception:  # noqa: BLE001 -- hooks run without the package's import graph guaranteed
+        return default
+    return resolve_ollama_url() or default
+
+
+def _runtime_offer_line() -> str:
+    """The one install offer, shown when no ``ollama`` binary is on PATH (start-ollama.sh printed it before)."""
+    try:
+        from llm_router.runtime_offer import runtime_offer
+    except Exception:  # noqa: BLE001 -- fail open: no offer beats a crashed session start
+        return ""
+    return f"\n{runtime_offer()}"
+
+
+def _ensure_ollama_running() -> str:
+    """Report whether Ollama answers; never start it (FIX1220-OLLAMA-URL).
+
+    This used to run ``start-ollama.sh`` on every session. With OLLAMA_HOST set the script asked another URL,
+    found nothing, ran ``ollama serve`` and printed "started" in 10 of 10 sessions (audit A1 LOCAL-MATRIX,
+    A2-10). Starting a daemon is the user's choice, so this only says so once, as a hint, when nothing answers.
+    """
+    if not shutil.which("ollama"):
+        return _runtime_offer_line()
+    url = _ollama_session_url()
+    try:
+        from llm_router import local_privacy
+        req = urllib.request.Request(f"{url.rstrip('/')}/api/tags")
+        with local_privacy.open_url(req, base_url=url, timeout=2):
+            return ""
+    except Exception:  # noqa: BLE001 -- unreachable is the case this reports
+        pass
+    return f"\nOllama is not answering at {url}; llm-router does not start it. Start it with `ollama serve` or the Ollama app."
 
 
 def _pxpipe_config() -> tuple[bool, str, str]:
@@ -2326,7 +2340,7 @@ def _quota_start_sample(session_id: str) -> None:
 
 def _run_background_session_work(cwd: str, session_id: str = "") -> None:
     """The detached child: the GE6 quota start sample first (its time should be
-    the session's start, before seconds of Ollama start), then start Ollama, sync pxpipe, build the hint lines and
+    the session's start, before seconds of Ollama start), then check Ollama, sync pxpipe, build the hint lines and
     cache them for the next session start, then the warm-ups, indexers, judge
     drain, watchdog and the daily rules refresh. Each step is fail-open, so one
     failure never skips the rest."""
