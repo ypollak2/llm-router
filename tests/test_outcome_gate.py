@@ -372,7 +372,7 @@ def _prv_harness(tmp_path, history, rows=None):
     sh = PRV.read_text(encoding="utf-8")
     colours = sh[sh.index("RED="):sh.index('SKIP_QUALITY_REASON=""')]
     parse = sh[sh.index('SKIP_QUALITY_REASON=""'):sh.index("# P3.2:")]
-    step13 = sh[sh.index("# 13. Outcome audit"):sh.index('echo -e "${GREEN}========================================${NC}"')]
+    step13 = sh[sh.index("# 13. Outcome audit"):sh.index("# 13b. Share gate")]  # 13b has its own tests
     assert "--outcome-cross-version" in parse and "outcome_gate.py" in step13       # the cut found the real code
     rows = rows if rows is not None else _rows(5, 100)
     art = _write(tmp_path, rows, _summary_v(rows, "9.9.9"), "9.9.9")
