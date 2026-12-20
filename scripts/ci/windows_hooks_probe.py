@@ -103,7 +103,7 @@ def run(argv, *, env, cwd, stdin_bytes: bytes, timeout: float) -> dict:
     if waiter.is_alive():
         rec["timed_out"] = True
         if IS_WIN:
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, timeout=30)
+            proc.kill()  # only the pid this script started
         else:
             os.killpg(proc.pid, 9)
         waiter.join(20)

@@ -24,6 +24,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._child_ollama_guard import guard_pythonpath
+
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
 PKG = SRC / "llm_router"
@@ -61,7 +63,7 @@ def _env(home: Path, **extra: str) -> dict[str, str]:
         USERPROFILE=str(home),
         LLM_ROUTER_HOME=str(home / ".llm-router"),
         LLM_ROUTER_CLAUDE_DIR=str(home / ".claude"),
-        PYTHONPATH=str(SRC),
+        PYTHONPATH=guard_pythonpath(str(SRC)),
         PYTHONDONTWRITEBYTECODE="1",
     )
     env.update(extra)
