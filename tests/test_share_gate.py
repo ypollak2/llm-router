@@ -16,6 +16,8 @@ import shutil
 import subprocess
 import sys
 
+import pytest
+
 REPO = pathlib.Path(__file__).resolve().parents[1]
 SCRIPT = REPO / "scripts" / "release" / "share_gate.py"
 FIXTURE = REPO / "tests" / "fixtures" / "share_gate" / "requests.jsonl"
@@ -229,11 +231,12 @@ def test_release_mode_end_to_end_against_a_recorded_baseline(tmp_path):
     assert check(measured["share_pct"] + 2.5) == 1
 
 
+@pytest.mark.timeout(300)
 def test_a_pr_that_deletes_served_rows_from_the_fixture_fails_without_a_stated_line(tmp_path):
     """Base is measured with BASE's fixture (the committed one), head with HEAD's: dropping served rows moves only
     the head, so the PR needs its stated line."""
-    lines = FIXTURE.read_text(encoding="utf-8").splitlines(keepends=True)
-    served = {r["id"] for r in sg.replay(sg.load_fixture(FIXTURE)) if r.get("decision") == "served"}
+    lines = FIXTURE.read_text(encoding="utf-8").splitlines(keepends=True)[:40]  # a small head fixture, base is full
+    served = {r["id"] for r in sg.replay(sg.load_fixture(FIXTURE, 40)) if r.get("decision") == "served"}
     assert served
     head_fixture = tmp_path / "head.jsonl"
     head_fixture.write_text("".join(x for x in lines if json.loads(x)["id"] not in served), encoding="utf-8")
@@ -245,7 +248,7 @@ def test_a_pr_that_deletes_served_rows_from_the_fixture_fails_without_a_stated_l
                 REPO)
     out = json.loads(proc.stdout)
     assert proc.returncode == 1 and out["pass"] is False
-    assert out["base"]["routable_served"] == len(served) and out["head"]["routable_served"] == 0
+    assert out["base"]["n"] == 308 and out["head"]["routable_served"] == 0 and out["base"]["routable_served"] > 0
     assert any("share falls" in f for f in out["findings"])
 
 

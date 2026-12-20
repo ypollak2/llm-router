@@ -31,6 +31,7 @@ import argparse
 import collections
 import contextlib
 import hashlib
+import io
 import json
 import os
 import re
@@ -209,7 +210,7 @@ def replay(contexts: list[dict]) -> list[dict]:
 
             # The server prints one "SENT TO ANTHROPIC" notice per exempt step to stderr: ~600 lines here. Silenced
             # for the replay only; a crash still reaches the caller as an exception.
-            with open(os.devnull, "w") as devnull, contextlib.redirect_stderr(devnull):
+            with contextlib.redirect_stderr(io.StringIO()):
                 asyncio.run(run())
     return out
 
