@@ -218,7 +218,7 @@ class TestOllamaProviderInclusion:
         with patch("llm_router.config.probe_ollama", return_value=True) as probe:
             cfg = RouterConfig(ollama_base_url="")
             assert "ollama" in cfg.available_providers
-            probe.assert_called_with("http://localhost:11434")
+            probe.assert_called_with("http://127.0.0.1:11434")
 
     def test_ollama_model_ids_have_correct_prefix(self):
         """Router needs 'ollama/modelname' format for LiteLLM dispatch."""
