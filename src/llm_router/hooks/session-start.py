@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# llm_router-hook-version: 53
-"""SessionStart hook — inject routing banner, start Ollama, refresh Claude usage.
+# llm_router-hook-version: 54
+"""SessionStart hook — inject routing banner, check Ollama, refresh Claude usage.
 
 Fires once when a new Claude Code session begins. Four jobs:
   1. Report whether Ollama answers (never starts it; free local routing tier).
@@ -629,6 +629,15 @@ def _ollama_session_url() -> str:
     return resolve_ollama_url() or default
 
 
+def _runtime_offer_line() -> str:
+    """The one install offer, shown when no ``ollama`` binary is on PATH (start-ollama.sh printed it before)."""
+    try:
+        from llm_router.runtime_offer import runtime_offer
+    except Exception:  # noqa: BLE001 -- fail open: no offer beats a crashed session start
+        return ""
+    return f"\n{runtime_offer()}"
+
+
 def _ensure_ollama_running() -> str:
     """Report whether Ollama answers; never start it (FIX1220-OLLAMA-URL).
 
@@ -636,14 +645,16 @@ def _ensure_ollama_running() -> str:
     found nothing, ran ``ollama serve`` and printed "started" in 10 of 10 sessions (audit A1 LOCAL-MATRIX,
     A2-10). Starting a daemon is the user's choice, so this only says so once, as a hint, when nothing answers.
     """
+    if not shutil.which("ollama"):
+        return _runtime_offer_line()
     url = _ollama_session_url()
     try:
-        with urllib.request.urlopen(f"{url.rstrip('/')}/api/tags", timeout=2):
+        from llm_router import local_privacy
+        req = urllib.request.Request(f"{url.rstrip('/')}/api/tags")
+        with local_privacy.open_url(req, base_url=url, timeout=2):
             return ""
     except Exception:  # noqa: BLE001 -- unreachable is the case this reports
         pass
-    if not shutil.which("ollama"):
-        return ""
     return f"\nOllama is not answering at {url}; llm-router does not start it. Start it with `ollama serve` or the Ollama app."
 
 
@@ -2329,7 +2340,7 @@ def _quota_start_sample(session_id: str) -> None:
 
 def _run_background_session_work(cwd: str, session_id: str = "") -> None:
     """The detached child: the GE6 quota start sample first (its time should be
-    the session's start, before seconds of Ollama start), then start Ollama, sync pxpipe, build the hint lines and
+    the session's start, before seconds of Ollama start), then check Ollama, sync pxpipe, build the hint lines and
     cache them for the next session start, then the warm-ups, indexers, judge
     drain, watchdog and the daily rules refresh. Each step is fail-open, so one
     failure never skips the rest."""

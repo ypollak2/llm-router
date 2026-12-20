@@ -12,6 +12,7 @@ import json
 import os
 import stat
 import threading
+import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -23,7 +24,8 @@ from llm_router import model_discovery as md
 
 MODEL = "qwen4:35b-a3b-q4_K_M"
 HOOK = Path(__file__).parent.parent / "src" / "llm_router" / "hooks" / "session-start.py"
-URL_ENVS = ("LLM_ROUTER_LOCAL_MODEL_URL", "LLM_ROUTER_OLLAMA_URL", "OLLAMA_BASE_URL", "OLLAMA_URL", "OLLAMA_HOST")
+URL_ENVS = ("LLM_ROUTER_LOCAL_MODEL_URL", "LLM_ROUTER_OLLAMA_URL", "OLLAMA_BASE_URL", "OLLAMA_URL", "OLLAMA_HOST",
+            "OLLAMA_API_BASE")  # OLLAMA_API_BASE: set by all_ollama_models via setdefault; monkeypatch undoes it
 MODEL_ENVS = ("LLM_ROUTER_LOCAL_MODEL", "LLM_ROUTER_OLLAMA_MODEL", "OLLAMA_BUDGET_MODELS", "OLLAMA_MODELS")
 
 
@@ -40,7 +42,7 @@ def clean_env(monkeypatch, tmp_path):
 
 def _both(monkeypatch) -> tuple[str, str]:
     monkeypatch.setattr(cfg_mod, "_ollama_reachable_cache", None)
-    return md._ollama_url(), cfg_mod.RouterConfig(ollama_base_url="").effective_ollama_base_url
+    return md._ollama_url(), cfg_mod.RouterConfig().effective_ollama_base_url
 
 
 @pytest.mark.parametrize("env, expected", [
@@ -54,6 +56,7 @@ def _both(monkeypatch) -> tuple[str, str]:
     ({"OLLAMA_URL": "http://url:3"}, "http://url:3"),
     ({"OLLAMA_URL": "http://url:3", "OLLAMA_BASE_URL": "http://base:2"}, "http://base:2"),
     ({"OLLAMA_BASE_URL": "http://base:2", "OLLAMA_HOST": "other:9"}, "http://base:2"),
+    ({"OLLAMA_BASE_URL": "http://A:1", "LLM_ROUTER_OLLAMA_URL": "http://B:2"}, "http://B:2"),
     ({"LLM_ROUTER_OLLAMA_URL": "http://own:4", "OLLAMA_BASE_URL": "http://base:2"}, "http://own:4"),
     ({"LLM_ROUTER_LOCAL_MODEL_URL": "http://big:5", "LLM_ROUTER_OLLAMA_URL": "http://own:4"}, "http://big:5"),
     ({}, "http://127.0.0.1:11434"),
@@ -62,6 +65,7 @@ def test_discovery_and_config_resolve_the_same_url(clean_env, env, expected):
     for k, v in env.items():
         clean_env.setenv(k, v)
     # config returns "" with no URL configured under pytest (it never probes by default); discovery has its default.
+    # RouterConfig() is built with no ollama_base_url in code: an env-only value must resolve like discovery does.
     disc, conf = _both(clean_env)
     assert disc == expected
     assert conf == (expected if env else "")
@@ -70,6 +74,11 @@ def test_discovery_and_config_resolve_the_same_url(clean_env, env, expected):
 def test_an_unsafe_url_is_refused_by_both(clean_env):
     clean_env.setenv("OLLAMA_HOST", "http://169.254.169.254:80")
     assert _both(clean_env) == ("", "")
+
+
+def test_an_explicit_url_in_code_wins_over_the_environment(clean_env):
+    clean_env.setenv("LLM_ROUTER_OLLAMA_URL", "http://own:4")
+    assert cfg_mod.RouterConfig(ollama_base_url="http://code:9").effective_ollama_base_url == "http://code:9"
 
 
 # ── one installed model ───────────────────────────────────────────────────────────────────────────────────
@@ -116,19 +125,50 @@ def stub_ollama():
 
 def test_one_installed_model_is_the_local_model_with_zero_flags(clean_env, stub_ollama):
     clean_env.setenv("OLLAMA_HOST", stub_ollama([MODEL]))
-    assert cfg_mod.RouterConfig(ollama_base_url="").all_ollama_models() == [f"ollama/{MODEL}"]
+    assert cfg_mod.RouterConfig().all_ollama_models() == [f"ollama/{MODEL}"]
     assert md.available_ollama_models() == [MODEL]
 
 
 def test_an_embedding_model_next_to_the_one_chat_model_does_not_make_it_two(clean_env, stub_ollama):
     clean_env.setenv("OLLAMA_HOST", stub_ollama([MODEL, "nomic-embed-text:latest"]))
-    assert cfg_mod.RouterConfig(ollama_base_url="").all_ollama_models() == [f"ollama/{MODEL}"]
+    assert cfg_mod.RouterConfig().all_ollama_models() == [f"ollama/{MODEL}"]
+
+
+def test_zero_env_one_installed_model_is_the_local_model(clean_env, monkeypatch):
+    """No OLLAMA_* or LLM_ROUTER_*URL variable at all: the default endpoint is probed (fetch stubbed, no socket)."""
+    from llm_router import local_privacy
+
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)   # the test-only "no URL" branch is what we avoid
+    body = json.dumps({"models": [{"name": MODEL}]}).encode()
+    fetched: list[str] = []
+
+    class _Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return body
+
+    def fake_fetch(req, *a, **k):
+        url = getattr(req, "full_url", req)
+        fetched.append(url)
+        if not url.endswith("/api/tags"):
+            raise AssertionError(f"unexpected fetch: {url}")
+        return _Resp()
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_fetch)
+    monkeypatch.setattr(local_privacy, "open_url", lambda req, *, base_url, timeout: fake_fetch(req))
+    assert cfg_mod.RouterConfig().all_ollama_models() == [f"ollama/{MODEL}"]
+    assert fetched and set(fetched) == {"http://127.0.0.1:11434/api/tags"}
 
 
 def test_two_installed_models_keep_the_old_behaviour(clean_env, stub_ollama):
     clean_env.setenv("OLLAMA_HOST", stub_ollama([MODEL, "other:7b"]))
     assert md.sole_installed_model() == ""
-    assert cfg_mod.RouterConfig(ollama_base_url="").all_ollama_models() == []   # no budget list: as before
+    assert cfg_mod.RouterConfig().all_ollama_models() == []   # no budget list: as before
     assert md.available_ollama_models() == [MODEL, "other:7b"]
 
 
@@ -161,6 +201,26 @@ def _hook():
 
 def _calls(log: Path) -> list[str]:
     return log.read_text().splitlines() if log.exists() else []
+
+
+def test_no_ollama_binary_shows_the_install_offer_and_probes_nothing(clean_env, tmp_path, monkeypatch):
+    from llm_router import local_privacy
+    from llm_router.runtime_offer import runtime_offer
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))             # no `ollama` on PATH
+    probed: list[object] = []
+
+    def no_probe(*a, **k):
+        probed.append(a)
+        raise OSError("no probe expected")
+
+    monkeypatch.setattr(urllib.request, "urlopen", no_probe)
+    monkeypatch.setattr(local_privacy, "open_url", no_probe)
+    line = _hook()._ensure_ollama_running()
+    assert line == "\n" + runtime_offer()
+    assert probed == []
 
 
 def test_no_serve_when_an_ollama_already_answers(clean_env, stub_ollama, fake_ollama):

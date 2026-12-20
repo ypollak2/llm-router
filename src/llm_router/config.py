@@ -23,7 +23,7 @@ import urllib.request
 from pathlib import Path
 from typing import Literal
 
-from pydantic import AliasChoices, Field, field_validator
+from pydantic import AliasChoices, Field, PrivateAttr, field_validator
 from pydantic_settings import BaseSettings, DotEnvSettingsSource
 
 from llm_router.paths import state_path
@@ -443,6 +443,13 @@ class RouterConfig(BaseSettings):
     # Example: ollama_budget_models="gemma4:latest,qwen3.5:latest"
     ollama_base_url: str = ""               # empty = Ollama disabled
     ollama_budget_models: str = ""          # comma-separated model names
+    # True only when the URL was passed in code (or a config file), not read from OLLAMA_BASE_URL in the
+    # environment or a .env file. An env-only value follows resolve_ollama_url() like discovery does (FIX1220-OLLAMA-URL).
+    _ollama_base_url_explicit: bool = PrivateAttr(default=False)
+
+    def __init__(self, **values):
+        super().__init__(**values)
+        self._ollama_base_url_explicit = "ollama_base_url" in values
 
     @field_validator("ollama_base_url")
     @classmethod
@@ -859,15 +866,21 @@ class RouterConfig(BaseSettings):
         return providers
 
     @property
+    def _ollama_url_is_explicit(self) -> bool:
+        """True when a non-empty ``ollama_base_url`` was set in code or the config file (not the environment)."""
+        return bool(self.ollama_base_url) and self._ollama_base_url_explicit
+
+    @property
     def effective_ollama_base_url(self) -> str:
         """Return the Ollama endpoint LLM Router should probe/use.
 
         LLM Router should work on a default Ollama install without a local preset:
         if no URL is configured, probe the standard local daemon endpoint.
+        An explicit URL wins; an environment value goes through the same resolver order discovery uses.
         """
         import os
 
-        if self.ollama_base_url:
+        if self._ollama_url_is_explicit:
             # CHZ-SEC-06: never hand an unvalidated URL to a network call.
             return validate_ollama_url(self.ollama_base_url)
         # The same resolver model discovery uses (validated inside).
@@ -965,7 +978,7 @@ class RouterConfig(BaseSettings):
         # If the user gave an explicit base URL, preserve historical behavior and
         # return the configured names without requiring a live probe in this method.
         # For auto-default localhost, require a successful probe first.
-        if not self.ollama_base_url and not probe_ollama(effective_url):
+        if not self._ollama_url_is_explicit and not probe_ollama(effective_url):
             return []
 
         os.environ.setdefault("OLLAMA_API_BASE", effective_url)
@@ -1030,6 +1043,8 @@ class RouterConfig(BaseSettings):
                 if not current:
                     try:
                         setattr(self, field_name, value)
+                        if field_name == "ollama_base_url":
+                            self._ollama_base_url_explicit = True  # a config file value is config, not env
                     except (ValueError, AttributeError):
                         pass  # Silently skip invalid fields
         except Exception:
@@ -1064,7 +1079,7 @@ class RouterConfig(BaseSettings):
             os.environ[env_var] = value
         # LiteLLM reads Ollama's base URL from OLLAMA_API_BASE
         if self.ollama_base_url:
-            os.environ.setdefault("OLLAMA_API_BASE", self.ollama_base_url)
+            os.environ.setdefault("OLLAMA_API_BASE", self.effective_ollama_base_url)
 
 
 def _state_dir():
