@@ -13,6 +13,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from tests._child_ollama_guard import guard_pythonpath, guarded_sitecustomize
+
 ROOT = Path(__file__).resolve().parents[1]
 PROBE = ROOT / "scripts" / "ci" / "windows_hooks_probe.py"
 
@@ -113,16 +115,18 @@ def test_the_verdict_reports_each_failing_run_not_only_the_first():
 
 
 def _sitecustomize_dir(tmp_path: Path) -> Path:
+    """The probe's marker shim, composed with the suite's live-Ollama guard (SUITE-GUARD-2)."""
     d = tmp_path / "sc"
     d.mkdir()
-    (d / "sitecustomize.py").write_text(probe.SITECUSTOMIZE, encoding="utf-8")
+    (d / "sitecustomize.py").write_text(guarded_sitecustomize(probe.SITECUSTOMIZE), encoding="utf-8")
     return d
 
 
 def _run_script(tmp_path: Path, script: Path, mark: Path) -> subprocess.CompletedProcess:
     import os
 
-    env = {**os.environ, "PYTHONPATH": str(_sitecustomize_dir(tmp_path)), "D4WIN_MARK_FILE": str(mark)}
+    shim = _sitecustomize_dir(tmp_path)
+    env = {**os.environ, "PYTHONPATH": guard_pythonpath(ahead=str(shim)), "D4WIN_MARK_FILE": str(mark)}
     return subprocess.run([sys.executable, str(script)], env=env, capture_output=True, text=True, timeout=60)
 
 
