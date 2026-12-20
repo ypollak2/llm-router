@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-# llm_router-hook-version: 52
+# llm_router-hook-version: 53
 """SessionStart hook — inject routing banner, start Ollama, refresh Claude usage.
 
 Fires once when a new Claude Code session begins. Four jobs:
-  1. Auto-start Ollama via start-ollama.sh (free local routing tier).
+  1. Report whether Ollama answers (never starts it; free local routing tier).
   2. Refresh Claude subscription usage from the OAuth API (subscription mode only).
   3. Inject a compact routing table at position 0 of the context window,
      so routing rules are always salient regardless of session length.
@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sqlite3
 import hashlib
 import subprocess
@@ -618,30 +619,32 @@ def _reset_stale_health() -> None:
         pass
 
 
-def _ensure_ollama_running() -> str:
-    """Start Ollama via start-ollama.sh. Returns a status line for the banner."""
-    script = os.path.join(os.path.dirname(__file__), "start-ollama.sh")
-    if not os.path.exists(script):
-        # Fallback: look next to the installed hook
-        script = os.path.join(os.path.expanduser("~/.claude/hooks"), "start-ollama.sh")
-    if not os.path.exists(script):
-        return "\n⚠️  start-ollama.sh not found — Ollama not managed"
-
+def _ollama_session_url() -> str:
+    """The endpoint the router uses for Ollama (``config.resolve_ollama_url``); localhost when unavailable."""
+    default = "http://127.0.0.1:11434"
     try:
-        result = subprocess.run(
-            ["bash", script],
-            capture_output=True, text=True, timeout=subprocess_timeout(),
-        )
-        stdout = result.stdout.strip()
-        if result.returncode != 0:
-            stderr = result.stderr.strip()
-            msg = stderr or stdout or "unknown error"
-            return f"\n⚠️  Ollama: {msg}"
-        return f"\n{stdout}" if stdout else ""
-    except subprocess.TimeoutExpired:
-        return "\n⚠️  Ollama start timed out — first routing call may be slow"
-    except Exception as e:
-        return f"\n⚠️  Ollama start failed: {e}"
+        from llm_router.config import resolve_ollama_url
+    except Exception:  # noqa: BLE001 -- hooks run without the package's import graph guaranteed
+        return default
+    return resolve_ollama_url() or default
+
+
+def _ensure_ollama_running() -> str:
+    """Report whether Ollama answers; never start it (FIX1220-OLLAMA-URL).
+
+    This used to run ``start-ollama.sh`` on every session. With OLLAMA_HOST set the script asked another URL,
+    found nothing, ran ``ollama serve`` and printed "started" in 10 of 10 sessions (audit A1 LOCAL-MATRIX,
+    A2-10). Starting a daemon is the user's choice, so this only says so once, as a hint, when nothing answers.
+    """
+    url = _ollama_session_url()
+    try:
+        with urllib.request.urlopen(f"{url.rstrip('/')}/api/tags", timeout=2):
+            return ""
+    except Exception:  # noqa: BLE001 -- unreachable is the case this reports
+        pass
+    if not shutil.which("ollama"):
+        return ""
+    return f"\nOllama is not answering at {url}; llm-router does not start it. Start it with `ollama serve` or the Ollama app."
 
 
 def _pxpipe_config() -> tuple[bool, str, str]:

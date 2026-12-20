@@ -134,6 +134,52 @@ def validate_ollama_url(url: str) -> str:
     return url
 
 
+DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
+
+
+def _client_url_from_ollama_host(raw: str) -> str:
+    """Ollama's own ``OLLAMA_HOST`` forms as a URL a client can call.
+
+    Ollama documents ``host``, ``host:port``, ``:port`` and a full URL (``0.0.0.0:11434`` is how a daemon is told
+    to listen on every interface). A client cannot connect to ``0.0.0.0``/``::``, so a wildcard becomes loopback.
+    """
+    raw = raw.strip()
+    if "://" in raw:
+        return raw
+    if raw.startswith("["):                       # [::1] or [::1]:11500
+        host, _, port = raw.partition("]")
+        host, port = host + "]", port.lstrip(":")
+    elif raw.count(":") > 1:                      # bare IPv6 address, no port
+        host, port = f"[{raw}]", ""
+    else:
+        host, _, port = raw.partition(":")
+    if host in ("", "0.0.0.0", "[::]", "[::0]"):
+        host = "127.0.0.1"
+    return f"http://{host}:{port or '11434'}"
+
+
+def resolve_ollama_url(default: str = DEFAULT_OLLAMA_URL) -> str:
+    """The one Ollama endpoint the router uses, from the environment (FIX1220-OLLAMA-URL).
+
+    Order: ``LLM_ROUTER_LOCAL_MODEL_URL``, ``LLM_ROUTER_OLLAMA_URL``, ``OLLAMA_BASE_URL``, ``OLLAMA_URL``,
+    ``OLLAMA_HOST`` (Ollama's own variable, any of its forms), else ``default``. Discovery and
+    ``RouterConfig.effective_ollama_base_url`` both call this, so they cannot ask two different daemons.
+    The result is checked with :func:`validate_ollama_url`; ``""`` means unsafe or none (Ollama off).
+    """
+    import os
+
+    host = os.environ.get("OLLAMA_HOST", "").strip()
+    candidate = (
+        os.environ.get("LLM_ROUTER_LOCAL_MODEL_URL", "").strip()
+        or os.environ.get("LLM_ROUTER_OLLAMA_URL", "").strip()
+        or os.environ.get("OLLAMA_BASE_URL", "").strip()
+        or os.environ.get("OLLAMA_URL", "").strip()
+        or (_client_url_from_ollama_host(host) if host else "")
+        or default
+    )
+    return validate_ollama_url(candidate)
+
+
 # ── GH#69: LLM_ROUTER_PROFILE collision, third reader ──────────────────────
 #
 # ``RouterConfig.llm_router_profile`` is the field that actually drives live
@@ -821,14 +867,11 @@ class RouterConfig(BaseSettings):
         """
         import os
 
-        candidate = (
-            self.ollama_base_url
-            or os.getenv("OLLAMA_BASE_URL", "")
-            or os.getenv("OLLAMA_URL", "")
-            or ("" if os.getenv("PYTEST_CURRENT_TEST") else "http://localhost:11434")
-        )
-        # CHZ-SEC-06: never hand an unvalidated URL to a network call.
-        return validate_ollama_url(candidate)
+        if self.ollama_base_url:
+            # CHZ-SEC-06: never hand an unvalidated URL to a network call.
+            return validate_ollama_url(self.ollama_base_url)
+        # The same resolver model discovery uses (validated inside).
+        return resolve_ollama_url("" if os.getenv("PYTEST_CURRENT_TEST") else DEFAULT_OLLAMA_URL)
 
     @property
     def text_providers(self) -> set[str]:
@@ -894,6 +937,16 @@ class RouterConfig(BaseSettings):
 
         # Resolve the effective base URL: explicit config > env var > localhost default.
         effective_url = self.effective_ollama_base_url
+
+        # Exactly one installed model and none named: it is the local model (FIX1220-OLLAMA-URL). Only when a
+        # daemon is configured and answers, so a test run or a machine without Ollama never probes by default.
+        if effective_url and probe_ollama(effective_url):
+            from llm_router.model_discovery import sole_installed_model
+
+            sole = sole_installed_model()
+            if sole:
+                os.environ.setdefault("OLLAMA_API_BASE", effective_url)
+                return [f"ollama/{sole}"]
 
         # Discovery cache takes priority — it represents what's actually running.
         # Only trust the cache if Ollama is also reachable at the effective URL.

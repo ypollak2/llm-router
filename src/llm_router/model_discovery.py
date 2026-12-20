@@ -64,12 +64,11 @@ def _cache_path() -> Path:
 
 
 def _ollama_url() -> str:
-    # The daemon the calls go to (LLM_ROUTER_OLLAMA_URL), else Ollama's own variable: an operator's model list is checked
-    # against this answer (PHANTOM-LOCAL-1), and asking another daemon would drop models the serving one has.
-    # LLM_ROUTER_LOCAL_MODEL_URL: the generation candidates live on the big-model server, so list that one.
-    return (os.environ.get("LLM_ROUTER_LOCAL_MODEL_URL", "").strip()
-            or os.environ.get("LLM_ROUTER_OLLAMA_URL", "").strip()
-            or os.environ.get("OLLAMA_HOST", "").strip() or "http://127.0.0.1:11434")
+    # One resolver for discovery and config (FIX1220-OLLAMA-URL): an operator's model list is checked against the
+    # daemon that serves (PHANTOM-LOCAL-1), and LLM_ROUTER_LOCAL_MODEL_URL (the big-model server) is listed first.
+    from llm_router.config import resolve_ollama_url
+
+    return resolve_ollama_url()
 
 
 def _ttl_hours() -> float:
@@ -140,7 +139,10 @@ def remember_tags_rows(rows) -> None:
 def probe_ollama() -> list[str]:
     """Ask Ollama what it has. Empty list on any failure — never raises."""
     try:
-        req = urllib.request.Request(f"{_ollama_url().rstrip('/')}/api/tags")
+        base = _ollama_url()
+        if not base:
+            return []                                        # the configured URL failed validation
+        req = urllib.request.Request(f"{base.rstrip('/')}/api/tags")
         with urllib.request.urlopen(req, timeout=_PROBE_TIMEOUT_S) as resp:
             data = json.loads(resp.read())
         remember_tags_rows(data.get("models", []))
@@ -280,6 +282,19 @@ def _one_local_model() -> str:
     return local_profile.local_model_name() or ""
 
 
+def sole_installed_model(*, allow_probe: bool = True) -> str:
+    """The one installed, generate-capable model when the user named none, else ``""`` (FIX1220-OLLAMA-URL).
+
+    A machine with a single model is not asking a question: that model is THE local model, so the single-model
+    rule applies to it without ``LLM_ROUTER_LOCAL_MODEL`` / ``LLM_ROUTER_OLLAMA_MODEL``. Zero or 2+ models, an
+    explicit ``LLM_ROUTER_OLLAMA_MODEL``, or an unknown inventory (Ollama down, no fresh cache): ``""``.
+    """
+    if os.environ.get("LLM_ROUTER_OLLAMA_MODEL", "").strip():
+        return ""
+    known = _fresh_installed(allow_probe=allow_probe)
+    return known[0] if len(known) == 1 else ""
+
+
 def available_ollama_models(*, allow_probe: bool = True) -> list[str]:
     """Ollama models usable right now, cheapest source first.
 
@@ -288,7 +303,7 @@ def available_ollama_models(*, allow_probe: bool = True) -> list[str]:
     """
     if _cloud_only():            # authoritative: no local model, no env / cache / live discovery
         return []
-    one = _one_local_model()
+    one = _one_local_model() or sole_installed_model(allow_probe=allow_probe)
     if one:                      # the single allowed local model: nothing else is a candidate
         return [one]
     from_env = _from_env_verified(allow_probe=allow_probe)
