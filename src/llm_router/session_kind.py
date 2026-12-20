@@ -217,6 +217,24 @@ def overrides() -> dict[str, dict[str, str]]:
     return out
 
 
+def ensure_overrides_file() -> bool:
+    """Create ``session_kind_overrides.json`` as ``{}`` when it is absent; True when this call created it.
+
+    A missing file makes the proxy refuse every session (fail closed, :func:`overrides_problem`), and nothing
+    else writes it, so a fresh install seeds the empty file. An existing file, readable or not, is never
+    touched: an unreadable one must keep failing closed."""
+    from llm_router import state_files
+
+    if os.path.lexists(overrides_path()):
+        return False  # never open an existing file, even to fail: it is the user's
+    try:
+        with state_files.open_private(overrides_path(), "x", encoding="utf-8") as fh:
+            fh.write("{}\n")
+    except FileExistsError:
+        return False
+    return True
+
+
 def overrides_problem() -> str | None:
     """``missing`` / ``unreadable`` when the override file could not be read as an object, else ``None``.
     Reads through :func:`overrides` (one ``stat``), so it is as current as that."""

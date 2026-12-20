@@ -610,7 +610,9 @@ def health_segment(state: str, now: float, env: dict[str, str]) -> str:
     """ok / degraded / idle / down -- the former inline health one-liner, unchanged."""
     savings = os.path.join(state, "savings_log.jsonl")
     keys = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "DEEPSEEK_API_KEY", "GROQ_API_KEY")
-    subscription_on = env.get("LLM_ROUTER_CLAUDE_SUBSCRIPTION", "").lower() in ("1", "true", "yes")
+    from llm_router import claude_subscription
+
+    subscription_on = claude_subscription.is_enabled(env)
     providers = any(env.get(k) for k in keys) or subscription_on
     ollama_recent = False
     try:

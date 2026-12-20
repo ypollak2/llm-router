@@ -69,7 +69,9 @@ def _run_setup() -> None:
 
     # ── Step 1: Claude Code subscription ──────────────────────────────────────
     print(_bold("Step 1: Subscription mode"))
-    cc_mode = os.getenv("LLM_ROUTER_CLAUDE_SUBSCRIPTION", "")
+    from llm_router import claude_subscription
+
+    cc_mode = "true" if claude_subscription.is_enabled() else ""
     gemini_mode = os.getenv("LLM_ROUTER_GEMINI_SUBSCRIPTION", "")
     
     enable_cc = False

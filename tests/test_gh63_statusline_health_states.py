@@ -147,6 +147,7 @@ def _run_health(
         env.pop(k, None)  # ensure a clean slate regardless of the host's own env
     if provider_env:
         env.update(provider_env)
+    env["HOME"] = str(tmp_path)  # a login in the real ~/.claude.json would turn subscription mode on
     env["CHZ_STATE"] = str(tmp_path)  # holds savings_log.jsonl and usage.json
     env["OLLAMA_URL"] = ollama_url
 

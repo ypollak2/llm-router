@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# llm_router-hook-version: 87
+# llm_router-hook-version: 88
 """UserPromptSubmit hook — scoring classifier with Ollama + API fallback chain.
 
 Classification chain (stops at first success):
@@ -247,7 +247,7 @@ def route_call(logical: str, *args: str) -> str:
 # Cursor/Windsurf/Codex never start the MCP server so check_and_update_hooks()
 # never fires. This check emits a stderr warning when the installed hook is
 # older than the bundled one. The user sees it in their IDE's output panel.
-_THIS_VERSION_LINE = "# llm_router-hook-version: 87"
+_THIS_VERSION_LINE = "# llm_router-hook-version: 88"
 try:
     _PKG_HOOK = Path(__file__).resolve()
     _INSTALLED_HOOK = Path.home() / ".claude" / "hooks" / "llm_router-auto-route.py"
@@ -492,7 +492,13 @@ GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "") or os.environ.get("GOOGLE_
 #
 # Cost impact: Reduces Claude subscription usage by 50-90% for simple/moderate tasks
 # while maintaining quality for complex work.
-_CC_MODE = os.environ.get("LLM_ROUTER_CLAUDE_SUBSCRIPTION", "").lower() in ("true", "1", "yes")
+try:
+    from llm_router.claude_subscription import is_enabled as _claude_subscription_enabled
+except ImportError:  # llm_router is not importable on this host: the variable alone decides
+    def _claude_subscription_enabled() -> bool:
+        return os.environ.get("LLM_ROUTER_CLAUDE_SUBSCRIPTION", "").lower() in ("true", "1", "yes")
+
+_CC_MODE = _claude_subscription_enabled()
 
 
 # Age (seconds) of the reading the last _get_pressure() call served, or None

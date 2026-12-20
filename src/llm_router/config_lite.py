@@ -72,6 +72,10 @@ def config_value(field: str) -> object:
     """
     default = DEFAULTS[field]
     if "llm_router.config" not in sys.modules and not could_be_set(field):
+        if field == "llm_router_claude_subscription":
+            from llm_router import claude_subscription
+
+            return claude_subscription.oauth_account_present()
         return default
     from llm_router.config import get_config
 

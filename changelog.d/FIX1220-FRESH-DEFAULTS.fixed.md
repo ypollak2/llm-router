@@ -1,0 +1,1 @@
+A machine logged in to Claude with a claude.ai account now runs in subscription mode when `LLM_ROUTER_CLAUDE_SUBSCRIPTION` is unset (an explicit value still wins), and `llm-router install` creates an empty `session_kind_overrides.json` so a fresh proxy no longer refuses every session as `exempt_session` (`missing`).
