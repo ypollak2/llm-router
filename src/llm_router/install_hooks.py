@@ -1461,11 +1461,26 @@ def _runs_the_same_script(registered: str, command: str) -> bool:
     run. This is what tells install() to rewrite it instead of reporting it as
     already correct (AUD1218-HOOK-CMD-QUOTING). A different interpreter in front of
     the same, intact script path is still the same registration.
+
+    FU1220-WINDOWS-FU: on Windows the installer writes a spaced launcher in its 8.3 form
+    (unquoted, for PowerShell). A registration that still QUOTES that launcher is drift,
+    so it is rewritten. POSIX never writes double quotes, so this does not touch it.
     """
     try:
-        return shlex.split(registered)[1:] == shlex.split(command)[1:]
+        if shlex.split(registered)[1:] != shlex.split(command)[1:]:
+            return False
     except ValueError:
         return False
+    return not _quoted_launcher_is_stale(registered, command)
+
+
+def _quoted_launcher_is_stale(registered: str, command: str) -> bool:
+    """FU1220-WINDOWS-FU: the registered launcher is double-quoted, the one install writes is not.
+
+    Only the launcher's quoting is compared here, not the script path, so a hook that points
+    at another hooks directory is not reported by this check.
+    """
+    return registered.startswith('"') and not command.startswith('"')
 
 
 def settings_hook_problems(*, plugin_provides_hooks: bool = False) -> list[str]:
@@ -1498,6 +1513,9 @@ def settings_hook_problems(*, plugin_provides_hooks: bool = False) -> list[str]:
         for command in mine:
             if re.search(r"[A-Za-z]:\\", command) and '"' not in command:
                 continue  # an unquoted Windows path: no shell-style split is reliable here
+            if _quoted_launcher_is_stale(command, _hook_command(hooks_dst() / dst_name)):
+                # FU1220-WINDOWS-FU: install would rewrite this entry; say so (install --check).
+                problems.append(f"{dst_name} ({event}) is registered as {command!r}: run llm-router install to re-register it")
             try:
                 words = shlex.split(command)
             except ValueError:

@@ -11,7 +11,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from llm_router import model_discovery, paths, seats
+from llm_router import file_lock, model_discovery, paths, seats
 from llm_router.lazy_urllib import urllib
 
 DEFAULT_INTERVAL_S = 3600
@@ -256,33 +256,47 @@ def _claim_attempt(now: float, gap: float) -> bool:
     # A nonblocking advisory lock makes checking and updating one atomic claim.
     try:
         import fcntl
-    except ImportError:  # Windows: no flock; the retry gap alone limits the rescans
+    except ImportError:  # Windows: no flock
         fcntl = None  # type: ignore[assignment]
 
     path = paths.state_path("discovery.rescan_attempt")
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a+", encoding="ascii") as stream:
-        if fcntl is not None:
-            try:
-                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                return False
+        if fcntl is None:
+            # FU1220-WINDOWS-FU: take the msvcrt lock of file_lock instead of running unlocked
+            # (two processes could both claim the same retry window). timeout=0: a lock held by
+            # another process is a lost claim, not a wait. "unavailable" (no locking primitive on
+            # this volume) keeps the retry gap alone, as before, so a locking fault cannot stop
+            # every rescan.
+            status: dict = {}
+            with file_lock.exclusive_lock(path.with_name(path.name + ".lock"), timeout=0.0, status=status):
+                if status.get("state") == "held":
+                    return False
+                return _claim_in_stream(stream, now, gap)
         try:
-            stream.seek(0)
-            try:
-                last = float(stream.read().strip())
-            except ValueError:
-                last = None
-            if last is not None and math.isfinite(last) and now - last < gap:
-                return False
-            stream.seek(0)
-            stream.truncate()
-            stream.write(str(now))
-            stream.flush()
-            return True
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        try:
+            return _claim_in_stream(stream, now, gap)
         finally:
-            if fcntl is not None:
-                fcntl.flock(stream, fcntl.LOCK_UN)
+            fcntl.flock(stream, fcntl.LOCK_UN)
+
+
+def _claim_in_stream(stream, now: float, gap: float) -> bool:
+    """Read the last claim time, and take the claim if the retry gap has passed."""
+    stream.seek(0)
+    try:
+        last = float(stream.read().strip())
+    except ValueError:
+        last = None
+    if last is not None and math.isfinite(last) and now - last < gap:
+        return False
+    stream.seek(0)
+    stream.truncate()
+    stream.write(str(now))
+    stream.flush()
+    return True
 
 
 def maybe_rescan_async() -> bool:

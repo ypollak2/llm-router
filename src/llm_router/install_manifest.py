@@ -50,7 +50,7 @@ def _load() -> list[dict[str, Any]]:
     if not p.exists():
         return []
     try:
-        data = json.loads(p.read_text())
+        data = json.loads(p.read_text(encoding="utf-8"))
         return data if isinstance(data, list) else []
     except (OSError, ValueError):
         return []
@@ -69,7 +69,7 @@ def forget(path: Any) -> int:
         recs = _load()
         keep = [r for r in recs if not (isinstance(r, dict) and r.get("path") in (target, str(path)))]
         if len(keep) != len(recs):
-            _manifest_path().write_text(json.dumps(keep, indent=2))
+            _manifest_path().write_text(json.dumps(keep, indent=2), encoding="utf-8")
         return len(recs) - len(keep)
     except Exception:  # noqa: BLE001 - best-effort like record()
         return 0
@@ -98,7 +98,7 @@ def record(kind: str, path: Any, **meta: Any) -> None:
         records.append(entry)
         p = _manifest_path()
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps(records, indent=2))
+        p.write_text(json.dumps(records, indent=2), encoding="utf-8")
     except Exception:
         pass  # best-effort; install must proceed regardless
 
@@ -133,7 +133,7 @@ def _restore_json_key(
     if not path.exists():
         return []
     try:
-        data = json.loads(path.read_text())
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
         return [f"  restore skipped ({path}): {e}"]
     if not isinstance(data, dict):
@@ -151,7 +151,7 @@ def _restore_json_key(
         verb = f"✓ Removed {key} from {path} (absent before install)"
 
     try:
-        path.write_text(json.dumps(data, indent=2) + "\n")
+        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     except OSError as e:
         return [f"  restore skipped ({path}): {e}"]
     return [verb]
@@ -247,7 +247,7 @@ def _dig(data: Any, dotted: str) -> Any:
 
 
 def _dump_json(path: pathlib.Path, data: Any) -> None:
-    path.write_text(json.dumps(data, indent=2))
+    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
 def _prune_created(data: Any, dotted_keys: Any) -> None:
@@ -275,7 +275,7 @@ def _remove_json_key(path: pathlib.Path, root_key: str, server: str, *,
     if not path.exists():
         return []
     try:
-        data = json.loads(path.read_text())
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return []
     servers = _dig(data, root_key)
@@ -293,7 +293,7 @@ def _remove_json_list_item(path: pathlib.Path, key: str, item: Any, *, key_creat
     if not path.exists() or not key:
         return []
     try:
-        data = json.loads(path.read_text())
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return []
     items = _dig(data, key)
@@ -310,7 +310,7 @@ def _remove_toml_table(path: pathlib.Path, header: str) -> list[str]:
     import re
     if not path.exists() or not header:
         return []
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     from llm_router import codex_host
     if header == codex_host.MCP_TABLE:
         # The whole server subtree, including tool tables Codex wrote itself:
@@ -340,7 +340,7 @@ def _remove_toml_table(path: pathlib.Path, header: str) -> list[str]:
         # RED2-10-05: no persistent .llm_router-bak — uninstall must leave nothing
         # llm_router-authored. The removal regex is ^-anchored and regression-tested
         # (RED1-9-02), so it strips only the target table.
-        path.write_text(updated)
+        path.write_text(updated, encoding="utf-8")
         return [f"✓ Removed [{header}] from {path}"]
     return []
 
@@ -348,12 +348,12 @@ def _remove_toml_table(path: pathlib.Path, header: str) -> list[str]:
 def _remove_text_block(path: pathlib.Path, block: str) -> list[str]:
     if not path.exists() or not block:
         return []
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     if block in text:
         updated = text.replace(block, "", 1)
         # If the file is now empty/whitespace-only, remove it entirely.
         if updated.strip():
-            path.write_text(updated)
+            path.write_text(updated, encoding="utf-8")
         else:
             path.unlink()
         return [f"✓ Removed llm_router block from {path}"]
@@ -366,7 +366,7 @@ def _remove_codex_hooks(path: pathlib.Path) -> list[str]:
     if not path.exists():
         return []
     try:
-        data = json.loads(path.read_text())
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return []
     ours = str(paths.state_path("hooks"))
@@ -386,7 +386,7 @@ def _remove_codex_hooks(path: pathlib.Path) -> list[str]:
                 kept.append(g)
         hooks[event] = kept
     if removed:
-        path.write_text(json.dumps(data, indent=2) + "\n")
+        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
         return [f"✓ Removed {removed} llm_router hook group(s) from {path}"]
     return []
 
@@ -395,12 +395,12 @@ def _remove_codex_agents_block(path: pathlib.Path) -> list[str]:
     if not path.exists():
         return []
     from llm_router import codex_host
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     updated = codex_host.remove_marked_block(text)
     if updated == text:
         return []
     if updated.strip():
-        path.write_text(updated)
+        path.write_text(updated, encoding="utf-8")
     else:
         path.unlink()
     return [f"✓ Removed llm_router block from {path}"]
