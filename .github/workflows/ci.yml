@@ -529,6 +529,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & "$venv\Scripts\python.exe" -m pip install --quiet --disable-pip-version-check .
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # A user's pip / pipx / uv puts the console script on PATH; MCP registration needs it there.
+          $env:PATH = "$venv\Scripts;$env:PATH"
           & "$venv\Scripts\llm-router.exe" install
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Write-Output "--- registered commands"
