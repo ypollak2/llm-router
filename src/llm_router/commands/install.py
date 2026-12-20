@@ -631,7 +631,12 @@ def _unregistered(files: dict[str, Path], registry: Path) -> list[str]:
         strings = list(_json_strings(json.loads(registry.read_text(encoding="utf-8"))))
     except (OSError, ValueError):
         strings = []
-    return sorted(src for src, dst in files.items() if not any(str(dst) in s for s in strings))
+    # A Windows command is registered with forward slashes (install_hooks._quote_command_part), so
+    # compare in one spelling: str(dst) has backslashes there (the receipt said "error" on every
+    # Windows install, FIX1220-WINDOWS).
+    strings = [s.replace("\\", "/") for s in strings]
+    return sorted(src for src, dst in files.items()
+                  if not any(str(dst).replace("\\", "/") in s for s in strings))
 
 
 _DEFAULT_REGISTRY = object()

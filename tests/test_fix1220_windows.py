@@ -228,3 +228,20 @@ def test_windows_command_keeps_quotes_when_there_is_no_short_path(monkeypatch):
 
     monkeypatch.setattr(ih, "_windows_short_path", lambda p: p)
     assert ih._quote_command_part("C:\\Program Files\\Python\\python.exe", windows=True, shorten=True) == '"C:/Program Files/Python/python.exe"'
+
+
+def test_install_receipt_finds_a_windows_hook_registered_with_forward_slashes(tmp_path):
+    """The command is registered as `C:/Users/...`; the installed path is `C:\\Users\\...`.
+    The receipt called every Windows install an error (hook "not registered")."""
+    from pathlib import PureWindowsPath
+
+    from llm_router.commands.install import _unregistered
+
+    registry = tmp_path / "settings.json"
+    registry.write_bytes(json.dumps({"hooks": {"Stop": [{"hooks": [
+        {"command": 'C:/PROGRA~1/x/python.exe "C:/Users/Jane Doe/.claude/hooks/llm_router-session-end.py"'}]}]}}).encode())
+    files = {
+        "session-end.py": PureWindowsPath(r"C:\Users\Jane Doe\.claude\hooks\llm_router-session-end.py"),
+        "absent.py": PureWindowsPath(r"C:\Users\Jane Doe\.claude\hooks\llm_router-absent.py"),
+    }
+    assert _unregistered(files, registry) == ["absent.py"]
