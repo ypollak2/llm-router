@@ -155,7 +155,9 @@ fi
 IFS= read -r -d '' input || true
 session_cwd="" transcript_path="" model_id="" _sid="" ctx_window=""
 if [[ "$input" == *\\* ]]; then
-    _parsed=$(printf '%s' "$input" | python3 -c '
+    # Windows has `python`, often no `python3` (AUD1218 A2-11): take whichever is on PATH.
+    _pj="$(command -v python3 2>/dev/null || command -v python 2>/dev/null)"
+    _parsed=$(printf '%s' "$input" | "${_pj:-python3}" -c '
 import json, sys
 try:
     d = json.loads(sys.stdin.read())

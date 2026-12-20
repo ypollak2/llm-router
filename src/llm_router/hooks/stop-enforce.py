@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# llm_router-hook-version: 3
+# llm_router-hook-version: 4
 """Stop hook — soft stop enforcement for direct text answers.
 
 When Claude answers a Q&A prompt in plain text (no tool call), the
@@ -73,7 +73,7 @@ def _load_dotenv(load_into: "dict[str, str] | None" = None) -> None:
     target = os.environ if load_into is None else load_into
     for env_path in (_router_home() / ".env", Path.home() / ".env"):
         try:
-            text = env_path.read_text()
+            text = env_path.read_text(encoding="utf-8")
         except (OSError, ValueError):
             continue
         for line in text.splitlines():
@@ -100,7 +100,7 @@ def _strikes_path(session_id: str) -> Path:
 def _read_pending(session_id: str) -> dict | None:
     p = _pending_path(session_id)
     try:
-        data = json.loads(p.read_text())
+        data = json.loads(p.read_text(encoding="utf-8"))
         if time.time() - data.get("issued_at", 0) > 300:
             p.unlink(missing_ok=True)
             return None
@@ -112,7 +112,7 @@ def _read_pending(session_id: str) -> dict | None:
 def _increment_strikes(session_id: str, task_type: str, expected_tool: str) -> int:
     path = _strikes_path(session_id)
     try:
-        data = json.loads(path.read_text()) if path.exists() else {}
+        data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     except (OSError, json.JSONDecodeError):
         data = {}
     data["count"] = data.get("count", 0) + 1

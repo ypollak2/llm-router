@@ -179,7 +179,7 @@ def _load_dotenv(load_into: "dict[str, str] | None" = None) -> None:
     target = os.environ if load_into is None else load_into
     for env_path in (Path(_state_dir()) / ".env", Path.home() / ".env"):
         try:
-            text = env_path.read_text()
+            text = env_path.read_text(encoding="utf-8")
         except (OSError, ValueError):
             continue
         for line in text.splitlines():
@@ -723,7 +723,7 @@ def _sync_pxpipe_anthropic_base_url() -> str:
     settings_path = Path.home() / ".claude" / "settings.json"
 
     try:
-        data = json.loads(settings_path.read_text()) if settings_path.exists() else {}
+        data = json.loads(settings_path.read_text(encoding="utf-8")) if settings_path.exists() else {}
     except (json.JSONDecodeError, OSError):
         return ""  # don't touch a file we can't safely parse
 
@@ -751,7 +751,7 @@ def _sync_pxpipe_anthropic_base_url() -> str:
 
     try:
         settings_path.parent.mkdir(parents=True, exist_ok=True)
-        settings_path.write_text(json.dumps(data, indent=2) + "\n")
+        settings_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     except OSError as e:
         return f"\n⚠️  Could not update {settings_path}: {e}"
 
@@ -776,7 +776,7 @@ def _effective_base_url(cwd: str) -> tuple[str | None, str]:
         os.path.join(os.path.expanduser("~"), ".claude", "settings.json"),
     ):
         try:
-            with open(path) as fh:
+            with open(path, encoding="utf-8") as fh:
                 env = json.load(fh).get("env")
             v = env.get("ANTHROPIC_BASE_URL") if isinstance(env, dict) else None
         except Exception:
@@ -834,7 +834,7 @@ def _record_settings_observe(session_id) -> None:
            "env_sha256": None, "mtime": None}
     try:
         row["mtime"] = os.stat(path).st_mtime
-        with open(path) as fh:
+        with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
         env = data.get("env") if isinstance(data, dict) else None
         v = env.get("ANTHROPIC_BASE_URL") if isinstance(env, dict) else None
@@ -872,7 +872,7 @@ def _check_proxy_default_health() -> str:
     if not os.path.exists(sentinel_path):
         return ""  # proxy-default was never installed — nothing to check
     try:
-        with open(sentinel_path) as fh:
+        with open(sentinel_path, encoding="utf-8") as fh:
             sentinel = json.load(fh)
         port = int(sentinel.get("port", 8787))
         upstream = sentinel.get("upstream_port")
@@ -1098,7 +1098,7 @@ def _read_cached_usage() -> dict | None:
     """Parsed ``usage.json``, or None when missing/unreadable/corrupt."""
     usage_path = os.path.join(_state_dir(), "usage.json")
     try:
-        with open(usage_path) as f:
+        with open(usage_path, encoding="utf-8") as f:
             return json.load(f)
     except (OSError, ValueError, json.JSONDecodeError):
         return None
@@ -1568,7 +1568,7 @@ def _weekly_digest() -> str:
 
     # Check last-shown timestamp
     try:
-        with open(_weekly_digest_file()) as f:
+        with open(_weekly_digest_file(), encoding="utf-8") as f:
             last_ts = float(f.read().strip())
         since_last = time.time() - last_ts
         if since_last < 6 * 86400:     # shown within the last 6 days — skip
@@ -1742,7 +1742,7 @@ def _format_learned_memory() -> str:
         if not os.path.exists(learned_path):
             return ""
 
-        with open(learned_path) as f:
+        with open(learned_path, encoding="utf-8") as f:
             learned = json.load(f)
 
         if not learned:
@@ -2016,7 +2016,7 @@ def _maybe_refresh_benchmarks_bg() -> None:
         try:
             import json as _json
             from datetime import datetime, timezone
-            data = _json.loads(open(benchmarks_path).read())
+            data = _json.loads(open(benchmarks_path, encoding="utf-8").read())
             generated_at_str = data.get("generated_at", "")
             if generated_at_str:
                 generated_at = datetime.fromisoformat(generated_at_str)
@@ -2185,7 +2185,7 @@ def _maybe_update_pull_routing_rules() -> None:
         _now = _time.time()
         if _check_file.exists():
             try:
-                _last = float(_check_file.read_text().strip())
+                _last = float(_check_file.read_text(encoding="utf-8").strip())
                 if _now - _last < 86400:  # 24h
                     return
             except (ValueError, OSError):
@@ -2490,7 +2490,7 @@ def main() -> None:
     # live OAuth token, satisfying static-analysis taint tracking.
     try:
         _usage_path = os.path.join(_state_dir(), "usage.json")
-        with open(_usage_path) as _uf:
+        with open(_usage_path, encoding="utf-8") as _uf:
             _cached_usage = json.load(_uf)
         # RED2-10-02: default to NOT-fallback (i.e. success) when the key is
         # absent. Several success-path usage.json writers (subscription.py,

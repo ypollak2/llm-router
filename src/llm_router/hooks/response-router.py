@@ -42,7 +42,7 @@ def get_usage_json() -> dict:
     """Read cached Claude quota state."""
     usage_path = _router_home() / "usage.json"
     if usage_path.exists():
-        return json.loads(usage_path.read_text())
+        return json.loads(usage_path.read_text(encoding="utf-8"))
     return {"session_pct": 0.5, "weekly_pct": 0.5}
 
 
@@ -55,7 +55,7 @@ def log_routing_decision(response_tokens: int, routed_tokens: int, saved_tokens:
         f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] "
         f"response={response_tokens} routed={routed_tokens} saved={saved_tokens}\n"
     )
-    with open(log_path, "a") as f:
+    with open(log_path, "a", encoding="utf-8") as f:
         f.write(entry)
 
 

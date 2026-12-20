@@ -304,13 +304,14 @@ def test_windows_spaced_path_runs_in_git_bash_and_cmd(monkeypatch, tmp_path, hom
 
 
 @pytest.mark.skipif(not WINDOWS, reason="real Windows shells")
-@pytest.mark.xfail(
-    strict=False,
-    reason="known limit: PowerShell does not run a command whose first word is quoted "
-    "(it needs `& \"...\"`, which Git Bash and cmd reject). Claude Code uses PowerShell "
-    "only when Git Bash is absent.",
-)
-def test_windows_spaced_interpreter_in_powershell_is_a_known_limit(monkeypatch, tmp_path):
+def test_windows_spaced_interpreter_runs_in_powershell(monkeypatch, tmp_path):
+    """FIX1220-WINDOWS: PowerShell does not run a quoted first word, so the registered command
+    carries the interpreter's 8.3 short path. Where the volume has no 8.3 names that cannot work
+    and the quoted form is what is registered (the documented limit), so the test is skipped."""
+    exe = _spaced_python(tmp_path)
+    if ih._windows_short_path(exe.replace("\\", "/")) == exe.replace("\\", "/"):
+        pytest.skip("8.3 short names are switched off on this volume")
     commands, _statusline = _install(monkeypatch, tmp_path, home="home", spaced_interpreter=True)
+    assert '"' not in commands[0].split(".exe")[0], commands[0]  # the first word is not quoted
     failures = _failures(["powershell"], commands[:1], HOOK_MARK)
     assert not failures, "\n".join(failures)

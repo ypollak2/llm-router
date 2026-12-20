@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# llm_router-hook-version: 1
+# llm_router-hook-version: 2
 """Codex CLI PostToolUse hook — writes a session-level savings marker.
 
 Codex hooks only fire on Bash tool calls, so this hook cannot track every
@@ -58,21 +58,21 @@ _FLUSH_INTERVAL = 30
 
 def _read_session() -> dict:
     try:
-        return json.loads(_session_file().read_text())
+        return json.loads(_session_file().read_text(encoding="utf-8"))
     except Exception:
         return {}
 
 
 def _last_flush_time() -> float:
     try:
-        return float(_last_flush_file().read_text().strip())
+        return float(_last_flush_file().read_text(encoding="utf-8").strip())
     except Exception:
         return 0.0
 
 
 def _write_flush_time() -> None:
     try:
-        _last_flush_file().write_text(str(time.time()))
+        _last_flush_file().write_text(str(time.time()), encoding="utf-8")
     except OSError:
         pass
 
@@ -95,14 +95,14 @@ def _flush() -> None:
 
     _state_dir().mkdir(parents=True, exist_ok=True)
     try:
-        with _savings_log_path().open("a") as f:
+        with _savings_log_path().open("a", encoding="utf-8") as f:
             for record in pending:
                 # Ensure host is tagged as codex
                 record.setdefault("host", "codex")
                 f.write(json.dumps(record) + "\n")
         # Clear pending after successful flush
         session["pending_savings"] = []
-        _session_file().write_text(json.dumps(session))
+        _session_file().write_text(json.dumps(session), encoding="utf-8")
         _write_flush_time()
     except OSError:
         pass

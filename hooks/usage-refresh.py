@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# llm_router-hook-version: 10
+# llm_router-hook-version: 11
 """PostToolUse hook — usage refresh + periodic savings awareness.
 
 After any llm_* MCP tool call:
@@ -195,7 +195,7 @@ def _append_savings_log(tool_name: str) -> None:
     # Session ID: read UUID written by session-start hook (never reuses PIDs)
     session_id_file = os.path.join(_state_dir(), "session_id.txt")
     try:
-        with open(session_id_file) as _f:
+        with open(session_id_file, encoding="utf-8") as _f:
             session_id = _f.read().strip() or f"pid-{os.getppid()}"
     except OSError:
         session_id = os.environ.get("CLAUDE_SESSION_ID", f"pid-{os.getppid()}")
@@ -210,7 +210,7 @@ def _append_savings_log(tool_name: str) -> None:
         "host": "claude_code",
     }
     try:
-        with open(_savings_log_file(), "a") as f:
+        with open(_savings_log_file(), "a", encoding="utf-8") as f:
             f.write(json.dumps(entry) + "\n")
     except OSError:
         pass
@@ -256,7 +256,7 @@ def _record_refresh_error(kind: str, detail: str, backoff_s: int = 0) -> None:
     try:
         _ensure_state_dir()
         path = os.path.join(_state_dir(), _REFRESH_ERROR_FILE)
-        with open(path, "w") as f:
+        with open(path, "w", encoding="utf-8") as f:
             json.dump({
                 "kind": kind,
                 "detail": detail,
@@ -278,7 +278,7 @@ def _clear_refresh_error() -> None:
 def _rate_limited() -> bool:
     """True while a server-instructed backoff is still in effect."""
     try:
-        with open(os.path.join(_state_dir(), _REFRESH_ERROR_FILE)) as f:
+        with open(os.path.join(_state_dir(), _REFRESH_ERROR_FILE), encoding="utf-8") as f:
             return time.time() < float(json.load(f).get("retry_after_ts", 0))
     except (OSError, ValueError):
         return False
@@ -388,7 +388,7 @@ def _oauth_refresh_and_write() -> None:
     usage_path = os.path.join(_state_dir(), "usage.json")
     tmp = usage_path + ".tmp"
     try:
-        with open(tmp, "w") as f:
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump(snap, f)
         os.replace(tmp, usage_path)
     except OSError:
@@ -475,7 +475,7 @@ def main() -> None:
     last_refresh: float | None = None
     if os.path.exists(_state_file()):
         try:
-            with open(_state_file()) as f:
+            with open(_state_file(), encoding="utf-8") as f:
                 last_refresh = float(f.read().strip())
         except (ValueError, OSError):
             last_refresh = None

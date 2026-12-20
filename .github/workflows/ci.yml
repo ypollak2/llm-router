@@ -484,3 +484,70 @@ jobs:
           result=$?
           kill $PYTEST_PID 2>/dev/null || true
           exit $result
+
+  windows-hooks:
+    # FIX1220-WINDOWS. A REAL install of this checkout into a venv whose path holds a space,
+    # then every hook command that `llm-router install` registered, read back from
+    # settings.json and run as registered in Git Bash, cmd and PowerShell (the three shells a
+    # Windows host may use). The 2026-12-18 clean-room run failed 21 of 21 cases in Git Bash.
+    runs-on: windows-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+        continue-on-error: true
+        id: uv-setup
+      - name: Retry uv setup
+        if: steps.uv-setup.outcome == 'failure'
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: false
+      - run: uv sync --extra dev
+      - name: Windows tests (quoting in three shells, POSIX-free imports, UTF-8, short path)
+        run: uv run pytest tests/test_aud1218_hook_cmd_quoting.py tests/test_fix1220_windows.py -q -p no:xdist -rfEsx
+        shell: bash
+      - name: Real install into a venv whose path has a space
+        shell: pwsh
+        env:
+          HOME: ${{ runner.temp }}\lr home
+          USERPROFILE: ${{ runner.temp }}\lr home
+          LLM_ROUTER_HOME: ${{ runner.temp }}\lr home\.llm-router
+          LLM_ROUTER_CLAUDE_DIR: ${{ runner.temp }}\lr home\.claude
+          CLAUDE_CONFIG_DIR: ${{ runner.temp }}\lr home\.claude
+        run: |
+          New-Item -ItemType Directory -Force -Path $env:HOME | Out-Null
+          $venv = 'C:\Program Files Test\lr venv'
+          python -m venv $venv
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "$venv\Scripts\python.exe" -m pip install --quiet --disable-pip-version-check .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # A user's pip / pipx / uv puts the console script on PATH; MCP registration needs it there.
+          $env:PATH = "$venv\Scripts;$env:PATH"
+          & "$venv\Scripts\llm-router.exe" install
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Output "--- registered commands"
+          Select-String -Path "$env:CLAUDE_CONFIG_DIR\settings.json" -Pattern '"command"' | ForEach-Object { $_.Line.Trim() }
+      - name: Run every registered hook command in Git Bash, cmd and PowerShell
+        shell: pwsh
+        env:
+          HOME: ${{ runner.temp }}\lr home
+          USERPROFILE: ${{ runner.temp }}\lr home
+          LLM_ROUTER_HOME: ${{ runner.temp }}\lr home\.llm-router
+          LLM_ROUTER_CLAUDE_DIR: ${{ runner.temp }}\lr home\.claude
+          CLAUDE_CONFIG_DIR: ${{ runner.temp }}\lr home\.claude
+        run: |
+          & 'C:\Program Files Test\lr venv\Scripts\python.exe' scripts\ci\windows_hooks_probe.py --out windows-hooks-out
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: windows-hooks
+          path: windows-hooks-out

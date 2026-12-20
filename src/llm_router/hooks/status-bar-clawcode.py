@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# llm_router-hook-version: 2
+# llm_router-hook-version: 3
 """UserPromptSubmit hook (claw-code variant) — compact routing stats status bar.
 
 Identical to status-bar.py but omits the Claude Code subscription usage prefix
@@ -87,7 +87,7 @@ _FREE_PROVIDERS = {"ollama", "codex", "gemini_cli"}
 def _read_session_stats() -> tuple[int, int, int, float, int]:
     """Return (sub_calls, free_calls, paid_calls, dollars_saved, savings_pct)."""
     try:
-        start = float(open(_session_start_file()).read().strip())
+        start = float(open(_session_start_file(), encoding="utf-8").read().strip())
         start_str = datetime.fromtimestamp(start, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
         conn = sqlite3.connect(_usage_db())
         rows = conn.execute(
@@ -146,11 +146,11 @@ def _should_show() -> bool:
         return True
 
     try:
-        count = int(open(_prompt_count_file()).read().strip()) + 1 if os.path.exists(_prompt_count_file()) else 1
+        count = int(open(_prompt_count_file(), encoding="utf-8").read().strip()) + 1 if os.path.exists(_prompt_count_file()) else 1
     except (ValueError, OSError):
         count = 1
     try:
-        with open(_prompt_count_file(), "w") as f:
+        with open(_prompt_count_file(), "w", encoding="utf-8") as f:
             f.write(str(count))
     except OSError:
         pass

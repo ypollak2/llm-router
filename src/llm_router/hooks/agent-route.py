@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# llm_router-hook-version: 37
+# llm_router-hook-version: 38
 """PreToolUse[Agent] hook — intercept subagent spawning, route reasoning to cheap models.
 
 When Claude spawns a subagent (Agent tool), this hook intercepts and decides:
@@ -341,7 +341,7 @@ def _load_dotenv(load_into: "dict[str, str] | None" = None) -> None:
     target = os.environ if load_into is None else load_into
     for env_path in (_router_home() / ".env", Path.home() / ".env"):
         try:
-            text = env_path.read_text()
+            text = env_path.read_text(encoding="utf-8")
         except (OSError, ValueError):
             continue
         for line in text.splitlines():
@@ -509,7 +509,7 @@ def _get_session_id() -> str:
         return env_session
     session_file = _router_home() / "session_id.txt"
     try:
-        return session_file.read_text().strip()
+        return session_file.read_text(encoding="utf-8").strip()
     except FileNotFoundError:
         return "unknown"
 
@@ -529,7 +529,7 @@ def _depth_file(session_id: str) -> Path:
 def _read_state(session_id: str) -> dict:
     """Whole per-session breaker state (never raises)."""
     try:
-        data = json.loads(_depth_file(session_id).read_text())
+        data = json.loads(_depth_file(session_id).read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else {}
     except (OSError, json.JSONDecodeError, ValueError):
         return {}
@@ -803,7 +803,7 @@ def _append_agent_calls_ledger(entry: dict) -> None:
         cutoff = time.time() - _AGENT_CALLS_LEDGER_MAX_AGE_S
         kept: list[str] = []
         if f.exists():
-            for line in f.read_text().splitlines():
+            for line in f.read_text(encoding="utf-8").splitlines():
                 if not line.strip():
                     continue
                 try:
@@ -948,7 +948,7 @@ def _log_agent_call(subagent_type: str, prompt: str, decision: str) -> None:
     # Read existing history
     history = []
     try:
-        data = json.loads(calls_file.read_text())
+        data = json.loads(calls_file.read_text(encoding="utf-8"))
         history = data.get("calls", [])
     except (FileNotFoundError, json.JSONDecodeError):
         pass
@@ -1055,7 +1055,7 @@ def _initialize_session_budget() -> float:
     # If already initialized this session, return existing
     if budget_file.exists():
         try:
-            data = json.loads(budget_file.read_text())
+            data = json.loads(budget_file.read_text(encoding="utf-8"))
             if data.get("session_id") == _get_session_id():
                 return float(data.get("initial", 30.0))
         except (json.JSONDecodeError, ValueError):
@@ -1091,10 +1091,10 @@ def _decrement_budget_provisional(estimated_cost: float) -> None:
     budget_file = _router_home() / "session_budget.json"
 
     try:
-        data = json.loads(budget_file.read_text())
+        data = json.loads(budget_file.read_text(encoding="utf-8"))
     except (FileNotFoundError, json.JSONDecodeError):
         _initialize_session_budget()
-        data = json.loads(budget_file.read_text())
+        data = json.loads(budget_file.read_text(encoding="utf-8"))
 
     remaining = float(data.get("remaining", 30.0))
     provisional = float(data.get("provisional_spend", 0.0))
@@ -1123,7 +1123,7 @@ def _get_remaining_budget() -> float:
     # Layer 1: Session budget file (tracking provisional spend)
     budget_file = _router_home() / "session_budget.json"
     try:
-        data = json.loads(budget_file.read_text())
+        data = json.loads(budget_file.read_text(encoding="utf-8"))
         if "remaining" in data:
             remaining = float(data.get("remaining", 0.0))
             return max(0.0, remaining)
@@ -1154,7 +1154,7 @@ def _get_claude_pressure() -> float:
     # Layer 1: fast JSON cache
     usage_path = _router_home() / "usage.json"
     try:
-        data = json.loads(usage_path.read_text())
+        data = json.loads(usage_path.read_text(encoding="utf-8"))
         if "highest_pressure" in data:
             return float(data["highest_pressure"])
         session_pct = data.get("session_pct", 0.0) / 100.0
@@ -1331,7 +1331,7 @@ def _route_allowlist() -> set[str]:
     vals = os.environ.get("LLM_ROUTER_AGENT_ROUTE_ALLOW", "").strip()
     if not vals:
         try:
-            for line in (_router_home() / ".env").read_text().splitlines():
+            for line in (_router_home() / ".env").read_text(encoding="utf-8").splitlines():
                 line = line.strip()
                 if line.startswith("LLM_ROUTER_AGENT_ROUTE_ALLOW="):
                     vals = line.split("=", 1)[1].strip().strip('"').strip("'")
@@ -2445,7 +2445,7 @@ def _codex_subagent_budget_remaining() -> int:
     """Remaining Codex sub-agent delegations allowed today (UTC calendar day)."""
     budget = _codex_subagent_daily_budget()
     try:
-        data = json.loads(_codex_subagent_budget_file().read_text())
+        data = json.loads(_codex_subagent_budget_file().read_text(encoding="utf-8"))
     except (FileNotFoundError, json.JSONDecodeError):
         return budget
     today = datetime.now(timezone.utc).date().isoformat()
@@ -2469,7 +2469,7 @@ def _codex_subagent_budget_increment() -> None:
     f = _codex_subagent_budget_file()
     today = datetime.now(timezone.utc).date().isoformat()
     try:
-        data = json.loads(f.read_text())
+        data = json.loads(f.read_text(encoding="utf-8"))
     except (FileNotFoundError, json.JSONDecodeError):
         data = {}
     if data.get("date") != today:
@@ -2493,7 +2493,7 @@ def _codex_subagent_budget_refund() -> None:
     f = _codex_subagent_budget_file()
     today = datetime.now(timezone.utc).date().isoformat()
     try:
-        data = json.loads(f.read_text())
+        data = json.loads(f.read_text(encoding="utf-8"))
         if data.get("date") != today:
             return
         data["count"] = max(0, int(data.get("count", 0)) - 1)
@@ -2513,7 +2513,7 @@ def _codex_refusal_count(reason_code: str) -> None:
     today = datetime.now(timezone.utc).date().isoformat()
     try:
         try:
-            data = json.loads(f.read_text())
+            data = json.loads(f.read_text(encoding="utf-8"))
         except (FileNotFoundError, json.JSONDecodeError):
             data = {}
         if data.get("date") != today:
@@ -3550,7 +3550,7 @@ def _main() -> None:
     _p = {"session": raw_pressure, "sonnet": raw_pressure, "weekly": raw_pressure}
     _usage_path = _router_home() / "usage.json"
     try:
-        _data = json.loads(_usage_path.read_text())
+        _data = json.loads(_usage_path.read_text(encoding="utf-8"))
         def _f(k: str) -> float:
             v = float(_data.get(k, 0.0))
             return v / 100.0 if v > 1.0 else v
