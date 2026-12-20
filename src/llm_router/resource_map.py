@@ -378,7 +378,9 @@ def _bare_model(name: str) -> str:
 def _ollama_rows(inp: MapInputs, now: float) -> list[dict]:
     from llm_router import local_models
 
-    base = (inp.ollama_url or inp.env.get("OLLAMA_URL") or inp.env.get("OLLAMA_API_BASE")
+    from llm_router.seats import ollama_url_from_env
+
+    base = (inp.ollama_url or ollama_url_from_env(inp.env) or inp.env.get("OLLAMA_API_BASE")
             or _DEFAULT_OLLAMA_URL).rstrip("/")
     main = _main_endpoint(inp.env, base)
     tags = inp.http_get(f"{base}/api/tags")
