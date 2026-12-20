@@ -935,6 +935,8 @@ def _seats_report() -> list[str]:
                 lines.append(_ok(text))
         elif seat.kind == "api-key":
             lines.append(_dim(f"    {name:<11}api key only (billed per call, not a seat)"))
+        elif seat.logged_out:
+            lines.append(_dim(f"    {name:<11}installed, logged out (not used for routing)"))
         else:
             lines.append(_dim(f"    {name:<11}not logged in"))
 

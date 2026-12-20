@@ -318,6 +318,16 @@ if ! uv run python scripts/release/outcome_gate.py "${OUTCOME_ARGS[@]}"; then
 fi
 echo ""
 
+# 13b. Share gate (FIX1220 D3): the routable served share of the fixed request set, replayed through the
+# production proxy with code defaults, must not fall below the recorded baseline minus its tolerance
+# (docs/measurements/share_baseline.json). Offline: no model calls, no owner state. Release-time only.
+echo "13b Running the share gate..."
+if ! uv run python scripts/release/share_gate.py --check-release; then
+    echo -e "${RED}❌ Share gate failed (routable served share below the baseline)${NC}"
+    exit 1
+fi
+echo ""
+
 echo -e "${GREEN}========================================${NC}"
 echo -e "${GREEN}✅ All pre-release checks passed!${NC}"
 echo -e "${GREEN}Ready to run: bash scripts/release/release.sh${NC}"

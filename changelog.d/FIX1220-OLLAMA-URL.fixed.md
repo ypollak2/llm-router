@@ -1,0 +1,1 @@
+Ollama discovery now reads `OLLAMA_BASE_URL`, `OLLAMA_URL` and `OLLAMA_HOST` in Ollama's own `host:port` form, and config and discovery ask the same daemon; a single installed model is the local model with no env flag.

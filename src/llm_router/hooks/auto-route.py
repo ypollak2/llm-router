@@ -496,7 +496,8 @@ try:
     from llm_router.claude_subscription import is_enabled as _claude_subscription_enabled
 except ImportError:  # llm_router is not importable on this host: the variable alone decides
     def _claude_subscription_enabled() -> bool:
-        return os.environ.get("LLM_ROUTER_CLAUDE_SUBSCRIPTION", "").lower() in ("true", "1", "yes")
+        _v = os.environ.get("LLM_ROUTER_CLAUDE_SUBSCRIPTION", "").strip().lower()
+        return _v in ("1", "t", "true", "y", "yes", "on")  # empty = unset; no login auto-detect here
 
 _CC_MODE = _claude_subscription_enabled()
 

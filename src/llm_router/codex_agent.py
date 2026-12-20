@@ -280,7 +280,9 @@ def _initialize_codex_cache() -> None:
             _CODEX_PLUGIN_AVAILABLE = _check_codex_plugin()
             return
 
-    for path in CODEX_PATHS:
+    for path in [shutil.which("codex"), *CODEX_PATHS]:
+        if not path:
+            continue
         full = os.path.expanduser(path)
         if os.path.isfile(full) and os.access(full, os.X_OK):
             _CODEX_BINARY_PATH = full
@@ -320,7 +322,9 @@ def find_codex_binary() -> str | None:
         if os.path.isfile(full) and os.access(full, os.X_OK):
             return full
 
-    for path in CODEX_PATHS:
+    for path in [shutil.which("codex"), *CODEX_PATHS]:
+        if not path:
+            continue
         full = os.path.expanduser(path)
         if os.path.isfile(full) and os.access(full, os.X_OK):
             return full
