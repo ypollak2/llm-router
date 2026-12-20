@@ -53,3 +53,16 @@ is not `--sha`, the imported `llm_router` is not under `--worktree`, or a baseli
 for a fidelity or stability set. The comparator returns NOT INFORMATIVE if
 `release_evals/PREREG.sha256` is absent or differs from `prereg_sha256` in `PIN.json`.
 The output file also carries a `provenance` object (package path, git sha, item-file hashes).
+
+## Share gate (release step 13b, PR check in CI)
+
+`share_gate.py` replays `tests/fixtures/share_gate/requests.jsonl` (shape only, no text) through the production
+proxy with code defaults and reports the routable served share, the exempt share and the counts per reason.
+
+- Release: `uv run python scripts/release/share_gate.py --check-release` fails when the share is below
+  `docs/measurements/share_baseline.json` minus its `tolerance_pts` (2.0). Record a new baseline with
+  `--write-baseline` only as a deliberate release decision, and commit the file with the release.
+- PR (CI job `share-gate`): `--check-pr --base-ref <sha> --pr-body-file <file>` fails a PR that widens an
+  exemption or moves the share by more than 0.5 points unless the PR body has a line
+  `Share gate: <base>% -> <head>%` within 0.5 of the measured numbers. It prints the line to paste.
+- An empty set or a set with no routable row is a failure, never a pass.

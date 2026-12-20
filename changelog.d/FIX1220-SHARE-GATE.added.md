@@ -1,0 +1,1 @@
+Release gate on the routable served share: `scripts/release/share_gate.py` replays a fixed request set through the production proxy. The release step fails below the recorded baseline minus 2 points, and a PR that widens an exemption or moves the share by more than 0.5 points must state the measured numbers in its body (CI job `share-gate`).
