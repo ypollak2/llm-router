@@ -204,7 +204,7 @@ def execute_tool(name: str, args: dict, project_root: Path) -> str:
                 return f"Error: File not found: {args['path']}"
             # Line range, so a large file can be read in usable pieces instead
             # of being truncated into uselessness.
-            content = _kit.read_text(path, args.get("offset"), args.get("limit"), encoding="utf-8")
+            content = _kit.read_text(path, args.get("offset"), args.get("limit"))
             return _budget.truncate_tool_result(content)
 
         elif name == "write_file":

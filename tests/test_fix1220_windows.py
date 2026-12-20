@@ -181,7 +181,7 @@ def _text_opens_without_encoding(path: Path) -> list[str]:
         func = node.func
         name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
         receiver = ast.unparse(func.value) if isinstance(func, ast.Attribute) else ""
-        if "settings" in receiver:
+        if "settings" in receiver or receiver == "_kit":  # _kit.read_text is not a Path method
             continue
         if name in ("read_text", "write_text") and isinstance(func, ast.Attribute):
             found.append(f"{path.name}:{node.lineno} {name}")

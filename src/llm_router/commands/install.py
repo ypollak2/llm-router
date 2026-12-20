@@ -795,7 +795,7 @@ def claude_plugin_root() -> Path | None:
 
     def _read(path: Path) -> dict:
         try:
-            data = json.loads(path.read_text("utf-8", encoding="utf-8"))
+            data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return {}
         return data if isinstance(data, dict) else {}
@@ -854,7 +854,7 @@ def _settings_hooks_registered() -> bool:
     from llm_router import install_hooks as ih
 
     try:
-        hooks = json.loads(ih.settings_path().read_text("utf-8", encoding="utf-8")).get("hooks") or {}
+        hooks = json.loads(ih.settings_path().read_text(encoding="utf-8")).get("hooks") or {}
     except (OSError, ValueError, AttributeError):
         return False
     return any("llm_router" in s or "llm-router" in s for s in _json_strings(hooks))
