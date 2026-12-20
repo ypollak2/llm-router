@@ -11,11 +11,19 @@ Reads settings.json from $CLAUDE_CONFIG_DIR, else $LLM_ROUTER_CLAUDE_DIR, else ~
 Prints one line per case and a count per shell. Exit 0 only when every case ran.
 A case passes when: the command was spawned, the shell found the script (no "command not
 found", no "is not recognized"), the exit code is 0 (2 is accepted only for the
-Bash-placeholder case, a legitimate deny), there is no Python traceback on stderr, and a
-stdout that starts with "{" is one JSON object.
+Bash-placeholder case, a legitimate deny), there is no Python traceback on stderr, a
+stdout that starts with "{" is one JSON object, and the hook ran (FU1220-WINDOWS-FU: a
+sitecustomize.py on PYTHONPATH writes a marker file when the interpreter finishes a script
+that exists; the statusLine, a bash script, must print something).
+
+Before any case runs, the registration itself is checked: the number of registered hook
+commands must equal the installer's own `_HOOK_DEFS` (read from `llm_router.install_hooks`,
+not hard-coded), each definition must be registered under its event, and a statusLine
+command must be present. A missing one is a failure with no hook run at all.
 
 Usage: python windows_hooks_probe.py [--shells git-bash,cmd,powershell] [--out DIR]
-Python stdlib only; ASCII output only (a Windows console is not UTF-8).
+Needs the llm_router package (the venv the CI job installs). ASCII output only (a Windows
+console is not UTF-8).
 """
 from __future__ import annotations
 
@@ -36,6 +44,20 @@ QA_PROMPT = "what does asyncio.gather do?"
 CODE_PROMPT = "fix the off-by-one in utils.py"
 PLACEHOLDER = "$" + "{" + "LLM_TEXT" + ":?}"
 BASH_OUTPUT = "\n".join(f"-rw-r--r--  1 user  staff  {100 + i}  Dec 18 10:{i:02d} file_{i}.py" for i in range(60))
+# FU1220-WINDOWS-FU: written into a directory on PYTHONPATH, so every Python interpreter a
+# registered command starts loads it before the script. At exit it marks the case if the
+# script file existed (a missing script exits before the hook body runs and leaves no mark).
+SITECUSTOMIZE = """\
+import atexit, os, sys
+
+def _mark():
+    mark = os.environ.get("D4WIN_MARK_FILE")
+    if mark and sys.argv and os.path.isfile(sys.argv[0]):
+        with open(mark, "a", encoding="utf-8") as fh:
+            fh.write(os.path.basename(sys.argv[0]) + "\\n")
+
+atexit.register(_mark)
+"""
 SHELL_ERROR = re.compile(
     r"syntax error near unexpected token|command not found|No such file or directory"
     r"|is not recognized as|CommandNotFoundException|cannot find the path"
@@ -208,6 +230,44 @@ def failed_to_run(rec: dict, case: str) -> str | None:
     return None
 
 
+def script_name(command: str) -> str:
+    """The file name of the script a registered command runs (its last path segment, no quotes)."""
+    return re.split(r"[\\/]", command.rstrip("\"'"))[-1].split()[-1]
+
+
+def verdict(registered: list[dict], hook_defs: list, statusline: str, runs: list[dict]) -> list[str]:
+    """Every reason the registration or a run fails. An empty list is a pass.
+
+    `registered` is `collect(settings)`; `hook_defs` is the installer's `_HOOK_DEFS`
+    (src, dst, event, matcher). `runs` is one dict per case run: shell, event, case, rec (the
+    `run` record), marked (True/False for a hook; None for the statusLine).
+    """
+    problems = []
+    if len(registered) != len(hook_defs):
+        problems.append(f"registered hook commands: {len(registered)}, installer defines {len(hook_defs)}")
+    for _src, dst, event, _matcher in hook_defs:
+        names = [script_name(h["command"]) for h in registered if h["event"] == event]
+        if dst not in names:
+            problems.append(f"{dst} is not registered under {event}")
+    if not statusline:
+        problems.append("no statusLine command registered")
+    for run_ in runs:
+        why = run_problem(run_)
+        if why is not None:
+            problems.append(f"[{run_['shell']}] {run_['event']} {run_['case']}: {why}")
+    return problems
+
+
+def run_problem(run_: dict) -> str | None:
+    """Why one case run fails (the command, the exit code, and the marker or the statusLine output)."""
+    why = failed_to_run(run_["rec"], run_["case"])
+    if why is None and run_["marked"] is False:
+        return "the hook did not run (no marker: the script never reached its interpreter's exit)"
+    if why is None and run_["marked"] is None and not (run_["rec"].get("stdout") or "").strip():
+        return "the statusLine printed nothing"
+    return why
+
+
 def collect(settings: dict) -> list[dict]:
     found = []
     for event, entries in (settings.get("hooks") or {}).items():
@@ -224,13 +284,18 @@ def main() -> int:
     ap.add_argument("--out", default="")
     ap.add_argument("--timeout", type=float, default=180.0)
     args = ap.parse_args()
+    from llm_router.install_hooks import _HOOK_DEFS  # the installer's own definitions, not a copy
+
     settings_file = claude_dir() / "settings.json"
     settings = json.loads(settings_file.read_text(encoding="utf-8-sig"))
     hooks = collect(settings)
+    statusline = (settings.get("statusLine") or {}).get("command") or ""
     say(f"settings: {settings_file}")
-    say(f"registered hook commands: {len(hooks)}")
-    if not hooks:
-        say("FAIL: nothing registered, nothing to check")
+    say(f"registered hook commands: {len(hooks)} (installer defines {len(_HOOK_DEFS)})")
+    structural = verdict(hooks, _HOOK_DEFS, statusline, [])
+    if structural:
+        for problem in structural:
+            say(f"FAIL: {problem}")
         return 1
     work = Path(tempfile.mkdtemp(prefix="d4win-"))
     project = work / "project"
@@ -239,29 +304,40 @@ def main() -> int:
     transcript = work / "transcript.jsonl"
     write_private(transcript, json.dumps({"type": "user", "message": {"role": "user", "content": QA_PROMPT},
                                           "sessionId": "d4win", "cwd": str(project)}) + "\n")
-    env = {**os.environ, "CLAUDE_PROJECT_DIR": str(project)}
-    for key in list(env):
+    marker_dir = work / "markers"
+    marker_dir.mkdir()
+    (work / "sitecustomize").mkdir()
+    write_private(work / "sitecustomize" / "sitecustomize.py", SITECUSTOMIZE)
+    base_env = {**os.environ, "CLAUDE_PROJECT_DIR": str(project)}
+    base_env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(work / "sitecustomize"), os.environ.get("PYTHONPATH", "")]))
+    for key in list(base_env):
         if key in ("CI", "GITHUB_ACTIONS") or key.startswith(("GITHUB_", "ACTIONS_")):
-            env.pop(key)
+            base_env.pop(key)
     cases = []
     for hook in hooks:
         for label, payload in payloads_for(hook["event"], hook["matcher"], project, transcript):
             cases.append((f"{hook['event']}[{hook['matcher']}]", label, hook["command"], payload))
-    status = settings.get("statusLine") or {}
-    if status.get("command"):
-        cases.append(("statusLine", "status", status["command"], status_payload(project, transcript)))
-    say(f"cases per shell: {len(cases)} ({len(cases) - (1 if status.get('command') else 0)} hook cases"
-        f" + {1 if status.get('command') else 0} statusLine)")
-    results, failed_total = [], 0
+    if statusline:
+        cases.append(("statusLine", "status", statusline, status_payload(project, transcript)))
+    say(f"cases per shell: {len(cases)} ({len(cases) - (1 if statusline else 0)} hook cases"
+        f" + {1 if statusline else 0} statusLine)")
+    results, runs, failed_total = [], [], 0
     for shell in [s for s in args.shells.split(",") if s]:
         passed, bad = 0, []
         for event, label, command, payload in cases:
             if event == "statusLine" and shell != "git-bash":
                 continue  # Claude Code runs the statusLine through bash only
+            mark = marker_dir / f"{shell}-{len(runs)}.mark"
+            env = {**base_env, "D4WIN_MARK_FILE": str(mark)}
             rec = run(shell_argv(shell, command), env=env, cwd=project,
                       stdin_bytes=json.dumps(payload).encode("utf-8"), timeout=args.timeout)
-            why = failed_to_run(rec, label)
-            say(f"  [{shell}] {event} {label}: {'PASS' if why is None else 'FAIL ' + why} rc={rec.get('rc')} ms={rec.get('ms')}")
+            marked = None if event == "statusLine" else (
+                mark.exists() and script_name(command) in mark.read_text(encoding="utf-8").split()
+            )
+            runs.append({"shell": shell, "event": event, "case": label, "rec": rec, "marked": marked})
+            why = run_problem(runs[-1])
+            say(f"  [{shell}] {event} {label}: {'PASS' if why is None else 'FAIL ' + why}"
+                f" rc={rec.get('rc')} ms={rec.get('ms')}")
             results.append({"shell": shell, "event": event, "case": label, "ok": why is None, "why": why,
                             "rc": rec.get("rc"), "ms": rec.get("ms"), "command": command,
                             "stdout": (rec.get("stdout") or "")[:1500], "stderr": (rec.get("stderr") or "")[:1500]})
