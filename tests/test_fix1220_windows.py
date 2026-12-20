@@ -227,4 +227,4 @@ def test_windows_command_keeps_quotes_when_there_is_no_short_path(monkeypatch):
     import llm_router.install_hooks as ih
 
     monkeypatch.setattr(ih, "_windows_short_path", lambda p: p)
-    assert ih._quote_command_part("C:\\Program Files\\Python\\python.exe", windows=True) == '"C:/Program Files/Python/python.exe"'
+    assert ih._quote_command_part("C:\\Program Files\\Python\\python.exe", windows=True, shorten=True) == '"C:/Program Files/Python/python.exe"'

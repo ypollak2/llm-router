@@ -66,7 +66,7 @@ _WINDOWS_PART_IS_PLAIN = re.compile(r"[\w@%+=:,./-]+")
 _RUN_HOOK = " run-hook"
 
 
-def _quote_command_part(part: str, windows: bool | None = None) -> str:
+def _quote_command_part(part: str, windows: bool | None = None, *, shorten: bool = False) -> str:
     """One word of a registered command, quoted for the shell the host hands it to.
 
     AUD1218-HOOK-CMD-QUOTING. The commands were written unquoted, so a space in the
@@ -82,8 +82,10 @@ def _quote_command_part(part: str, windows: bool | None = None) -> str:
     form runs in Git Bash and in ``cmd /c``.
 
     PowerShell does not run a command whose FIRST word is quoted (it needs ``& "..."``,
-    which Git Bash and cmd reject). So a part with a space is first replaced by its 8.3
-    short path (``C:/PROGRA~1/...``), which has no space and runs in all three shells.
+    which Git Bash and cmd reject). So the LAUNCHER (``shorten=True``), when its path has a space, gets the 8.3 short form of
+    its directory (``C:/PROGRA~1/.../python.exe``), which has no space and runs in all three
+    shells. The file name stays long, and so does the script path (a quoted script is fine
+    as a later word): the installer finds its own entries again by the script's name.
     Only where the volume has no 8.3 names does the quoted form remain, and then an
     interpreter path with a space still fails in PowerShell (a quoted script path is
     fine). A path that holds ``$``, a backtick or ``%VAR%`` is expanded inside double
@@ -96,7 +98,7 @@ def _quote_command_part(part: str, windows: bool | None = None) -> str:
     part = part.replace("\\", "/")
     if _WINDOWS_PART_IS_PLAIN.fullmatch(part):
         return part
-    short = _windows_short_path(part)
+    short = _windows_short_path(part) if shorten else part
     if short != part and _WINDOWS_SHORT_PART_IS_PLAIN.fullmatch(short):
         return short
     return f'"{part}"'
@@ -106,7 +108,9 @@ _WINDOWS_SHORT_PART_IS_PLAIN = re.compile(r"[\w@%+=:,./~-]+")
 
 
 def _windows_short_path(path: str) -> str:
-    """The 8.3 short form of an existing Windows path with forward slashes, else ``path``.
+    """``path`` with its directory in 8.3 short form and forward slashes, else ``path``.
+
+    Only the directory is shortened; the file name is kept (``python.exe`` stays readable).
 
     A no-op off Windows, for a path that does not exist, and on a volume where 8.3 names
     are switched off (the API then returns the long path unchanged).
@@ -117,10 +121,11 @@ def _windows_short_path(path: str) -> str:
         import ctypes
 
         buf = ctypes.create_unicode_buffer(32768)
-        n = ctypes.windll.kernel32.GetShortPathNameW(path.replace("/", "\\"), buf, len(buf))  # type: ignore[attr-defined]
+        directory, _sep, name = path.replace("\\", "/").rpartition("/")
+        n = ctypes.windll.kernel32.GetShortPathNameW(directory.replace("/", "\\"), buf, len(buf))  # type: ignore[attr-defined]
     except (AttributeError, OSError):
         return path
-    return buf.value.replace("\\", "/") if 0 < n < len(buf) else path
+    return f"{buf.value.replace(chr(92), '/')}/{name}" if 0 < n < len(buf) else path
 
 
 def _hook_command(script: Path | str, *, exe: str | None = None, windows: bool | None = None) -> str:
@@ -135,7 +140,7 @@ def _hook_command(script: Path | str, *, exe: str | None = None, windows: bool |
     suffix = ""
     if launcher.endswith(_RUN_HOOK):
         launcher, suffix = launcher[: -len(_RUN_HOOK)], _RUN_HOOK
-    return f"{_quote_command_part(launcher, windows)}{suffix} {_quote_command_part(str(script), windows)}"
+    return f"{_quote_command_part(launcher, windows, shorten=True)}{suffix} {_quote_command_part(str(script), windows)}"
 
 
 def _statusline_command(script: Path | str, windows: bool | None = None) -> str:
