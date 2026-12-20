@@ -978,7 +978,7 @@ class RouterConfig(BaseSettings):
         # If the user gave an explicit base URL, preserve historical behavior and
         # return the configured names without requiring a live probe in this method.
         # For auto-default localhost, require a successful probe first.
-        if not self._ollama_url_is_explicit and not probe_ollama(effective_url):
+        if not self.ollama_base_url and not probe_ollama(effective_url):
             return []
 
         os.environ.setdefault("OLLAMA_API_BASE", effective_url)
