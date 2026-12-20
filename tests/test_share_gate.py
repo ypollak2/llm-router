@@ -191,6 +191,7 @@ def _widened_src(dest: pathlib.Path) -> pathlib.Path:
     return dest / "src"
 
 
+@pytest.mark.timeout(300)
 def test_pr_gate_end_to_end_on_a_widened_exemption(tmp_path):
     subset = tmp_path / "subset.jsonl"
     subset.write_text("".join(FIXTURE.read_text(encoding="utf-8").splitlines(keepends=True)[:40]), encoding="utf-8")
@@ -216,6 +217,7 @@ def test_pr_gate_end_to_end_on_a_widened_exemption(tmp_path):
     assert check(wrong)[0] == 1
 
 
+@pytest.mark.timeout(300)
 def test_release_mode_end_to_end_against_a_recorded_baseline(tmp_path):
     subset = tmp_path / "subset.jsonl"
     subset.write_text("".join(FIXTURE.read_text(encoding="utf-8").splitlines(keepends=True)[:40]), encoding="utf-8")
