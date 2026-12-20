@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -49,7 +50,9 @@ def _initialize_claude_cache() -> None:
         if os.path.isfile(full) and os.access(full, os.X_OK):
             _CLAUDE_BINARY_PATH = full
             return
-    for path in CLAUDE_PATHS:
+    for path in [shutil.which("claude"), *CLAUDE_PATHS]:
+        if not path:
+            continue
         full = os.path.expanduser(path)
         if os.path.isfile(full) and os.access(full, os.X_OK):
             _CLAUDE_BINARY_PATH = full
@@ -63,7 +66,9 @@ def find_claude_binary() -> str | None:
         full = os.path.expanduser(env_path)
         if os.path.isfile(full) and os.access(full, os.X_OK):
             return full
-    for path in CLAUDE_PATHS:
+    for path in [shutil.which("claude"), *CLAUDE_PATHS]:
+        if not path:
+            continue
         full = os.path.expanduser(path)
         if os.path.isfile(full) and os.access(full, os.X_OK):
             return full

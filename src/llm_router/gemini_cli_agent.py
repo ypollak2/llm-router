@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shutil
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -70,7 +71,9 @@ def _initialize_gemini_cache() -> None:
             _GEMINI_BINARY_PATH = full
             return
 
-    for path in GEMINI_PATHS:
+    for path in [shutil.which("gemini"), *GEMINI_PATHS]:
+        if not path:
+            continue
         full = os.path.expanduser(path)
         if os.path.isfile(full) and os.access(full, os.X_OK):
             _GEMINI_BINARY_PATH = full
@@ -96,7 +99,9 @@ def find_gemini_binary() -> str | None:
         if os.path.isfile(full) and os.access(full, os.X_OK):
             return full
 
-    for path in GEMINI_PATHS:
+    for path in [shutil.which("gemini"), *GEMINI_PATHS]:
+        if not path:
+            continue
         full = os.path.expanduser(path)
         if os.path.isfile(full) and os.access(full, os.X_OK):
             return full

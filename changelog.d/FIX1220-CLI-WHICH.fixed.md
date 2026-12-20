@@ -1,0 +1,1 @@
+The codex, claude and gemini CLIs are now found on PATH first (nvm/npm installs), and a Codex that is installed but logged out shows as `codex (logged out)` in the seat banner, install and doctor instead of `codex=none`.

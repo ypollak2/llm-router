@@ -104,6 +104,12 @@ class Seat:
     def present(self) -> bool:
         return self.kind is not None and self.kind != "api-key"
 
+    @property
+    def logged_out(self) -> bool:
+        """The CLI is installed and its own probe said "not logged in" (not a failed probe)."""
+        return (self.kind is None and self.status == "installed_not_connected"
+                and "not logged in" in self.reason.lower())
+
     def label(self) -> str:
         if self.kind is None:
             return "none"
@@ -178,7 +184,10 @@ class Seats:
         marked "(carried)": saved as connected, though this process could not see it."""
         def one(name: str) -> str:
             mark = " (carried)" if name in carried else ""
-            return f"{name}={getattr(self, name).label()}{mark}"
+            seat = getattr(self, name)
+            if seat.logged_out:
+                return f"{name} (logged out){mark}"
+            return f"{name}={seat.label()}{mark}"
         return " · ".join(one(n) for n in ("claude", "codex", "gemini", "ollama"))
 
     def to_dict(self) -> dict:
