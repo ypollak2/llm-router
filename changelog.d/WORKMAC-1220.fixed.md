@@ -1,1 +1,0 @@
-Ollama on `OLLAMA_BASE_URL`, `OLLAMA_HOST` or any port other than 11434 is now found by the seat probe and the resource map, so a Q&A turn is held and served by it; a hint no longer names a model the machine cannot reach, and a code turn is not held when nothing cheap is reachable.

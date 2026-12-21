@@ -12,6 +12,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [16.7.2] - 2026-12-21
+
+### Added
+- Release gate on the routable served share: `scripts/release/share_gate.py` replays a fixed request set through the production proxy (code defaults plus an empty `session_kind_overrides.json`, as `llm-router install` writes it after PR #1090). The release step fails when the share falls below the recorded baseline by any served row (tolerance 0, deterministic) or when the fixture differs from the baseline's, and a PR that widens an exemption or moves the share by more than 0.5 points must state the measured numbers in its body (CI job `share-gate`).
+
+### Changed
+- Session start no longer runs `ollama serve`: it only reports when Ollama does not answer at the resolved URL, and shows the install offer when no `ollama` binary is on PATH.
+
+### Fixed
+- The codex, claude and gemini CLIs are now found on PATH first (nvm/npm installs), and a Codex that is installed but logged out shows as `codex (logged out)` in the seat banner, install and doctor instead of `codex=none`.
+- A machine with a Claude login (`oauthAccount` in `.claude.json`) and no `ANTHROPIC_API_KEY` now runs in subscription mode when `LLM_ROUTER_CLAUDE_SUBSCRIPTION` is unset (an explicit value still wins; an empty or blank value now counts as unset, which is the one deliberate change; truthy words are `1/t/true/y/yes/on`, as `RouterConfig` accepts), and `llm-router install` creates an empty `session_kind_overrides.json` so a fresh proxy no longer refuses every session as `exempt_session` (`missing`).
+- Ollama discovery now reads `OLLAMA_BASE_URL`, `OLLAMA_URL` and `OLLAMA_HOST` in Ollama's own `host:port` form, and config and discovery ask the same daemon; a single installed model is the local model with no env flag.
+- Windows follow-ups to #1086: a hook registered with a quoted spaced launcher is re-registered with the short launcher, and `install --check` reports it; the windows-hooks probe fails when the registration differs from the installer's hook list, when the statusLine is missing, or when a hook did not run; the install manifest reads and writes rules and config text as UTF-8 on uninstall too; the retry claim for model discovery is locked on Windows.
+- Windows: modules no longer import fcntl, pwd, resource, termios or tty without a guard; text files and console output no longer depend on the machine's code page; a hook command whose interpreter path holds a space now uses the 8.3 short path so PowerShell can run it; a permanent `windows-hooks` CI job installs for real and runs every registered hook in Git Bash, cmd and PowerShell.
+- Ollama on `OLLAMA_BASE_URL`, `OLLAMA_HOST` or any port other than 11434 is now found by the seat probe and the resource map, so a Q&A turn is held and served by it; a hint no longer names a model the machine cannot reach, and a code turn is not held when nothing cheap is reachable.
+
 ## [16.7.1] - 2026-12-19
 
 ### Changed
