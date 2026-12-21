@@ -375,7 +375,9 @@ def _claude_subscription() -> bool:
             return bool(cfg.get_config().llm_router_claude_subscription)
         except Exception as exc:  # noqa: BLE001 - fall back to the variable the hooks read
             failopen.record("CHZ-FO-USER-RULES-READ", exc)
-    return os.environ.get("LLM_ROUTER_CLAUDE_SUBSCRIPTION", "").strip().lower() in ("1", "true", "yes")
+    from llm_router import claude_subscription
+
+    return claude_subscription.is_enabled()
 
 
 def _compat_base_is_loopback() -> bool:

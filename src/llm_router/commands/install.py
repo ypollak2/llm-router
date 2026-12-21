@@ -1070,6 +1070,14 @@ def run_full(interactive: bool = True, flags: list[str] | None = None, *,
     except Exception as e:  # noqa: BLE001 -- see above
         print(_warn(f"Claude subscription setup failed: {e}"))
 
+    try:
+        from llm_router import session_kind
+        session_kind.ensure_overrides_file()
+    except OSError as exc:
+        from llm_router import failopen
+        failopen.record("CHZ-FO-INSTALL-OVERRIDES-SEED", exc)
+        print(_warn(f"could not create session_kind_overrides.json: {exc} — the proxy refuses every session until it exists"))
+
     _daily_schedule_step(interactive=interactive, flags=flags, schedule=schedule)
 
     failed = sorted(h for h, row in rows.items() if row["status"] == "error")

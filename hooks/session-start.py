@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# llm_router-hook-version: 54
+# llm_router-hook-version: 55
 """SessionStart hook — inject routing banner, check Ollama, refresh Claude usage.
 
 Fires once when a new Claude Code session begins. Four jobs:
@@ -194,7 +194,14 @@ def _load_dotenv(load_into: "dict[str, str] | None" = None) -> None:
 
 _load_dotenv()
 
-_CC_MODE = os.environ.get("LLM_ROUTER_CLAUDE_SUBSCRIPTION", "").lower() in ("true", "1", "yes")
+try:
+    from llm_router.claude_subscription import is_enabled as _claude_subscription_enabled
+except ImportError:  # llm_router is not importable on this host: the variable alone decides
+    def _claude_subscription_enabled() -> bool:
+        _v = os.environ.get("LLM_ROUTER_CLAUDE_SUBSCRIPTION", "").strip().lower()
+        return _v in ("1", "t", "true", "y", "yes", "on")  # empty = unset; no login auto-detect here
+
+_CC_MODE = _claude_subscription_enabled()
 
 # chz-surface-ok: names resolved at render time by _localize_banner()
 BANNER_ZERO_CLAUDE = """

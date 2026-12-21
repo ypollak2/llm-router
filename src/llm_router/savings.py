@@ -416,10 +416,9 @@ def under_subscription() -> bool:
     a second env-var read here would be the same drift twenty independent
     baseline computations already produced once, see the module docstring).
     """
-    import os
+    from llm_router import claude_subscription
 
-    raw = os.environ.get("LLM_ROUTER_CLAUDE_SUBSCRIPTION", "").strip().lower()
-    return raw in {"1", "true", "yes", "on"}
+    return claude_subscription.is_enabled()
 
 
 def _baseline_model() -> str:

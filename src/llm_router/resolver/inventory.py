@@ -240,13 +240,9 @@ def _claude_oauth_present() -> bool:
     stored or logged, only whether it exists at all -- the second-strongest
     signal when ``claude auth status`` is unavailable (CLAUDE-AUTH-01).
     """
-    from llm_router.install_hooks import claude_json_path
+    from llm_router import claude_subscription
 
-    try:
-        data = json.loads(claude_json_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return False
-    return isinstance(data, dict) and "oauthAccount" in data
+    return claude_subscription.oauth_account_present()
 
 
 def _find_codex() -> str | None:

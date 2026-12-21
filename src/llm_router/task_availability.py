@@ -69,7 +69,6 @@ FALLBACK = "F6_NO_PROVIDER_FALLBACK"
 NO_PROVIDER = "F6_NO_PROVIDER_NO_DIRECTIVE"
 
 _KEY_RE = re.compile(r"^([A-Z0-9]+)_API_KEY$")
-_TRUTHY = ("1", "true", "yes", "on")
 # Router-injected subprocess providers for these tasks (router.py: Codex / Gemini CLI
 # injection, `_codex_eligible_tasks` / `_gemini_eligible_tasks`).
 _INJECTED = frozenset({"codex", "gemini_cli"})
@@ -96,7 +95,9 @@ def available_providers() -> frozenset[str] | None:
     if data is None:
         return None
     names = _env_names()
-    claude_sub = names.get("LLM_ROUTER_CLAUDE_SUBSCRIPTION", "").strip().lower() in _TRUTHY
+    from llm_router import claude_subscription
+
+    claude_sub = claude_subscription.is_enabled(names)
     found: set[str] = set()
     for row in data.get("resources") or ():
         if not isinstance(row, dict) or row.get("status") != "connected":
