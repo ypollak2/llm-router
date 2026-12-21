@@ -38,7 +38,7 @@ status: fixed in this change
   install, verify, status or hook path) and user-facing strings that still say `~/.claude`.
 - **Test.** `tests/test_aud1218_claude_config_dir.py`: with `CLAUDE_CONFIG_DIR=<tmp>/cfg` and
   `HOME=<tmp>/home` the real `install()` writes `settings.json`, the hooks, the rules and
-  `.claude.json` into `<tmp>/cfg` and creates nothing under `<tmp>/home/.claude`; the
+  `.claude.json` into `<tmp>/cfg` and creates nothing under `~/.claude`; the
   `auto-route.py` hook, run as a process, finds the installed hook in `<tmp>/cfg/hooks`; the
   `cc-usage-track.py` hook reads an agent definition from `<tmp>/cfg/agents`; the sandbox still
   wins over the variable.
