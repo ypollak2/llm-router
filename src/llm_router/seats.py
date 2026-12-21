@@ -563,10 +563,29 @@ def _detect_copilot(runner: Runner, home: Path, which: Callable[[str], str | Non
     return Seat(reason="no gh copilot, hosts.json or VS Code extension")
 
 
+_OLLAMA_URL_VARS = ("LLM_ROUTER_OLLAMA_URL", "OLLAMA_BASE_URL", "OLLAMA_URL")
+
+
+def ollama_url_from_env(env: dict) -> str | None:
+    """The default daemon's endpoint, in ``config.resolve_ollama_url`` order minus the separate main-model server
+    (``LLM_ROUTER_LOCAL_MODEL_URL``), read from ``env``; None when none is set.
+
+    The seat probe used to read ``OLLAMA_URL`` only, so Ollama on ``OLLAMA_HOST``/``OLLAMA_BASE_URL`` or any
+    port but 11434 was "installed, not connected" and the resource map left it out of every chain."""
+    for name in _OLLAMA_URL_VARS:
+        if str(env.get(name) or "").strip():
+            return str(env[name]).strip().rstrip("/")
+    host = str(env.get("OLLAMA_HOST") or "").strip()
+    if host:
+        from llm_router.config import _client_url_from_ollama_host
+        return _client_url_from_ollama_host(host).rstrip("/")
+    return None
+
+
 def _detect_ollama(env: dict, timeout: float, opener=urllib.request.urlopen,
                    which: Callable[[str], str | None] | None = None) -> Seat:
     which = which or find_cli
-    url = env.get("OLLAMA_URL") or "http://localhost:11434"
+    url = ollama_url_from_env(env) or "http://localhost:11434"
     try:
         req = urllib.request.Request(f"{url}/api/tags", method="GET")
         with opener(req, timeout=timeout) as resp:

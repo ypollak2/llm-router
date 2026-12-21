@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# llm_router-hook-version: 88
+# llm_router-hook-version: 89
 """UserPromptSubmit hook — scoring classifier with Ollama + API fallback chain.
 
 Classification chain (stops at first success):
@@ -247,7 +247,7 @@ def route_call(logical: str, *args: str) -> str:
 # Cursor/Windsurf/Codex never start the MCP server so check_and_update_hooks()
 # never fires. This check emits a stderr warning when the installed hook is
 # older than the bundled one. The user sees it in their IDE's output panel.
-_THIS_VERSION_LINE = "# llm_router-hook-version: 88"
+_THIS_VERSION_LINE = "# llm_router-hook-version: 89"
 try:
     _PKG_HOOK = Path(__file__).resolve()
     _INSTALLED_HOOK = Path.home() / ".claude" / "hooks" / "llm_router-auto-route.py"
@@ -5961,7 +5961,17 @@ def main() -> None:
 
     # Get selected model for tracking and indicator enhancement
     selected_model, provider = _get_selected_model(task_type, complexity)
-    
+    # Never name a model this machine cannot reach (WORKMAC-1220: "-> minimax/MiniMax-Text-01" on a machine
+    # with Ollama and a Claude seat only). An unknown availability map leaves the name as it was.
+    try:
+        from llm_router import task_availability as _ta_sel
+        _avail_sel = _ta_sel.available_providers()
+        if _avail_sel is not None and provider != "unknown" and provider not in _avail_sel:
+            selected_model, provider = "unknown", "unknown"
+    except Exception as _exc:  # noqa: BLE001 -- fail open: the name stays
+        from llm_router import failopen as _fo
+        _fo.record("LR-FO-HOOK-SELECTED-REACHABLE", _exc)
+
     # Log routing decision for later evaluation. Logging is already pinned to
     # stderr by _init_hook_logging() (audit §2.1), so no stdout guard is needed.
     try:
@@ -6970,10 +6980,15 @@ def main() -> None:
         # WRAPUP-1219: a Q&A turn is held only when the fresh resource map shows a cheap
         # (non-Claude) backend that can serve it. An unknown or stale map, or a Claude
         # subscription alone, names the route as advice and holds nothing.
-        if not _hold_exempt and _qa_task:
+        # WORKMAC-1220: a code turn is held on the same condition (it was held with Codex absent and
+        # nothing else cheap reachable: the 3 holds in 55 prompts on the work Mac).
+        if not _hold_exempt and (_qa_task or task_type == "code"):
             try:
                 from llm_router import task_availability as _ta_hold
-                if not _ta_hold.cheap_servable(task_type):
+                # A code turn is exempt only on a fresh map that shows nothing cheap; an unknown map keeps
+                # the hold it always had (code is not a Q&A turn, whose rule is the stricter one above).
+                if not _ta_hold.cheap_servable(task_type) and (
+                        _qa_task or _ta_hold.available_providers() is not None):
                     _hold_exempt = "no_cheap_backend"
             except Exception as _exc:  # noqa: BLE001 -- fail open: no hold
                 from llm_router import failopen as _fo
@@ -6981,7 +6996,7 @@ def main() -> None:
                 _hold_exempt = "no_cheap_backend"
         if _hold_exempt:
             write_pending = False
-            _sel = f" → 🧠 {selected_model}" if selected_model else ""
+            _sel = f" → 🧠 {selected_model}" if selected_model and selected_model != "unknown" else ""
             directive = (
                 f"⚡ ROUTE (advisory, nothing held): {task_type}/{complexity} → try {tool_disp}"
                 f"{_sel} [via {method}] — {_hold_exempt.replace('_', ' ')}; answer it directly."
