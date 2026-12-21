@@ -23,7 +23,7 @@ import urllib.request
 from pathlib import Path
 from typing import Literal
 
-from pydantic import AliasChoices, Field, PrivateAttr, field_validator
+from pydantic import AliasChoices, Field, PrivateAttr, field_validator, model_validator
 from pydantic_settings import BaseSettings, DotEnvSettingsSource
 
 from llm_router.paths import state_path
@@ -337,6 +337,16 @@ class RouterConfig(BaseSettings):
     # The router's job in this mode is to route tasks to non-Claude alternatives
     # (Codex, Ollama, Gemini, GPT-4o, Perplexity, etc.) to save your Claude quota.
     llm_router_claude_subscription: bool = False
+
+    @model_validator(mode="after")
+    def _claude_subscription_from_login(self) -> "RouterConfig":
+        """Unset + a Claude login and no API key = subscription mode (an explicit value wins)."""
+        if "llm_router_claude_subscription" not in self.model_fields_set:
+            from llm_router import claude_subscription
+
+            if claude_subscription.login_autodetected(api_key=self.anthropic_api_key):
+                self.llm_router_claude_subscription = True
+        return self
 
     # ── Claude offload pressure cap ──
     # Max COMBINED Claude subscription pressure (5h session + weekly, from

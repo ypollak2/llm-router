@@ -69,19 +69,26 @@ def _run_setup() -> None:
 
     # ── Step 1: Claude Code subscription ──────────────────────────────────────
     print(_bold("Step 1: Subscription mode"))
-    cc_mode = os.getenv("LLM_ROUTER_CLAUDE_SUBSCRIPTION", "")
+    from llm_router import claude_subscription
+
+    cc_on = claude_subscription.is_enabled()
+    cc_detected = cc_on and claude_subscription.login_autodetected()
     gemini_mode = os.getenv("LLM_ROUTER_GEMINI_SUBSCRIPTION", "")
-    
+
     enable_cc = False
-    if cc_mode.lower() in ("true", "1", "yes"):
-        print(_ok("LLM_ROUTER_CLAUDE_SUBSCRIPTION is already set — Claude models routed via subscription."))
+    write_cc = False
+    if cc_detected:
+        print(_ok("Claude subscription mode detected from your Claude login — nothing to write."))
         enable_cc = True
+    elif cc_on:
+        print(_ok("LLM_ROUTER_CLAUDE_SUBSCRIPTION is already set — Claude models routed via subscription."))
+        enable_cc = write_cc = True
     else:
         ans = input("  Do you have a Claude Code subscription (Pro/Max)? [Y/n]: ").strip().lower()
-        enable_cc = ans in ("", "y", "yes")
+        enable_cc = write_cc = ans in ("", "y", "yes")
         if enable_cc:
             print(_green("  ✓ Claude subscription mode enabled."))
-    
+
     enable_gemini = False
     if gemini_mode.lower() in ("true", "1", "yes"):
         print(_ok("LLM_ROUTER_GEMINI_SUBSCRIPTION is already set — Gemini models routed via local CLI."))
@@ -96,7 +103,7 @@ def _run_setup() -> None:
     print(f"\n{_bold('Step 2: External providers')}  (all optional — skip with Enter)\n")
 
     new_keys: dict[str, str] = {}
-    if enable_cc:
+    if write_cc:
         new_keys["LLM_ROUTER_CLAUDE_SUBSCRIPTION"] = "true"
     if enable_gemini:
         new_keys["LLM_ROUTER_GEMINI_SUBSCRIPTION"] = "true"

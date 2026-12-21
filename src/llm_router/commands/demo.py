@@ -197,7 +197,9 @@ def _run_demo() -> None:
     using_real = bool(real_rows)
 
     # Fallback static examples — 3 focused cases showing cost savings
-    cc_mode = os.getenv("LLM_ROUTER_CLAUDE_SUBSCRIPTION", "").lower() in ("true", "1", "yes")
+    from llm_router import claude_subscription
+
+    cc_mode = claude_subscription.is_enabled()
     gemini_mode = os.getenv("LLM_ROUTER_GEMINI_SUBSCRIPTION", "").lower() in ("true", "1", "yes")
     has_perplexity = bool(os.getenv("PERPLEXITY_API_KEY"))
     has_openai     = bool(os.getenv("OPENAI_API_KEY"))

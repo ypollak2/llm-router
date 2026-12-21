@@ -13,7 +13,6 @@ from __future__ import annotations
 
 from llm_router.provider_classes import SQL_REAL_DECISION
 
-import os
 
 from mcp.server.mcpserver import Context
 
@@ -402,7 +401,9 @@ async def llm_savings_dashboard(
     overhead = await _query_classifier_overhead(since_sql)
 
     # Detect subscription mode
-    is_subscription = os.getenv("LLM_ROUTER_CLAUDE_SUBSCRIPTION", "").lower() in ("true", "1", "yes")
+    from llm_router import claude_subscription
+
+    is_subscription = claude_subscription.is_enabled()
 
     if not daily and not breakdown:
         return plain_unless_color(

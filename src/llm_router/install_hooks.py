@@ -1837,7 +1837,9 @@ def check_api_keys() -> list[str]:
     should know the fallback chain will be limited).
     """
     lines: list[str] = []
-    subscription_on = os.environ.get(_SUBSCRIPTION_VAR, "").lower() in ("1", "true", "yes")
+    from llm_router import claude_subscription
+
+    subscription_on = claude_subscription.is_enabled()
     gemini_subscription_on = os.environ.get("LLM_ROUTER_GEMINI_SUBSCRIPTION", "").lower() in ("1", "true", "yes")
 
     found: list[str] = []

@@ -1759,11 +1759,9 @@ def _run_doctor(host: Optional[str] = None, fix: bool = False) -> tuple[int, lis
     # and the file is absent, the statusline shows the user nothing and doctor
     # used to still print "all checks passed" — a check that misses the thing the
     # user is looking at is worse than no check (task 15).
-    _subscription_on = os.environ.get("LLM_ROUTER_CLAUDE_SUBSCRIPTION", "").lower() in {
-        "1",
-        "true",
-        "yes",
-    }
+    from llm_router import claude_subscription
+
+    _subscription_on = claude_subscription.is_enabled()
     if not usage_path.exists():
         _msg = (
             f"usage.json not found — quota will render as unmeasured. "
