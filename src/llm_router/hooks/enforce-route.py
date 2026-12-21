@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# llm_router-hook-version: 30
+# llm_router-hook-version: 31
 """PreToolUse[*] hook — enforce routing compliance.
 
 When auto-route.py issues a ⚡ MANDATORY ROUTE directive, it writes a
@@ -1689,11 +1689,12 @@ def _main() -> None:
     # (without auto-route.py present) continue to work normally.
     if pending is None:
         try:
-            _hooks_dir = Path.home() / ".claude" / "hooks"
+            # AUD1218-CLAUDE-CONFIG-DIR: Claude Code reads $CLAUDE_CONFIG_DIR instead of ~/.claude when it is set.
+            _hooks_dir = Path(os.environ.get("CLAUDE_CONFIG_DIR", "").strip() or Path.home() / ".claude") / "hooks"
             _auto_route_hook = _hooks_dir / "llm_router-auto-route.py"
             if not _auto_route_hook.exists():
                 print(
-                    "⚠️  LLM Router: auto-route.py hook is missing from ~/.claude/hooks/. "
+                    f"⚠️  LLM Router: auto-route.py hook is missing from {_hooks_dir}. "
                     "Routing is inactive — run `llm-router install` to restore it.",
                     file=sys.stderr,
                 )

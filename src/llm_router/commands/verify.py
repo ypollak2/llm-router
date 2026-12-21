@@ -56,7 +56,6 @@ import os
 import sqlite3
 import urllib.request
 from datetime import datetime
-from pathlib import Path
 from typing import Optional
 
 from llm_router.terminal_style import (
@@ -204,7 +203,7 @@ def check_hooks() -> tuple[bool, list[str]]:
     Returns:
         (all_ok, messages)
     """
-    hooks_dir = Path.home() / ".claude" / "hooks"
+    hooks_dir = paths.claude_config_dir() / "hooks"  # AUD1218-CLAUDE-CONFIG-DIR
     messages = []
     all_ok = True
 

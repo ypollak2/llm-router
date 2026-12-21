@@ -309,6 +309,9 @@ def _isolate_user_home(tmp_path_factory, monkeypatch):
     # A developer's own CODEX_HOME would send `codex_meter` (the D-373 reserve) to read their real rollouts: unset, Codex's
     # directory is `~/.codex` under the per-test HOME above. A test that needs one sets it itself.
     monkeypatch.delenv("CODEX_HOME", raising=False)
+    # Same for CLAUDE_CONFIG_DIR (AUD1218-CLAUDE-CONFIG-DIR): the code under test now follows it, so a developer's own
+    # value would point tests at their real Claude config. Unset, the directory is `~/.claude` under the per-test HOME.
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
 
 
 @pytest.fixture(autouse=True)

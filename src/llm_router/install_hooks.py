@@ -175,7 +175,11 @@ def claude_dir() -> Path:
     2. ``LLM_ROUTER_HOME`` — if the process declared itself sandboxed for state,
        it is sandboxed for host config too. A safety mechanism that covers some
        of the writes is the kind that gets relied on and then surprises someone.
-    3. ``~/.claude`` — the real thing.
+    3. ``CLAUDE_CONFIG_DIR`` — the directory Claude Code itself reads when the
+       user set one (AUD1218-CLAUDE-CONFIG-DIR: an install into ``~/.claude`` on
+       such a machine reported success and was never read). Behind the sandbox
+       on purpose: a sandboxed run on a machine that sets it must not escape.
+    4. ``~/.claude`` — the default.
     """
     patched = globals().get("_CLAUDE_DIR")
     if isinstance(patched, Path):
@@ -186,7 +190,7 @@ def claude_dir() -> Path:
     from llm_router import paths as _paths
     if _paths.is_isolated():
         return _paths.state_path("claude-home")
-    return Path.home() / ".claude"
+    return _paths.claude_config_dir()
 
 
 #: Access-time resolution for the four names this module has always exported.
@@ -242,12 +246,21 @@ def claude_json_path() -> Path:
     Same resolution order as `claude_dir()`, deliberately: a sandbox that covers
     some of the writes is the kind that gets relied on and then surprises
     someone.
+
+    AUD1218-CLAUDE-CONFIG-DIR: with ``CLAUDE_CONFIG_DIR`` set, Claude Code keeps
+    this file INSIDE that directory (measured on 2.1.339, also when the variable
+    names ``~/.claude`` itself); it is a sibling of ``~/.claude`` only when the
+    variable is unset or empty.
     """
     patched = _override("_CLAUDE_JSON_PATH")
     if patched is not None:
         return patched
     base = _sandbox_claude_dir()
-    return (base.parent / ".claude.json") if base else (Path.home() / ".claude.json")
+    if base:
+        return base.parent / ".claude.json"
+    if os.environ.get("CLAUDE_CONFIG_DIR", "").strip():
+        return paths.claude_config_dir() / ".claude.json"
+    return Path.home() / ".claude.json"
 
 
 def _sandbox_claude_dir() -> Path | None:
@@ -749,7 +762,10 @@ def check_and_update_hooks() -> list[str]:
     """
     updates: list[str] = []
     updates.extend(_sync_hook_support_files())
-    settings = _load_settings()
+    try:
+        settings = _load_settings()
+    except SettingsUnreadable:
+        settings = {}  # read-only here (legacy-alias lookup); this function never saves settings
     for src_name, dst_name, _event, _matcher in _HOOK_DEFS:
         src = _HOOKS_SRC / src_name
         dst = hooks_dst() / dst_name
@@ -1257,14 +1273,44 @@ _CLAW_CODE_HOOK_DEFS = [
 ]
 
 
+class SettingsUnreadable(Exception):
+    """An existing Claude settings file that cannot be read as a JSON object.
+
+    AUD1218-SETTINGS-ENCODING. ``str()`` of it is the one plain line a command
+    prints before it exits non-zero: the file, the error, and what to do.
+    """
+
+    def __init__(self, path: Path, error: object) -> None:
+        self.path = path
+        self.error = error
+        super().__init__(
+            f"llm-router: cannot read {path}: {error}. Nothing was changed. "
+            "The file must be UTF-8 JSON with an object at the top level: "
+            "fix it or move it aside, then run the command again."
+        )
+
+
 def _load_settings() -> dict:
-    """Load ~/.claude/settings.json or return empty dict."""
-    if settings_path().exists():
-        try:
-            return json.loads(settings_path().read_text())
-        except (json.JSONDecodeError, OSError):
-            pass
-    return {}
+    """Claude's settings.json as a dict; ``{}`` when the file is missing or empty.
+
+    AUD1218-SETTINGS-ENCODING. The file is read as UTF-8 with an optional BOM,
+    never in the machine's default encoding (cp1252 on Western Windows turned
+    ``José`` into ``JosÃ©``). An existing file that does not decode or parse
+    raises ``SettingsUnreadable``: this used to return ``{}``, and the caller
+    then saved a file holding only llm_router's own entries over the user's
+    settings (a UTF-8 BOM was enough to get there).
+    """
+    path = settings_path()
+    if not path.exists():
+        return {}
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+        data = json.loads(text) if text.strip() else {}
+    except (OSError, ValueError) as exc:  # ValueError: JSONDecodeError and UnicodeDecodeError
+        raise SettingsUnreadable(path, exc) from exc
+    if not isinstance(data, dict):
+        raise SettingsUnreadable(path, f"the top level is a JSON {type(data).__name__}, not an object")
+    return data
 
 
 def _save_settings(settings: dict) -> None:
@@ -1275,14 +1321,18 @@ def _save_settings(settings: dict) -> None:
     then overwritten and lost with no backup. Before overwriting, if the current
     file exists and does NOT parse as JSON, copy it to a timestamped ``.bak`` so
     the user can recover it. The write itself is atomic (tmp + os.replace).
+
+    AUD1218-SETTINGS-ENCODING: ``_load_settings`` now raises on such a file, so
+    the backup branch is only reached by a caller that saves without loading.
+    The file is written as UTF-8, whatever the machine's default encoding is.
     """
     import time
 
     settings_path().parent.mkdir(parents=True, exist_ok=True)
     if settings_path().exists():
         try:
-            json.loads(settings_path().read_text())
-        except (json.JSONDecodeError, OSError):
+            json.loads(settings_path().read_text(encoding="utf-8-sig"))
+        except (ValueError, OSError):
             try:
                 backup = settings_path().with_name(
                     f"settings.json.corrupt.{int(time.time())}.bak"
@@ -1291,7 +1341,7 @@ def _save_settings(settings: dict) -> None:
             except OSError:
                 pass
     tmp = settings_path().with_name("settings.json.tmp")
-    tmp.write_text(json.dumps(settings, indent=2) + "\n")
+    tmp.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
     os.replace(tmp, settings_path())
 
 
@@ -1678,7 +1728,7 @@ def _install_claude_code_cli(mcp_entry: dict) -> list[str]:
                 stdin=_sp.DEVNULL,  # P212-4: never read the MCP stdio stream
             )
             if result.returncode == 0:
-                return ["Registered llm_router MCP server in ~/.claude.json (via claude mcp add)"]
+                return [f"Registered llm_router MCP server in {_CLAUDE_JSON_PATH} (via claude mcp add)"]
         except Exception:
             pass  # fall through to direct JSON approach
 
@@ -1691,12 +1741,17 @@ def _install_claude_code_cli(mcp_entry: dict) -> list[str]:
         _preexisting = _CLAUDE_JSON_PATH.exists()
         if _preexisting:
             try:
-                data = json.loads(_CLAUDE_JSON_PATH.read_text(encoding="utf-8"))
-            except (json.JSONDecodeError, OSError):
-                pass
+                data = json.loads(_CLAUDE_JSON_PATH.read_text(encoding="utf-8-sig"))
+                if not isinstance(data, dict):
+                    raise ValueError("the top level is not a JSON object")
+            except (ValueError, OSError) as exc:
+                # AUD1218-SETTINGS-ENCODING: this file holds all of Claude Code's own
+                # state. One we cannot read (a BOM was enough) used to be replaced by
+                # a file holding only this entry, with no backup. Leave it alone.
+                return [f"WARNING: could not register MCP in {_CLAUDE_JSON_PATH}: {exc} (file left unchanged)"]
         servers = data.setdefault("mcpServers", {})
         if "llm_router" in servers:
-            return ["MCP server already in ~/.claude.json: llm_router"]
+            return [f"MCP server already in {_CLAUDE_JSON_PATH}: llm_router"]
         servers["llm_router"] = mcp_entry
         _CLAUDE_JSON_PATH.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
         if not _preexisting:
@@ -1705,9 +1760,9 @@ def _install_claude_code_cli(mcp_entry: dict) -> list[str]:
                 _im.record("created_file", _CLAUDE_JSON_PATH)
             except Exception:
                 pass  # a manifest write must never break install
-        return ["Registered llm_router MCP server in ~/.claude.json (direct merge)"]
+        return [f"Registered llm_router MCP server in {_CLAUDE_JSON_PATH} (direct merge)"]
     except OSError as e:
-        return [f"WARNING: could not register MCP in ~/.claude.json: {e}"]
+        return [f"WARNING: could not register MCP in {_CLAUDE_JSON_PATH}: {e}"]
 
 
 def _uninstall_claude_code_cli() -> list[str]:
@@ -1722,14 +1777,14 @@ def _uninstall_claude_code_cli() -> list[str]:
                 capture_output=True, text=True, timeout=10,
             )
             if result.returncode == 0:
-                return ["Removed llm_router from ~/.claude.json (via claude mcp remove)"]
+                return [f"Removed llm_router from {_CLAUDE_JSON_PATH} (via claude mcp remove)"]
         except Exception:
             pass
 
     try:
         if not _CLAUDE_JSON_PATH.exists():
             return []
-        data = json.loads(_CLAUDE_JSON_PATH.read_text(encoding="utf-8"))
+        data = json.loads(_CLAUDE_JSON_PATH.read_text(encoding="utf-8-sig"))
         if "llm_router" not in data.get("mcpServers", {}):
             return []
         del data["mcpServers"]["llm_router"]
@@ -1744,7 +1799,7 @@ def _uninstall_claude_code_cli() -> list[str]:
                 _CLAUDE_JSON_PATH.unlink()
                 return [f"Removed {_CLAUDE_JSON_PATH} (created by install)"]
         _CLAUDE_JSON_PATH.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-        return ["Removed llm_router from ~/.claude.json"]
+        return [f"Removed llm_router from {_CLAUDE_JSON_PATH}"]
     except OSError:
         return []
 
@@ -1884,6 +1939,13 @@ def install(force: bool = False, via_plugin: bool = False) -> list[str]:
             fires twice. Rules, statusline and the rest are installed as usual.
     """
     actions: list[str] = []
+
+    # AUD1218-SETTINGS-ENCODING: an existing settings.json that does not decode
+    # or parse stops the install here, before the first write (raises
+    # SettingsUnreadable). It used to be replaced by llm_router's own entries.
+    _load_settings()
+    # AUD1218-CLAUDE-CONFIG-DIR: say which directory this install writes to.
+    actions.append(f"Claude config directory: {settings_path().parent}")
 
     # ── Snapshot settings.json BEFORE touching it ────────────────────────
     # This backup used to be taken from the statusLine branch far below, which
@@ -2726,7 +2788,11 @@ def main() -> None:
     print("║   LLM Router — Install Global Hooks      ║")
     print("╚══════════════════════════════════════════╝\n")
 
-    actions = install()
+    try:
+        actions = install()
+    except SettingsUnreadable as exc:  # AUD1218-SETTINGS-ENCODING: one plain line, nothing written
+        print(str(exc), file=sys.stderr)
+        sys.exit(1)
     for a in actions:
         print(f"  {a}")
 

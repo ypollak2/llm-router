@@ -949,6 +949,27 @@ def _subcommand_help(args: list[str]) -> bool:
     return True
 
 
+def _refuse_unreadable_settings(fn):
+    """AUD1218-SETTINGS-ENCODING: a command that would rewrite Claude's settings.json stops when the
+    existing file does not decode or parse: one plain line and exit 1, not a traceback."""
+    import functools
+
+    @functools.wraps(fn)
+    def wrapper() -> None:
+        try:
+            fn()
+        except Exception as exc:
+            from llm_router.install_hooks import SettingsUnreadable
+
+            if not isinstance(exc, SettingsUnreadable):
+                raise
+            print(str(exc), file=sys.stderr)
+            sys.exit(1)
+
+    return wrapper
+
+
+@_refuse_unreadable_settings
 def main() -> None:
     """Unified CLI: dispatches to MCP server or subcommands."""
     _make_output_encoding_safe()

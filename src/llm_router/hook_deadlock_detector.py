@@ -48,7 +48,9 @@ class HookDeadlockDetector:
     def __init__(self, hooks_dir: str | Path | None = None):
         """Initialize the deadlock detector."""
         if hooks_dir is None:
-            hooks_dir = Path.home() / ".claude" / "hooks"
+            from llm_router import paths
+
+            hooks_dir = paths.claude_config_dir() / "hooks"  # AUD1218-CLAUDE-CONFIG-DIR
         self.hooks_dir = Path(hooks_dir).expanduser()
         self._analyses: dict[str, HookAnalysis] = {}
         self._visited_cycles: set[frozenset[str]] = set()
