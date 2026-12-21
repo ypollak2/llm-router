@@ -404,6 +404,7 @@ def _run_install(flags: list[str]) -> InstalledHosts | None:
 
     if check_only:
         print(f"\n{_bold('[llm_router] Install check')}  (no changes made)\n")
+        print(f"  Claude config directory: {_HOOKS_DST.parent}\n")  # AUD1218-CLAUDE-CONFIG-DIR
 
         print(_bold("  Hooks & rules"))
         all_ok = True
@@ -897,13 +898,18 @@ def run_full(interactive: bool = True, flags: list[str] | None = None, *,
     """Install globally and return the labels of hosts wired by this run (a list), with the
     install receipt (see ``build_receipt``) on ``.receipt``; the receipt is also written to
     ``receipt_path()`` and summarised in one printed ``receipt:`` line."""
-    from llm_router.install_hooks import check_api_keys, install
+    from llm_router.install_hooks import _load_settings, check_api_keys, install
 
     flags = flags if flags is not None else []
     claw_code = "--claw-code" in flags
 
+    # AUD1218-SETTINGS-ENCODING: a settings.json that does not decode or parse stops the whole
+    # install before the first write (SettingsUnreadable; cli.main prints its one line, exit 1).
+    # Below, a failing host is an error row and the run goes on: this one must not go on.
+    _load_settings()
+
     if "--force" in flags:
-        from llm_router.install_hooks import _load_settings, _save_settings
+        from llm_router.install_hooks import _save_settings
         settings = _load_settings()
         settings.get("mcpServers", {}).pop("llm_router", None)
         _save_settings(settings)

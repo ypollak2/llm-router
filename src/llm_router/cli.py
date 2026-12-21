@@ -950,6 +950,23 @@ def _subcommand_help(args: list[str]) -> bool:
 
 
 def main() -> None:
+    """Unified CLI entry point: ``_dispatch`` plus the one refusal every subcommand shares.
+
+    AUD1218-SETTINGS-ENCODING: a command that would rewrite Claude's settings.json stops when the
+    existing file does not decode or parse. That is one plain line and exit 1, not a traceback.
+    """
+    try:
+        _dispatch()
+    except Exception as exc:
+        from llm_router.install_hooks import SettingsUnreadable
+
+        if not isinstance(exc, SettingsUnreadable):
+            raise
+        print(str(exc), file=sys.stderr)
+        sys.exit(1)
+
+
+def _dispatch() -> None:
     """Unified CLI: dispatches to MCP server or subcommands."""
     _make_output_encoding_safe()
     # ~/.llm-router/.env -> os.environ, once, before any subcommand, the MCP

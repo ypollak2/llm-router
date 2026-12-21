@@ -42,6 +42,19 @@ def state_path(*parts: str) -> Path:
     return llm_router_home().joinpath(*parts)
 
 
+def claude_config_dir() -> Path:
+    """The directory Claude Code itself reads: ``$CLAUDE_CONFIG_DIR`` when set and non-empty, else ``~/.claude``.
+
+    AUD1218-CLAUDE-CONFIG-DIR. Measured on Claude Code 2.1.339: with the variable set, settings.json,
+    hooks, rules, transcripts and ``.claude.json`` all live inside it and ``~/.claude`` is not read; an
+    empty value counts as unset; a leading ``~`` is not expanded, so it is not expanded here either.
+    Resolved on every call. This is the host's own directory with no llm_router override applied:
+    ``install_hooks.claude_dir()`` puts ``LLM_ROUTER_CLAUDE_DIR`` and the ``LLM_ROUTER_HOME`` sandbox ahead of it.
+    """
+    configured = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
+    return Path(configured) if configured else Path.home() / ".claude"
+
+
 def regular_file_or_none(path: "Path | str") -> "Path | None":
     """``path`` when it is a regular file, else ``None``.
 

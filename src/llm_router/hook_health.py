@@ -15,7 +15,6 @@ from __future__ import annotations
 import json
 import os
 from datetime import datetime, timedelta
-from pathlib import Path
 
 from llm_router import paths
 
@@ -191,7 +190,7 @@ def check_hook_permissions() -> dict[str, str]:
     Returns:
         dict with hook names and permission status ('ok', 'missing', 'not_executable')
     """
-    hooks_dir = Path.home() / ".claude" / "hooks"
+    hooks_dir = paths.claude_config_dir() / "hooks"  # AUD1218-CLAUDE-CONFIG-DIR
     status = {}
 
     # Check for llm_router-*.py hooks

@@ -697,6 +697,10 @@ ENV_REGISTRY: dict[str, tuple[str, str, int]] = {
     "CLAUDE_CODE_PATH": ("external_tool", "claude_agent.py", 1),
     # Codex's own state directory; codex_meter.py reads the rollouts under it (read-only) for the Plus meter.
     "CODEX_HOME": ("external_tool", "codex_meter.py", 1),
+    # Claude Code's own config directory (AUD1218-CLAUDE-CONFIG-DIR): when set, Claude Code reads settings.json,
+    # hooks, rules, transcripts and .claude.json from it instead of ~/.claude. paths.claude_config_dir() is the
+    # rule; the installer, the verify/status readers and four hooks follow it. Read-only: never set by llm_router.
+    "CLAUDE_CONFIG_DIR": ("external_tool", "paths.py", 7),
     # Hermes Agent's own home directory; hosts/hermes.py writes config.yaml under it (as get_hermes_home does).
     "HERMES_HOME": ("external_tool", "hosts/hermes.py", 1),
     # P0.13: the project root llm_act may write in, when the MCP client sends no roots.

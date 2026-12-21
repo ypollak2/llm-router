@@ -38,7 +38,7 @@ def oauth_account_present() -> bool:
         key = (str(path), st.st_mtime_ns, st.st_size)
         if key in _cache:
             return _cache[key]
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError, RecursionError):
         return False
     found = isinstance(data, dict) and "oauthAccount" in data

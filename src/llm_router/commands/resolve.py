@@ -28,7 +28,11 @@ _HELP = """usage: llm-router resolve --tier EASY|MEDIUM|FRONTIER [--needs tools,
 
 def configured_model_from_claude_settings(path: Path | None = None) -> str | None:
     """The ``model`` key of Claude Code's settings file, or None. Reads that one key."""
-    p = path or Path.home() / ".claude" / "settings.json"
+    if path is None:
+        from llm_router import paths
+
+        path = paths.claude_config_dir() / "settings.json"  # AUD1218-CLAUDE-CONFIG-DIR
+    p = path
     try:
         value = json.loads(p.read_text(encoding="utf-8")).get("model")
     except (OSError, ValueError, AttributeError):

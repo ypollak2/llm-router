@@ -95,7 +95,9 @@ def _age_s(now: float, stamp: object) -> float:
 
 
 def _refresh_script() -> str:
-    return os.path.join(os.path.expanduser("~"), ".claude", "hooks", "llm_router-usage-refresh.py")
+    # AUD1218-CLAUDE-CONFIG-DIR: Claude Code reads $CLAUDE_CONFIG_DIR instead of ~/.claude when it is set.
+    base = os.environ.get("CLAUDE_CONFIG_DIR", "").strip() or os.path.join(os.path.expanduser("~"), ".claude")
+    return os.path.join(base, "hooks", "llm_router-usage-refresh.py")
 
 
 def usage_segment(state: str, now: float, env: dict[str, str]) -> dict[str, str]:
@@ -226,7 +228,9 @@ def _auto_compact_window(env: dict[str, str], model_id: str = "") -> int:
         return v
     home = env.get("HOME") or os.path.expanduser("~")
     try:
-        with open(os.path.join(home, ".claude", "settings.json"), encoding="utf-8") as fh:
+        # AUD1218-CLAUDE-CONFIG-DIR: the user settings file is inside $CLAUDE_CONFIG_DIR when that is set.
+        base = (env.get("CLAUDE_CONFIG_DIR") or "").strip() or os.path.join(home, ".claude")
+        with open(os.path.join(base, "settings.json"), encoding="utf-8") as fh:
             cfg = json.load(fh)
         ms = cfg.get("modelSettings")
         want = _canon_model(model_id)

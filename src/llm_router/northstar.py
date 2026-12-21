@@ -471,7 +471,7 @@ _MODEL_RE = re.compile(r"\bmodel=(\S+)")
 
 def claude_projects_dir() -> Path:
     return Path(os.environ.get("CLAUDE_PROJECTS_DIR", "").strip()
-                or Path.home() / ".claude" / "projects")
+                or paths.claude_config_dir() / "projects")  # AUD1218-CLAUDE-CONFIG-DIR
 
 
 

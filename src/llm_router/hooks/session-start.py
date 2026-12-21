@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# llm_router-hook-version: 55
+# llm_router-hook-version: 56
 """SessionStart hook — inject routing banner, check Ollama, refresh Claude usage.
 
 Fires once when a new Claude Code session begins. Four jobs:
@@ -626,6 +626,15 @@ def _reset_stale_health() -> None:
         pass
 
 
+def _claude_config_dir_env() -> str:
+    """``$CLAUDE_CONFIG_DIR`` when set and non-empty, else ``""`` (the caller falls back to ``~/.claude``).
+
+    AUD1218-CLAUDE-CONFIG-DIR: with that variable set, Claude Code reads its settings, hooks and rules
+    from that directory and not from ``~/.claude`` (measured on 2.1.339), and a hook inherits it.
+    """
+    return os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
+
+
 def _ollama_session_url() -> str:
     """The endpoint the router uses for Ollama (``config.resolve_ollama_url``); localhost when unavailable."""
     default = "http://127.0.0.1:11434"
@@ -698,7 +707,7 @@ def _ensure_pxpipe_running() -> str:
 
     script = os.path.join(os.path.dirname(__file__), "start-pxpipe.sh")
     if not os.path.exists(script):
-        script = os.path.join(os.path.expanduser("~/.claude/hooks"), "start-pxpipe.sh")
+        script = os.path.join(_claude_config_dir_env() or os.path.expanduser("~/.claude"), "hooks", "start-pxpipe.sh")
     if not os.path.exists(script):
         return "\n⚠️  start-pxpipe.sh not found — pxpipe not managed"
 
@@ -738,7 +747,7 @@ def _sync_pxpipe_anthropic_base_url() -> str:
     break EVERY API call, not just heavy-model ones.
     """
     enabled, url, _models = _pxpipe_config()
-    settings_path = Path.home() / ".claude" / "settings.json"
+    settings_path = Path(_claude_config_dir_env() or Path.home() / ".claude") / "settings.json"
 
     try:
         data = json.loads(settings_path.read_text(encoding="utf-8")) if settings_path.exists() else {}
@@ -791,7 +800,7 @@ def _effective_base_url(cwd: str) -> tuple[str | None, str]:
     for path in (
         os.path.join(cwd, ".claude", "settings.local.json"),
         os.path.join(cwd, ".claude", "settings.json"),
-        os.path.join(os.path.expanduser("~"), ".claude", "settings.json"),
+        os.path.join(_claude_config_dir_env() or os.path.join(os.path.expanduser("~"), ".claude"), "settings.json"),
     ):
         try:
             with open(path, encoding="utf-8") as fh:
@@ -845,7 +854,7 @@ def _record_settings_observe(session_id) -> None:
     state = _state_dir()
     if not os.path.exists(os.path.join(state, "proxy_default.json")):
         return
-    path = os.path.join(os.path.expanduser("~"), ".claude", "settings.json")
+    path = os.path.join(_claude_config_dir_env() or os.path.join(os.path.expanduser("~"), ".claude"), "settings.json")
     row = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "kind": "observe",
            "session_id": session_id if isinstance(session_id, str) else None,
            "settings_exists": os.path.exists(path), "base_url_present": False,

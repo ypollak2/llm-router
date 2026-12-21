@@ -485,7 +485,8 @@ def _env_base_url(path: Path) -> tuple[bool, object]:
 
 
 def _user_settings(home: Path | None) -> Path:
-    return (home if home is not None else Path.home()) / ".claude" / "settings.json"
+    # AUD1218-CLAUDE-CONFIG-DIR: with no explicit home, the directory Claude Code itself reads.
+    return (home / ".claude" if home is not None else paths.claude_config_dir()) / "settings.json"
 
 
 def user_proxy_default(home: Path | None = None) -> str | None:

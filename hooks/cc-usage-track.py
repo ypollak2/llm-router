@@ -1,4 +1,4 @@
-# llm_router-hook-version: 10
+# llm_router-hook-version: 11
 """PostToolUse[Agent] hook — track Claude Code subscription model calls.
 
 Fires after every Agent subagent completes. Writes an estimated usage record
@@ -189,7 +189,8 @@ def _definition_model(subagent_type: object, cwd: object) -> tuple[str, str | No
     dirs = []
     if isinstance(cwd, str) and cwd.strip():
         dirs.append(Path(cwd) / ".claude" / "agents")
-    dirs.append(Path.home() / ".claude" / "agents")
+    # AUD1218-CLAUDE-CONFIG-DIR: Claude Code reads $CLAUDE_CONFIG_DIR instead of ~/.claude when it is set.
+    dirs.append(Path(os.environ.get("CLAUDE_CONFIG_DIR", "").strip() or Path.home() / ".claude") / "agents")
     note = None
     for d in dirs:
         try:
