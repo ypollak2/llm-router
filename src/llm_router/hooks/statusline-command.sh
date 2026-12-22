@@ -340,14 +340,14 @@ s_v="" s_written="" s_usage="" s_session_pct="" s_weekly_pct="" s_usage_stale=""
 s_ctx_human="" s_ctx_pct="" s_money="" s_mix_local="" s_mix_paid="" s_proxy_down=""
 s_mix_sub="" s_mix_unc="" s_mix_n="" s_mix_win="" s_money_n="" s_money_win="" s_helper_n="" s_money_unit=""
 s_mix_claude="" s_mix_other="" s_mix_cover=""
-s_money_m="" s_money_m_n=""
+s_money_m="" s_money_m_n="" s_tier="" s_tier_n="" s_tier_at=""
 s_health="" s_last="" s_last_stale="" s_last_tok="" s_wt=""
 _seg_load() {
     s_v="" s_written="" s_usage="" s_session_pct="" s_weekly_pct="" s_usage_stale="" s_reset=""
     s_ctx_human="" s_ctx_pct="" s_money="" s_mix_local="" s_mix_paid="" s_proxy_down=""
     s_mix_sub="" s_mix_unc="" s_mix_n="" s_mix_win="" s_money_n="" s_money_win="" s_helper_n="" s_money_unit=""
     s_mix_claude="" s_mix_other="" s_mix_cover=""
-    s_money_m="" s_money_m_n=""
+    s_money_m="" s_money_m_n="" s_tier="" s_tier_n="" s_tier_at=""
     s_health="" s_last="" s_last_stale="" s_last_tok="" s_wt=""
     [ -r "$_seg_file" ] || return 1
     local k v
@@ -368,6 +368,8 @@ _seg_load() {
             mix_cover) s_mix_cover="$v" ;;
             money_n) s_money_n="$v" ;;           money_win) s_money_win="$v" ;;
             helper_n) s_helper_n="$v" ;;         money_unit) s_money_unit="$v" ;;
+            tier_saving) s_tier="$v" ;;          tier_n) s_tier_n="$v" ;;
+            tier_at) s_tier_at="$v" ;;
             money_m) s_money_m="$v" ;;           money_m_n) s_money_m_n="$v" ;;
             # snap_line / snap_at / route_line (the former second and third rows) are in older caches and are
             # ignored: UX-POLISH-1 (UX-19) prints one row, and `llm-router status` reads the snapshot itself.
@@ -390,6 +392,11 @@ _seg_load() {
     _seg_int "$s_money_n" 9;     s_money_n="$_n"
     _seg_int "$s_money_m_n" 9;   s_money_m_n="$_n"
     _seg_int "$s_helper_n" 9;    s_helper_n="$_n"
+    _seg_int "$s_tier_n" 9;      s_tier_n="$_n"
+    _seg_int "$s_tier_at" 10;    s_tier_at="$_n"
+    # #1096: printed, so only "<digits>.<2 digits>" with a non-zero digit passes (a negative, zero, empty or
+    # odd value hides the segment).
+    [[ "$s_tier" =~ ^[0-9]{1,9}\.[0-9]{2}$ && "$s_tier" == *[1-9]* ]] || s_tier=""
     case "$s_money_unit" in steps|calls) ;; *) s_money_unit="calls" ;; esac
     # Printed, so only its own shape passes: on:/off: then lower-case names and commas.
     case "$s_wt" in on:*[!a-z,]*|off:*[!a-z,]*) s_wt="" ;; on:?*|off:?*) ;; *) s_wt="" ;; esac
@@ -494,6 +501,13 @@ if [ -n "$s_money" ] && [ -n "$s_money_n" ] && [ -n "$s_money_win" ]; then
     # Owner decision 2026-12-08: the status line shows only the v2 upper bound (up to <amount> (upper
     # bound)), never the ledger floor. An old refresher may still cache money_floor; it is not read here.
     parts+=("💰 ${_GREEN}${s_money}${_RESET}${_DIM}·${s_money_win} n=${s_money_n} ${s_money_unit}${_RESET}")
+fi
+# #1096 (owner 2026-12-22, Telegram 2א): the proxy's Claude-tier rewrite saving is its OWN segment, labelled an
+# estimate ("~", "est."), 24h, with its n. Refreshed in the background by statusline_segments.py (10 min TTL,
+# tier_at = when it was computed); hidden unless > 0 and not older than 20 min (2 TTLs). Never added to the 💰 figure.
+if [ -n "$s_tier" ] && [ -n "$s_tier_n" ] && [ "$s_tier_n" -gt 0 ] && [ -n "$s_tier_at" ] && [ "$_now" -gt 0 ] \
+   && [ "$_now" -ge "$s_tier_at" ] && [ $(( _now - s_tier_at )) -le 1200 ]; then
+    parts+=("💲 ${_GREEN}~\$${s_tier}${_RESET}${_DIM} est. tier saving·24h n=${s_tier_n} calls${_RESET}")
 fi
 # Owner decision 2026-12-07: helper calls are a count, never money.
 if [ -n "$s_helper_n" ] && [ "$s_helper_n" -gt 0 ] && [ -n "$s_money_win" ]; then
@@ -650,6 +664,7 @@ for i in "${!parts[@]}"; do
     _total=$(( _total + _w ))
     case "${parts[$i]}" in                      # 1 is dropped first; 0 is never dropped
         "⚖"*|"🔧"*)  _drop_class+=(1) ;;
+        "💲"*)       _drop_class+=(0) ;;        # #1096: same class as 💰 (never dropped)
         "🔀"*)       _drop_class+=(2) ;;
         "📂"*)       _drop_class+=(3) ;;
         "🧠"*)       _drop_class+=(4) ;;

@@ -29,6 +29,11 @@ values stripped of control characters (a value is data to print, never to run)::
                                            a step; n is local STEPS, ``money_unit=steps``. No floor, net or
                                            "saved" figure is ever written: UX-MONEY-1)
     helper_n                               (today's helper/MCP call count, printed "not counted as savings")
+    tier_saving  tier_n  tier_at           (#1096, owner 2026-12-22: the proxy's Claude-tier rewrite ESTIMATE,
+                                           ``tiers.est_saving_usd`` / ``tiers.calls`` of ``proxy stats --days 1``;
+                                           printed as its own "est. tier saving" segment, never added to ``money``.
+                                           Absent unless the saving is > 0. ``tier_at`` is the epoch the figure was
+                                           computed; the script hides it past :data:`TIER_HIDE_S`)
     snap_line  snap_at                     (the five-field snapshot line and its data time; the script
                                            prints it as a second row, "n/a" past 15 min)
     route_line                             (the session routing row, "routed X% (n/N calls, session) · local accepted
@@ -73,6 +78,12 @@ SCHEMA = 1
 CACHE_TTL_S = 30
 #: A cache older than this is rendered with an explicit "cached <age>" marker.
 STALE_MARK_S = 90
+#: The tier-saving figure is recomputed (a 24 h pass over the proxy ledger) at most this often (#1096).
+TIER_TTL_S = 600
+#: The script hides the tier-saving segment once its ``tier_at`` is older than this (two TTLs: one missed
+#: refresh is tolerated, a dead refresher is not passed off as live).
+TIER_HIDE_S = 2 * TIER_TTL_S
+TIER_CACHE_NAME = "statusline_tier_saving.json"
 #: Hard stop for a stuck refresh (SIGALRM): the lock is freed, the line keeps drawing.
 RUN_TIMEOUT_S = 30
 _CTRL = re.compile(r"[\x00-\x1f\x7f-\x9f]")   # C0, DEL and C1 (U+009B is CSI on some terminals)
@@ -401,6 +412,62 @@ def money_segment(state: str, now: float | None = None) -> dict[str, str]:
         return {}
 
 
+def tier_saving_segment(state: str, now: float | None = None) -> dict[str, str]:
+    """The Claude-tier rewrite saving ESTIMATE as its own segment (#1096, owner 2026-12-22, Telegram 2a).
+
+    Same numbers as ``llm-router proxy stats --days 1 --json`` -> ``tiers.est_saving_usd`` and
+    ``tiers.calls``: it calls the in-process ``proxy.ledger.stats(read_rows(days=1))`` (read-only, the
+    ledger is only opened for reading). The pass reads the 24 h of ledger rows, so the result is cached in
+    ``<state>/statusline_tier_saving.json`` and recomputed only when that is older than
+    :data:`TIER_TTL_S` (10 min); a fresh cache is served without touching the ledger. This runs only in the
+    detached refresher, never on the render path. Keys (``tier_saving``, ``tier_n``, ``tier_at``) are
+    emitted only when the saving is > 0; zero, negative, missing or unparsable is no key (hidden)."""
+    now = time.time() if now is None else now
+    path = os.path.join(state, TIER_CACHE_NAME)
+    data: dict | None = None
+    try:
+        with open(path, encoding="utf-8") as fh:
+            cached = json.load(fh)
+        at = float(cached["at"])
+        if 0 <= now - at < TIER_TTL_S:
+            data = cached
+    except (OSError, ValueError, KeyError, TypeError):
+        data = None
+    if data is None:
+        data = {"at": now, "saving": None, "calls": None}
+        ledger_file = os.path.join(state, "proxy_calls.jsonl")
+        if os.path.isfile(ledger_file):
+            try:
+                import pathlib
+
+                from llm_router.proxy import ledger
+
+                tiers = ledger.stats(ledger.read_rows(pathlib.Path(ledger_file), days=1)).get("tiers")
+                if isinstance(tiers, dict):
+                    data["saving"], data["calls"] = tiers.get("est_saving_usd"), tiers.get("calls")
+            except Exception:  # noqa: BLE001 -- reporting only: unknown, never 0
+                pass
+        try:
+            tmp = f"{path}.{os.getpid()}.tmp"
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(data, fh)
+            os.replace(tmp, path)
+        except OSError:
+            pass  # not cached: the next refresh recomputes
+    return _tier_keys(data)
+
+
+def _tier_keys(data: dict) -> dict[str, str]:
+    try:
+        saving, calls = float(data["saving"]), int(data["calls"])
+        if not (saving > 0) or saving == float("inf") or calls <= 0 or f"{saving:.2f}" == "0.00":
+            return {}
+        return {"tier_saving": f"{saving:.2f}", "tier_n": str(calls), "tier_at": str(int(float(data["at"])))}
+    except (KeyError, TypeError, ValueError):
+        return {}
+
+
 def mix_segment(state: str, now: float | None = None, session: str = "") -> dict[str, str]:
     """Executed calls of THIS SESSION by class: local / subscription / paid / unclassified.
 
@@ -716,6 +783,7 @@ def compute(state: str, transcript: str, model_id: str, env: dict[str, str] | No
         lambda: usage_segment(state, now, env),
         lambda: context_segment(transcript, model_id, env, ctx_window),
         lambda: money_segment(state, now),
+        lambda: tier_saving_segment(state, now),
         lambda: mix_segment(state, now, session),
         lambda: proxy_segment(state),
         lambda: {"health": health_segment(state, now, env)},
