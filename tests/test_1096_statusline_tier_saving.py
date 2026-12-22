@@ -21,6 +21,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_p09c_statusline_budget import HOT_PATH_ALLOWED, SEGMENTS, STATUSLINE, _run, _stdin  # noqa: E402
 from test_p09c_statusline_budget import SID, home  # noqa: E402,F401,F811  (home is a fixture)
 
+from test_ux_mcp_doc_polish import BUSY, _cols, _shell  # noqa: E402
+
 from llm_router import statusline_segments as seg  # noqa: E402
 
 MONEY = {"money": "up to $9.99 (upper bound)", "money_n": "12", "money_win": "today", "money_unit": "steps"}
@@ -44,8 +46,8 @@ TIER = {"tier_saving": "2.13", "tier_n": "246"}
 # (a) shown when > 0, labelled as an estimate, with its n --------------------------------------------------
 
 def test_segment_is_shown_with_estimate_label_window_and_n(home, tmp_path):
-    _write(home, **MONEY, **TIER)
-    out = _out(home, tmp_path)
+    _write(home, usage="ok", session_pct="5", weekly_pct="2", **TIER)     # room: no 💰 beside it
+    out = _out(home, tmp_path, cwd="/tmp/p")
     assert "💲 ~$2.13 est. tier saving·24h n=246 calls" in out, out
 
 
@@ -86,6 +88,13 @@ def test_segment_is_hidden_when_tier_at_is_missing_or_in_the_future(home, tmp_pa
 
 # (c) the 10 minute cache: fresh is served, stale refreshes (in the background) -------------------------------
 
+@pytest.fixture
+def own_home(tmp_path, monkeypatch):
+    """The state dir IS the router's home (the guard `snap_segment` uses), so `proxy stats` and the segment agree."""
+    monkeypatch.setenv("LLM_ROUTER_HOME", str(tmp_path))
+    return tmp_path
+
+
 def _ledger_stub(monkeypatch, saving, calls, seen: list):
     from llm_router.proxy import ledger
 
@@ -108,7 +117,7 @@ def test_a_fresh_cache_is_served_without_reading_the_ledger(tmp_path, monkeypatc
     assert seen == []                                      # nothing was computed
 
 
-def test_a_stale_cache_is_recomputed_over_24h_and_rewritten(tmp_path, monkeypatch):
+def test_a_stale_cache_is_recomputed_over_24h_and_rewritten(own_home, tmp_path, monkeypatch):
     seen: list = []
     _ledger_stub(monkeypatch, 4.5, 77, seen)
     now = 1_800_000_000.0
@@ -121,17 +130,17 @@ def test_a_stale_cache_is_recomputed_over_24h_and_rewritten(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize("stats", [(0.0, 5), (-0.7, 5), (None, 5), ("x", 5), (1.0, None), (0.004, 5)])
-def test_no_keys_unless_the_saving_is_positive(tmp_path, monkeypatch, stats):
+def test_no_keys_unless_the_saving_is_positive(own_home, tmp_path, monkeypatch, stats):
     _ledger_stub(monkeypatch, *stats, [])
     (tmp_path / "proxy_calls.jsonl").write_text("")
     assert seg.tier_saving_segment(str(tmp_path), 1_800_000_000.0) == {}
 
 
-def test_no_ledger_is_no_segment_and_no_exception(tmp_path):
+def test_no_ledger_is_no_segment_and_no_exception(own_home, tmp_path):
     assert seg.tier_saving_segment(str(tmp_path), 1_800_000_000.0) == {}
 
 
-def test_compute_includes_the_tier_part(tmp_path, monkeypatch):
+def test_compute_includes_the_tier_part(own_home, tmp_path, monkeypatch):
     _ledger_stub(monkeypatch, 2.13, 246, [])
     (tmp_path / "proxy_calls.jsonl").write_text("")
     got = seg.compute(str(tmp_path), "", "", {}, 1_800_000_000.0)
@@ -169,13 +178,23 @@ def test_over_120_columns_the_tier_segment_is_dropped_with_money_not_before_it(h
     assert "⚖" not in out and "🔧" not in out and "🔀" not in out, out   # the droppable ones went first
 
 
-def test_drop_class_registration_is_the_same_as_money():
-    body = STATUSLINE.read_text()
-    import re
+def _row(tmp_path, **kv) -> str:
+    return _shell(tmp_path, **kv).strip().splitlines()[0]
 
-    classes = dict(re.findall(r'"(\S+?)"\*\)\s+_drop_class\+=\((\d)\)', body))
-    assert classes["💲"] == "0"                              # 💰 has no entry: the `*)` default, class 0
-    assert "💰" not in classes
+
+def test_busy_fixture_with_tier_keys_fits_120_columns_and_keeps_the_short_tier_segment(tmp_path):
+    row = _row(tmp_path, tier_saving="2.13", tier_n="246", tier_at=str(int(time.time())), **BUSY)
+    assert _cols(row) <= 120, (_cols(row), row)
+    assert "💲 ~$2.13 est." in row and "tier saving" not in row, row     # shortened, never dropped
+    assert "💰" in row and "up to $43.47 (upper bound)" in row, row
+
+
+def test_the_full_form_is_used_when_there_is_room(home, tmp_path):
+    _write(home, usage="ok", session_pct="5", weekly_pct="2", **TIER)
+    out = _out(home, tmp_path, cwd="/tmp/p")
+    row = out.strip().splitlines()[0]
+    assert _cols(row) <= 120 and "more: llm-router status" not in row, row
+    assert "💲 ~$2.13 est. tier saving·24h n=246 calls" in row, row
 
 
 # (e) the render path never imports llm_router -----------------------------------------------------------------
@@ -227,3 +246,48 @@ def test_the_money_figure_is_the_same_with_and_without_the_tier_segment(home, tm
 def test_the_segment_is_never_printed_as_savings_or_added_to_money_in_the_producer():
     src = Path(seg.__file__).read_text()
     assert 'out["money"]' in src and "tier_saving" not in src.split("def money_segment")[1].split("def tier_saving_segment")[0]
+
+
+# (g) a failed pass is not cached; the home guard; the tmp cleanup ------------------------------------------------
+
+def test_a_failed_ledger_pass_is_not_cached_and_the_next_refresh_retries(own_home, monkeypatch):
+    from llm_router.proxy import ledger
+
+    (own_home / "proxy_calls.jsonl").write_text("")
+
+    def boom(*a, **kw):
+        raise RuntimeError("ledger busy")
+
+    monkeypatch.setattr(ledger, "read_rows", boom)
+    assert seg.tier_saving_segment(str(own_home), 1_800_000_000.0) == {}
+    assert not (own_home / seg.TIER_CACHE_NAME).exists()          # nothing cached: no 10-minute blackout
+    seen: list = []
+    _ledger_stub(monkeypatch, 2.13, 246, seen)
+    assert seg.tier_saving_segment(str(own_home), 1_800_000_100.0)["tier_saving"] == "2.13"
+    assert seen == [1]
+
+
+def test_an_absent_ledger_is_cached_as_unknown(own_home):
+    assert seg.tier_saving_segment(str(own_home), 1_800_000_000.0) == {}
+    assert json.loads((own_home / seg.TIER_CACHE_NAME).read_text())["saving"] is None
+
+
+def test_a_state_dir_that_is_not_the_routers_home_has_no_segment(tmp_path, monkeypatch):
+    other = tmp_path / "other"
+    other.mkdir()
+    monkeypatch.setenv("LLM_ROUTER_HOME", str(tmp_path / "home"))
+    seen: list = []
+    _ledger_stub(monkeypatch, 2.13, 246, seen)
+    (other / "proxy_calls.jsonl").write_text("")
+    assert seg.tier_saving_segment(str(other), 1_800_000_000.0) == {}
+    assert seen == [] and not (other / seg.TIER_CACHE_NAME).exists()
+
+
+def test_prune_removes_old_tier_cache_tmp_files(tmp_path):
+    import os
+
+    old = tmp_path / "statusline_tier_saving.json.123.tmp"
+    old.write_text("{}")
+    os.utime(old, (1, 1))
+    seg._prune(str(tmp_path))
+    assert not old.exists()

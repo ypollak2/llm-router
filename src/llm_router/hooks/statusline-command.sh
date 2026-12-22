@@ -498,16 +498,19 @@ fi
 # W8 (D-364): n is CALLS, and says so ("n=36 calls"): a call the router recorded in several tables is
 # counted once (ledger_view.money_window), so the n is no longer rows summed over overlapping tables.
 if [ -n "$s_money" ] && [ -n "$s_money_n" ] && [ -n "$s_money_win" ]; then
-    # Owner decision 2026-12-08: the status line shows only the v2 upper bound (up to <amount> (upper
-    # bound)), never the ledger floor. An old refresher may still cache money_floor; it is not read here.
+    # Owner decision 2026-12-08: the 💰 figure is only the v2 upper bound (up to <amount> (upper
+    # bound)), never the ledger floor (the separate 💲 est. tier saving below is the #1096 exception). An old refresher may still cache money_floor; it is not read here.
     parts+=("💰 ${_GREEN}${s_money}${_RESET}${_DIM}·${s_money_win} n=${s_money_n} ${s_money_unit}${_RESET}")
 fi
+_tier_short=""
 # #1096 (owner 2026-12-22, Telegram 2א): the proxy's Claude-tier rewrite saving is its OWN segment, labelled an
 # estimate ("~", "est."), 24h, with its n. Refreshed in the background by statusline_segments.py (10 min TTL,
 # tier_at = when it was computed); hidden unless > 0 and not older than 20 min (2 TTLs). Never added to the 💰 figure.
 if [ -n "$s_tier" ] && [ -n "$s_tier_n" ] && [ "$s_tier_n" -gt 0 ] && [ -n "$s_tier_at" ] && [ "$_now" -gt 0 ] \
    && [ "$_now" -ge "$s_tier_at" ] && [ $(( _now - s_tier_at )) -le 1200 ]; then
     parts+=("💲 ${_GREEN}~\$${s_tier}${_RESET}${_DIM} est. tier saving·24h n=${s_tier_n} calls${_RESET}")
+    # The width pass swaps to this short form (never dropped: the owner keeps it) when the row is still too wide.
+    _tier_short="💲 ${_GREEN}~\$${s_tier}${_RESET}${_DIM} est.${_RESET}"
 fi
 # Owner decision 2026-12-07: helper calls are a count, never money.
 if [ -n "$s_helper_n" ] && [ "$s_helper_n" -gt 0 ] && [ -n "$s_money_win" ]; then
@@ -639,7 +642,8 @@ done
 # ui.status_premium.PremiumStatusCommand.render_session), which prints it with no width budget.
 # Row 1 keeps its segments, but a row wider than 120 columns drops whole segments, least useful
 # first (mix and helper counts, last route, directory, context, reset time and mode), and ends
-# with "+N more: llm-router status" naming where they went. The quota, the savings bound and the
+# with "+N more: llm-router status" naming where they went. The quota, the savings bound, the
+# est. tier saving (#1096: it shortens to "💲 ~<amount> est." when still too wide, never dropped) and the
 # health mark are never dropped. The width is measured with the colour escapes stripped (builtins
 # only, no process); each segment counts one extra column for its double-width icon, so the
 # estimate errs on the side of cutting early.
@@ -655,6 +659,7 @@ _statusline_width() {                          # $1 = text; sets $_w (visible co
 _SL_MAX=120                                     # columns (UX-19)
 _widths=()
 _drop_class=()
+_tier_i=""
 _total=0
 for i in "${!parts[@]}"; do
     _seg="${parts[$i]}"
@@ -664,7 +669,7 @@ for i in "${!parts[@]}"; do
     _total=$(( _total + _w ))
     case "${parts[$i]}" in                      # 1 is dropped first; 0 is never dropped
         "⚖"*|"🔧"*)  _drop_class+=(1) ;;
-        "💲"*)       _drop_class+=(0) ;;        # #1096: same class as 💰 (never dropped)
+        "💲"*)       _drop_class+=(0); _tier_i=$i ;;   # #1096: same class as 💰 (never dropped, may shorten)
         "🔀"*)       _drop_class+=(2) ;;
         "📂"*)       _drop_class+=(3) ;;
         "🧠"*)       _drop_class+=(4) ;;
@@ -686,6 +691,18 @@ if [ "$_total" -gt "$_SL_MAX" ]; then
             fi
         done
     done
+    # #1096: still over budget after every droppable class went: the 💲 segment (never dropped) takes its
+    # short form "💲 ~<amount> est." and the total is recomputed. The tail is only counted when something was dropped.
+    _limit="$_SL_MAX"
+    [ "$_dropped" -gt 0 ] && _limit="$_budget"
+    if [ -n "$_tier_i" ] && [ -n "$_tier_short" ] && [ "$_total" -gt "$_limit" ]; then
+        _seg="$_tier_short"
+        [ "$_tier_i" -gt 0 ] && _seg="${sep}${_seg}"
+        _statusline_width "$_seg"
+        _total=$(( _total - ${_widths[$_tier_i]} + _w ))
+        _widths[$_tier_i]="$_w"
+        parts[$_tier_i]="$_tier_short"
+    fi
     _kept=()
     for i in "${!parts[@]}"; do
         [ -n "${_gone[$i]:-}" ] || _kept+=("${parts[$i]}")

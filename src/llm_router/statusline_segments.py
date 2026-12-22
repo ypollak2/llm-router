@@ -434,6 +434,12 @@ def tier_saving_segment(state: str, now: float | None = None) -> dict[str, str]:
     except (OSError, ValueError, KeyError, TypeError):
         data = None
     if data is None:
+        from llm_router import paths
+
+        # Same guard as snap_segment: the figure is `proxy stats`' (paths.state_path), so only the router's own
+        # home is read; any other state dir (a copy, a test fixture pointing elsewhere) has no segment.
+        if os.path.realpath(state) != os.path.realpath(str(paths.llm_router_home())):
+            return {}
         data = {"at": now, "saving": None, "calls": None}
         ledger_file = os.path.join(state, "proxy_calls.jsonl")
         if os.path.isfile(ledger_file):
@@ -446,7 +452,7 @@ def tier_saving_segment(state: str, now: float | None = None) -> dict[str, str]:
                 if isinstance(tiers, dict):
                     data["saving"], data["calls"] = tiers.get("est_saving_usd"), tiers.get("calls")
             except Exception:  # noqa: BLE001 -- reporting only: unknown, never 0
-                pass
+                return {}  # a failed pass is not cached (a "None" would hide the segment for 10 min): next refresh retries
         try:
             tmp = f"{path}.{os.getpid()}.tmp"
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -836,7 +842,7 @@ def _prune(state: str, keep_s: float = 2 * 86400) -> None:
     """Drop session caches nobody has read for two days (one file per session)."""
     cutoff = time.time() - keep_s
     names = ("statusline_seg_*.kv", ".statusline-seg-*.lock", ".statusline_seg_spawn_*",
-             ".statusline_seg_sync_*")
+             ".statusline_seg_sync_*", "statusline_tier_saving.json.*.tmp")
     for p in (q for pat in names for q in glob.glob(os.path.join(state, pat))):
         try:
             if os.path.getmtime(p) < cutoff:
