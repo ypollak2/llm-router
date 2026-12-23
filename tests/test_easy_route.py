@@ -162,6 +162,51 @@ def test_bash_allowlist_rejects(cmd):
     assert easy_route.bash_is_readonly(cmd) is False, cmd
 
 
+QUOTED_OK = ['grep -n "PROMPT_CAP_TOKENS\\|LOCAL_NUM_PREDICT" src/a.py', "grep -rn foo /x 2>/dev/null",
+             "grep -rn foo /x 2> /dev/null", "grep -rn foo /x 2>/dev/null | head -5", "grep 'a\\|b' f",
+             'grep "a\\"b" f', "ls 2>/dev/null | wc -l"]
+BYPASS = ["cat =(touch m)", "ls .(e:'touch m':)", 'cat .(e:"touch m":)', 'grep "a\\|b" f; rm x', "grep a\\ b f", 'grep "$(id)" f', 'grep "\\`id\\`" f', "ls 2>&1", "ls >/dev/null",
+          "ls 2>x", "ls &>/dev/null", "cat a 2>/dev/null > b", "ls 2>/dev/nullx", "ls2>/dev/null", "ls 2>/dev/null &",
+          "ls '2>/dev/null' > b", 'grep "a\\$HOME" f', 'grep "a\\`x" f', "ls >", "ls 1>/dev/null", "ls < a"]
+
+
+@pytest.mark.parametrize("cmd", QUOTED_OK)
+def test_bash_quoted_backslash_and_stderr_null_accepted(cmd):
+    assert easy_route.bash_reject_rule(cmd) is None, cmd
+    assert easy_route.bash_is_readonly(cmd) is True
+
+
+@pytest.mark.parametrize("cmd", BYPASS)
+def test_bash_bypasses_still_rejected(cmd):
+    assert easy_route.bash_is_readonly(cmd) is False, cmd
+
+
+def test_bash_reject_rule_vocabulary_and_consistency():
+    for c in UNSAFE + BYPASS + SAFE + QUOTED_OK:
+        r = easy_route.bash_reject_rule(c)
+        assert easy_route.bash_is_readonly(c) == (r is None), c
+        assert r is None or r in easy_route.BASH_RULES, (c, r)
+    assert easy_route.bash_reject_rule("ls >/dev/null") == "redirect"
+    assert easy_route.bash_reject_rule("grep a\\ b f") == "backslash"
+    assert easy_route.bash_reject_rule("ls; ls") == "chain"
+    assert easy_route.bash_reject_rule("ls *") == "glob"
+    assert easy_route.bash_reject_rule("echo $HOME") == "dollar"
+    assert easy_route.bash_reject_rule("echo `id`") == "backtick"
+    assert easy_route.bash_reject_rule("ls\nls") == "newline"
+    assert easy_route.bash_reject_rule("python x") == "first_word"
+    assert easy_route.bash_reject_rule("cat .env") == "secret_path"
+    assert easy_route.bash_reject_rule("rm x") == "banned_word"
+    assert easy_route.bash_reject_rule("ls ||") == "pipe"
+    assert easy_route.bash_reject_rule("ls 'a") == "parse"
+
+
+def test_bash_detail_names_rule_not_command():
+    msg = {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": "ls >/dev/null"}}]}
+    assert easy_route.bash_detail(msg) == "redirect"
+    ok = {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": "ls 2>/dev/null"}}]}
+    assert easy_route.bash_detail(ok) is None
+
+
 def test_bash_allowlist_non_string():
     for c in (None, 5, ["ls"], {}):
         assert easy_route.bash_is_readonly(c) is False
