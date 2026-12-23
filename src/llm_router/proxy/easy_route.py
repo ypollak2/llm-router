@@ -1,0 +1,365 @@
+"""Easy-class local route (flag ``LLM_ROUTER_EASY_ROUTE``, default ON; ``off``/``0``/``false``/``no`` disables).
+
+What it does. Under ``--serve local-agent`` a sub-agent call is normally exempt from local serving
+(``EXEMPT_SUBAGENT`` / ``EXEMPT_HEADLESS``). A sub-agent call that :func:`classify` rates *easy* has that one
+exemption waived (``local_mode.exempt_reason``), so every other rule of ``decide_local`` (kill switch, pins,
+prompt cap, health, breaker, claude marker, media) still applies. The local reply is then judged by
+:func:`check` AFTER generation and BEFORE delivery; a reject takes the ordinary local-failure fallback to
+Claude (proxy/server.py, the same path as the R1 gate), so the user sees a Claude answer and nothing else.
+
+Evidence for the class (audit folder heavy-route-2026-12-23, ``evidence/step1_split.md``, CLEAN window
+2026-12-12 .. 2026-12-23T18:00Z, row C'): read-only sub-agent calls with an estimated prompt <= 25,000 tokens were
+158 billed Claude calls = $7.09 = 1.20% of Claude dollars, of which only $2.60 = 0.44% is first-call. (Row D of
+that file, 262 calls = 1.93%, also holds side calls and no-tools calls; those are NOT built.) The ceiling on any
+saving is therefore small. No quality measurement exists on this exact class with these checks. Prior audits
+(local-noncrit-2026-12-22/REPORT.md): sub-agent door n=3 at -25 (not passed, n<20); Q&A door n=40 at -28.0
+[-37.2, -19.3] fail-closed (27/40 are synthetic harness prompts; n=13 real prompts -33.2), served-only -40 pts.
+The checks do not predict quality. Every reply is gated and fails closed to Claude.
+
+:func:`classify` is a pure function of the request body (and an optional token estimate): it never reads the
+output, a cost, a history of results or the clock, does no I/O and never raises (an error means "not easy").
+Heavy is the default whenever anything is in doubt.
+
+:func:`check` limits (v1): it enforces E1 non-empty, E2 no parser-error text or degenerate repetition, E3 tool
+calls name an offered, read-only tool with its required input keys, E4 Bash commands pass an allowlist, E5 a
+text answer shares a content word with the task brief and invents no ``path:LINE`` reference. It does NOT
+enforce section headings the brief may ask for (lines like ``## Foo`` or ``sections: a, b``); a reply that
+ignores them passes. Side calls (no tools) are not part of this class.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shlex
+from dataclasses import dataclass
+
+RULE_RO_SUBAGENT = "ro_subagent"
+
+#: Tools a read-only sub-agent may hold. Any other tool name (Edit, Write, Agent, Task, Skill, mcp__*, unknown)
+#: makes the request heavy, and a local reply that calls any other tool is rejected.
+READONLY_TOOLS = frozenset({"Read", "Grep", "Glob", "LS", "Bash", "WebFetch", "WebSearch", "NotebookRead"})
+
+#: Measured median ``est_prompt_tokens / request bytes`` (step1_split.md); used only when no estimate is given.
+_EST_PER_BYTE = 0.2705
+
+
+def enabled() -> bool:
+    # literal name below: env_registry's scan needs it
+    return os.environ.get("LLM_ROUTER_EASY_ROUTE", "").strip().lower() not in ("0", "off", "false", "no")
+
+
+@dataclass(frozen=True)
+class EasyVerdict:
+    easy: bool
+    rule: str
+    reason: str
+
+
+_HEAVY_ERROR = EasyVerdict(False, "none", "error")
+
+
+def classify(body: dict, est_tokens: int | None = None) -> EasyVerdict:
+    """Is this request in the easy class? Pure; never raises."""
+    try:
+        from llm_router.proxy import local_mode
+        from llm_router.proxy.steps import is_subagent_request
+
+        if not isinstance(body, dict):
+            return EasyVerdict(False, "none", "not_a_request")
+        if is_subagent_request(body) is not True:
+            return EasyVerdict(False, "none", "no_subagent_evidence")
+        tools = body.get("tools")
+        if not isinstance(tools, list) or not tools:
+            return EasyVerdict(False, "none", "no_tools")
+        for t in tools:
+            name = t.get("name") if isinstance(t, dict) else None
+            if not isinstance(name, str) or name not in READONLY_TOOLS:
+                return EasyVerdict(False, "none", "tool_not_readonly")
+        est = est_tokens if (isinstance(est_tokens, int) and not isinstance(est_tokens, bool)) \
+            else round(len(json.dumps(body)) * _EST_PER_BYTE)  # serialised once
+        # never above the measured 25k class, lower when the cap in force is lower
+        if est > min(local_mode.prompt_cap_tokens(), local_mode.PROMPT_CAP_TOKENS):
+            return EasyVerdict(False, "none", "over_cap")
+        if local_mode.has_media(body):
+            return EasyVerdict(False, "none", "media")
+        if local_mode.has_claude_marker(body):
+            return EasyVerdict(False, "none", "claude_marker")
+        return EasyVerdict(True, RULE_RO_SUBAGENT, "readonly_subagent")
+    except Exception:  # noqa: BLE001 - heavy is the default
+        return _HEAVY_ERROR
+
+
+# ── structural checks on the local reply ─────────────────────────────────────
+
+E_EMPTY = "easy_empty"
+E_PARSE_ERROR = "easy_parse_error"
+E_REPEAT = "easy_repetition"
+E_UNKNOWN_TOOL = "easy_unknown_tool"
+E_NOT_READONLY = "easy_tool_not_readonly"
+E_INVALID_INPUT = "easy_invalid_input"
+E_BASH = "easy_bash_not_readonly"
+E_WEBFETCH = "easy_webfetch_host"
+E_OFF_TOPIC = "easy_off_topic"
+E_BAD_REF = "easy_invented_ref"
+E_CHECK_ERROR = "easy_check_error"
+
+_STOP = frozenset("""about above after again against also another because before being below between both could does doing
+done during each either every first from further have having here into just like make made many might more most much must
+need never only onto other ought over same shall should since some such than that their them then there these they this those
+through under until upon very were what when where which while whom whose will with within without would your please using
+used want find look check tell give show list file files code repo repository task report answer return write read search
+""".split())
+
+_WORD_RE = re.compile(r"[a-z0-9_]{4,}")
+_URL_RE = re.compile(r"https?://\S+")
+_REF_RE = re.compile(r"(?<![\w/.~-])((?:~|\.{1,2})?/?(?:[\w.\-]+/)*[\w.\-]*\w\.[A-Za-z][A-Za-z0-9]{0,7}):(\d+)(?![\w])")
+_REMINDER_RE = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)
+_FIND_BAD = frozenset({"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"})
+_FORBIDDEN_WORD = re.compile(r"\b(rm|mv|cp|chmod|chown|curl|wget|ssh|sudo|kill|tee|dd|mkfs|launchctl)\b")
+_BASH_FIRST = frozenset("ls cat head tail wc grep rg find file stat pwd echo which sort uniq diff tree du date".split())
+_PIPE_TARGETS = frozenset({"head", "tail", "wc", "sort", "uniq", "grep"})
+_GIT_SUB = frozenset({"log", "status", "diff", "show", "branch", "rev-parse", "ls-files", "blame", "grep", "shortlog",
+                      "describe"})
+_GIT_BAD_TOKENS = frozenset({"-C", "-c", "config", "checkout", "reset", "clean", "push", "commit"})
+_GIT_BAD_PREFIX = ("--output", "--open-files-in-pager", "-O", "--ext-diff", "--textconv", "--exec-path", "--config")
+_SECRET_PATH = re.compile(r"\.env|\.ssh|\.aws|credentials|id_rsa|\.netrc|\.npmrc|keychain|\.gnupg", re.I)
+_BRANCH_SAFE = frozenset({"-a", "-r", "-v", "-vv", "--list", "-l", "--show-current", "--contains", "--merged",
+                          "--no-merged", "--all", "--remotes"})
+_SED_SCRIPT = re.compile(r"^(\$|\d+)(,(\$|\d+))?p$")
+
+
+def _scan(cmd: str) -> list[str] | None:
+    """Split ``cmd`` at unquoted ``|`` into segments; None when it holds an unquoted ``; & < > * ? [ \\`` or a
+    newline, or a ``$`` or a backtick anywhere (``$'..'`` / ``$".."`` / ``$(`` / ``${``), quoted or not."""
+    segs, cur, quote = [], [], None
+    i = 0
+    while i < len(cmd):
+        c = cmd[i]
+        if quote == "'":
+            cur.append(c)
+            if c == "'":
+                quote = None
+        elif c in "\n\r\0":
+            return None
+        elif c == "`" or c == "$":
+            return None
+        elif quote == '"':
+            cur.append(c)
+            if c == "\\":
+                return None
+            if c == '"':
+                quote = None
+        elif c in ("'", '"'):
+            quote = c
+            cur.append(c)
+        elif c in ";&<>\\*?[":
+            return None
+        elif c == "|":
+            segs.append("".join(cur))
+            cur = []
+        else:
+            cur.append(c)
+        i += 1
+    if quote is not None:
+        return None
+    segs.append("".join(cur))
+    return segs
+
+
+def _segment_ok(seg: str, first_allowed) -> bool:
+    toks = shlex.split(seg)
+    if not toks:
+        return False
+    first, rest = toks[0], toks[1:]
+    if first == "git":
+        if not rest or rest[0] not in _GIT_SUB or "git" not in first_allowed:
+            return False
+        if any(t in _GIT_BAD_TOKENS or t.startswith(_GIT_BAD_PREFIX)
+               or (t.startswith("-") and not t.startswith("--") and "O" in t) for t in rest):
+            return False
+        if rest[0] == "branch":
+            opts = [t for t in rest[1:]]
+            if any(t.startswith("-") and t not in _BRANCH_SAFE for t in opts):
+                return False
+            listing = any(t in ("--list", "-l", "--contains", "--merged", "--no-merged") for t in opts)
+            if any(not t.startswith("-") for t in opts) and not listing:
+                return False
+        return True
+    if first == "sed":
+        if "sed" not in first_allowed or len(rest) < 2 or rest[0] != "-n" or not _SED_SCRIPT.match(rest[1]):
+            return False
+        return all(not t.startswith("-") for t in rest[2:])
+    if first not in first_allowed or first not in _BASH_FIRST:
+        return False
+    flags = {t for t in rest if t.startswith("-") and t != "-"}
+    if first == "find" and any(t in _FIND_BAD for t in rest):
+        return False
+    if first in ("sort", "uniq", "tree") and any(
+            f.startswith("--output") or (not f.startswith("--") and "o" in f) for f in flags if f != "-"):
+        return False
+    if first == "tree" and any(f == "-R" or (not f.startswith("--") and ("H" in f or "R" in f)) for f in flags):
+        return False
+    if first == "uniq" and len([t for t in rest if not t.startswith("-") or t == "-"]) > 1:
+        return False
+    if first == "date" and any(f in ("-s", "--set") or f.startswith("--set=") for f in flags):
+        return False
+    if first == "file" and "-C" in flags:
+        return False
+    if first == "rg" and any(f in ("-z", "--search-zip", "--pre", "--hostname-bin")
+                             or f.startswith(("--pre=", "--hostname-bin=")) for f in flags):
+        return False
+    if first == "tail" and any(f in ("-f", "-F", "--follow") or f.startswith("--follow=") for f in flags):
+        return False
+    return True
+
+
+def bash_is_readonly(cmd) -> bool:
+    """Conservative allowlist for a Bash command: True only for a plain read-only command (or a pipeline whose
+    later stages are head/tail/wc/sort/uniq/grep). Anything unparsed or unlisted is False. Never raises."""
+    try:
+        if not isinstance(cmd, str) or not cmd.strip() or len(cmd) > 2000:
+            return False
+        if "$" in cmd or _FORBIDDEN_WORD.search(cmd) or _SECRET_PATH.search(cmd):
+            return False
+        segs = _scan(cmd)
+        if not segs:
+            return False
+        first_ok = _BASH_FIRST | {"git", "sed"}
+        for n, seg in enumerate(segs):
+            if not seg.strip():
+                return False  # `||` or a dangling pipe
+            if not _segment_ok(seg, first_ok if n == 0 else _PIPE_TARGETS):
+                return False
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _strings(obj, out: list, depth: int = 0) -> None:
+    if depth > 12:
+        return
+    if isinstance(obj, str):
+        out.append(obj)
+    elif isinstance(obj, dict):
+        for v in obj.values():
+            _strings(v, out, depth + 1)
+    elif isinstance(obj, list):
+        for v in obj:
+            _strings(v, out, depth + 1)
+
+
+def _request_text(body: dict) -> str:
+    out: list = []
+    _strings(body.get("messages"), out)
+    return "\n".join(out)
+
+
+def _brief(body: dict) -> str:
+    """Text of the first user message (the task brief), system reminders removed."""
+    for m in body.get("messages") or []:
+        if isinstance(m, dict) and m.get("role") == "user":
+            c = m.get("content")
+            parts: list = []
+            if isinstance(c, str):
+                parts.append(c)
+            elif isinstance(c, list):
+                parts += [b.get("text") for b in c if isinstance(b, dict) and b.get("type") == "text"
+                          and isinstance(b.get("text"), str)]
+            return _REMINDER_RE.sub(" ", "\n".join(parts))
+    return ""
+
+
+def _content_words(text: str) -> set[str]:
+    return {w for w in _WORD_RE.findall(text.lower()) if w not in _STOP and not w.isdigit()}
+
+
+def _repetitive(text: str) -> bool:
+    lines = [ln.strip() for ln in text.splitlines() if len(ln.strip()) >= 3]
+    counts: dict[str, int] = {}
+    for ln in lines:
+        counts[ln] = counts.get(ln, 0) + 1
+    if counts and max(counts.values()) > 8:
+        return True
+    words = text.split()
+    run = 1
+    for a, b in zip(words, words[1:]):
+        run = run + 1 if a == b else 1
+        if run > 8:
+            return True
+    if len(words) >= 40 and len({w.lower() for w in words}) / len(words) < 0.2:
+        return True
+    return False
+
+
+def _ref_ok(path: str, line: str, request_text: str) -> bool:
+    if f"{path}:{line}" in request_text:
+        return True
+    if os.path.isabs(path) and os.path.isfile(path):
+        try:
+            with open(path, "rb") as f:
+                return 1 <= int(line) <= sum(1 for _ in f)
+        except OSError:
+            return False
+    return False
+
+
+def _host_in_request(url, body: dict) -> bool:
+    """WebFetch only to a host the request text already names (blocks sending read data to an arbitrary host)."""
+    from urllib.parse import urlparse
+    if not isinstance(url, str):
+        return False
+    host = (urlparse(url).hostname or "").lower()
+    return bool(host) and host in _request_text(body).lower()
+
+
+def check(message: dict, body: dict) -> tuple[bool, str]:
+    """``(serve, reason)`` for a local reply to an easy-class request; ``reason`` is ``"pass"`` when served,
+    else an ``easy_*`` code. Run after generation, before delivery. Pure apart from reading the file system for
+    an absolute ``path:LINE`` reference. Never raises."""
+    try:
+        blocks = [b for b in (message or {}).get("content") or [] if isinstance(b, dict)]
+        texts = [str(b.get("text") or "") for b in blocks if b.get("type") == "text"]
+        calls = [b for b in blocks if b.get("type") == "tool_use"]
+        text = "\n".join(texts)
+        # E1
+        if not calls and not text.strip():
+            return False, E_EMPTY
+        # E2
+        from llm_router.proxy.r1_gate import _PARSE_ERROR_RE
+        if _PARSE_ERROR_RE.search(text):
+            return False, E_PARSE_ERROR
+        if _repetitive(text):
+            return False, E_REPEAT
+        # E3 + E4
+        if calls:
+            from llm_router.proxy.r1_gate import _input_ok, _offered
+            offered = _offered(body)
+            for c in calls:
+                name = c.get("name")
+                if name not in offered:
+                    return False, E_UNKNOWN_TOOL
+                if name not in READONLY_TOOLS:
+                    return False, E_NOT_READONLY
+                if not _input_ok(c.get("input"), offered[name]):
+                    return False, E_INVALID_INPUT
+                inp = c.get("input")
+                if isinstance(inp, str):
+                    inp = json.loads(inp)
+                if name == "Bash" and not bash_is_readonly(inp.get("command")):
+                    return False, E_BASH
+                if name == "WebFetch" and not _host_in_request(inp.get("url"), body):
+                    return False, E_WEBFETCH
+            return True, "pass"
+        # E5: a final text answer
+        brief_words = _content_words(_brief(body))
+        if not brief_words or not (brief_words & _content_words(text)):
+            return False, E_OFF_TOPIC
+        req_text = _request_text(body)
+        for path, line in _REF_RE.findall(_URL_RE.sub(" ", text)):
+            if not _ref_ok(path, line, req_text):
+                return False, E_BAD_REF
+        return True, "pass"
+    except Exception:  # noqa: BLE001 - a check error must not serve unchecked output
+        return False, E_CHECK_ERROR

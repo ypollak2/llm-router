@@ -66,7 +66,7 @@ from llm_router import prefixes as user_prefixes
 from llm_router.proxy import keepalive as proxy_keepalive
 from llm_router.proxy.keepalive import KEEPALIVE_WRITTEN
 from llm_router.proxy import chunk_store, cls_decide, cls_embed, cls_embed_authority, cls_embed_shadow, compact_worker, cold_guard, deadline, haiku_arm, haiku_guard, history_layout, lane_a, ledger, llm_shadow, local_gate, local_mode, local_shadow, mr_summary, okf_context, prefill_gate, prefix_hash
-from llm_router.proxy import cache_anchor, escalation, permcheck_capture, r1_gate
+from llm_router.proxy import cache_anchor, easy_route, escalation, permcheck_capture, r1_gate
 
 from llm_router.proxy.backend_health import (
     DEFAULT_COOLDOWN_S,
@@ -1150,6 +1150,21 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
                 row["_r1_reject"] = True  # popped by _local_step: the gate routes per step, it never pins
         elif r1_on and (err or message is None):
             row["r1_gate"], row["r1_reason"] = "escalated", r1_gate.classify_upstream(err, reason)
+        easy = row.get("easy_route")  # set by _local_step for an easy-class request only (never a `local:` step)
+        if isinstance(easy, dict) and easy_route.enabled():
+            if err or message is None:
+                easy["check"] = "upstream_fail"  # local was attempted and failed before the check
+            else:
+                # LLM_ROUTER_EASY_ROUTE: judged after generation, before delivery; a reject takes the same per-step
+                # fallback to Claude as an R1 reject (no pin). A check that raises is a reject.
+                try:
+                    easy_ok, easy_reason = easy_route.check(message, body)
+                except Exception:  # noqa: BLE001
+                    easy_ok, easy_reason = False, easy_route.E_CHECK_ERROR
+                easy["check"] = "pass" if easy_ok else easy_reason
+                if not easy_ok:
+                    message, err, reason = None, easy_reason, easy_reason
+                    row["_r1_reject"] = True
         if err or message is None:
             if gate_decision is not None and reason not in (REASON_CACHE_MISS_PREFILL, REASON_LOCAL_BUSY):
                 row["local_gate"] = dict(row["local_gate"], reason=local_gate.R_LOCAL_FAILED)
@@ -1388,6 +1403,12 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
         policy = local_mode.exempt_policy()  # D-455: LLM_ROUTER_LOCAL_EXEMPT, read per request
         exempt, overrides_problem = local_mode.exempt_reason(key_body or body, row.get("session_id"),
                                                                 parent_main_of(key_body or body), policy)
+        if not force and exempt is None and easy_route.enabled():  # LLM_ROUTER_EASY_ROUTE: ledger marker; try_serve runs the reply check
+            _easy = easy_route.classify(key_body or body)
+            if _easy.easy:
+                _was = local_mode.exempt_reason(key_body or body, row.get("session_id"), parent_main_of(key_body or body),
+                                                policy, waive_easy=False)[0]
+                row["easy_route"] = {"easy": True, "rule": _easy.rule, "check": "not_run", "waived": _was is not None}
         # Moved above the P7 block unchanged: the size the cap is tested on, also what the under-cap release reads.
         cap_payload = payload if cap_body is None else await asyncio.to_thread(
             to_ollama, cap_body, cfg.model.split("/", 1)[1], num_ctx=cfg.num_ctx, max_predict=1)
