@@ -130,32 +130,58 @@ _BRANCH_SAFE = frozenset({"-a", "-r", "-v", "-vv", "--list", "-l", "--show-curre
 _SED_SCRIPT = re.compile(r"^(\$|\d+)(,(\$|\d+))?p$")
 
 
-def _scan(cmd: str) -> list[str] | None:
-    """Split ``cmd`` at unquoted ``|`` into segments; None when it holds an unquoted ``; & < > * ? [ \\`` or a
-    newline, or a ``$`` or a backtick anywhere (``$'..'`` / ``$".."`` / ``$(`` / ``${``), quoted or not."""
+#: Fixed vocabulary of ``bash_reject_rule`` results (ledger ``rule_detail``; never the command text).
+BASH_RULES = frozenset({"dollar", "backtick", "backslash", "redirect", "pipe", "chain", "glob", "secret_path",
+                        "first_word", "git_sub", "git_flag", "find_flag", "sed_flag", "sort_flag", "banned_word",
+                        "newline", "parse"})
+_STDERR_NULL = ("2>/dev/null", "2> /dev/null")  # the only redirect allowed: stderr to /dev/null
+
+
+def _scan(cmd: str) -> tuple[list[str] | None, str | None]:
+    """``(segments, None)`` or ``(None, rule)``. Splits ``cmd`` at unquoted ``|``. Rejects an unquoted
+    ``; & < > * ? [ \\`` or newline, and a ``$`` or backtick anywhere; a backslash is allowed only inside quotes.
+    The exact tokens ``2>/dev/null`` / ``2> /dev/null`` (whitespace-bounded, unquoted) are stripped first."""
     segs, cur, quote = [], [], None
-    i = 0
-    while i < len(cmd):
+    i, n = 0, len(cmd)
+    while i < n:
         c = cmd[i]
         if quote == "'":
             cur.append(c)
             if c == "'":
                 quote = None
         elif c in "\n\r\0":
-            return None
-        elif c == "`" or c == "$":
-            return None
+            return None, "newline"
+        elif c == "`":
+            return None, "backtick"
+        elif c == "$":
+            return None, "dollar"
         elif quote == '"':
             cur.append(c)
             if c == "\\":
-                return None
-            if c == '"':
+                if i + 1 >= n or cmd[i + 1] in "\n\r\0":
+                    return None, "newline"
+                if cmd[i + 1] in "$`":
+                    return None, "dollar" if cmd[i + 1] == "$" else "backtick"
+                i += 1
+                cur.append(cmd[i])
+            elif c == '"':
                 quote = None
         elif c in ("'", '"'):
             quote = c
             cur.append(c)
-        elif c in ";&<>\\*?[":
-            return None
+        elif c == "2" and (i == 0 or cmd[i - 1].isspace()) and any(
+                cmd.startswith(t, i) and (i + len(t) == n or cmd[i + len(t)] in " \t|") for t in _STDERR_NULL):
+            i += len(next(t for t in _STDERR_NULL if cmd.startswith(t, i))) - 1
+        elif c == "\\":
+            return None, "backslash"
+        elif c in "<>":
+            return None, "redirect"
+        elif c == "&":
+            return None, "redirect" if cmd[i + 1:i + 2] == ">" else "chain"
+        elif c == ";":
+            return None, "chain"
+        elif c in "*?[":
+            return None, "glob"
         elif c == "|":
             segs.append("".join(cur))
             cur = []
@@ -163,78 +189,105 @@ def _scan(cmd: str) -> list[str] | None:
             cur.append(c)
         i += 1
     if quote is not None:
-        return None
+        return None, "parse"
     segs.append("".join(cur))
-    return segs
+    return segs, None
 
 
-def _segment_ok(seg: str, first_allowed) -> bool:
+def _segment_rule(seg: str, first_allowed) -> str | None:
     toks = shlex.split(seg)
     if not toks:
-        return False
+        return "pipe"
     first, rest = toks[0], toks[1:]
     if first == "git":
         if not rest or rest[0] not in _GIT_SUB or "git" not in first_allowed:
-            return False
+            return "git_sub"
         if any(t in _GIT_BAD_TOKENS or t.startswith(_GIT_BAD_PREFIX)
                or (t.startswith("-") and not t.startswith("--") and "O" in t) for t in rest):
-            return False
+            return "git_flag"
         if rest[0] == "branch":
             opts = [t for t in rest[1:]]
             if any(t.startswith("-") and t not in _BRANCH_SAFE for t in opts):
-                return False
+                return "git_flag"
             listing = any(t in ("--list", "-l", "--contains", "--merged", "--no-merged") for t in opts)
             if any(not t.startswith("-") for t in opts) and not listing:
-                return False
-        return True
+                return "git_flag"
+        return None
     if first == "sed":
         if "sed" not in first_allowed or len(rest) < 2 or rest[0] != "-n" or not _SED_SCRIPT.match(rest[1]):
-            return False
-        return all(not t.startswith("-") for t in rest[2:])
+            return "sed_flag"
+        return None if all(not t.startswith("-") for t in rest[2:]) else "sed_flag"
     if first not in first_allowed or first not in _BASH_FIRST:
-        return False
+        return "first_word"
     flags = {t for t in rest if t.startswith("-") and t != "-"}
     if first == "find" and any(t in _FIND_BAD for t in rest):
-        return False
+        return "find_flag"
     if first in ("sort", "uniq", "tree") and any(
             f.startswith("--output") or (not f.startswith("--") and "o" in f) for f in flags if f != "-"):
-        return False
+        return "sort_flag"
     if first == "tree" and any(f == "-R" or (not f.startswith("--") and ("H" in f or "R" in f)) for f in flags):
-        return False
+        return "sort_flag"
     if first == "uniq" and len([t for t in rest if not t.startswith("-") or t == "-"]) > 1:
-        return False
+        return "sort_flag"
     if first == "date" and any(f in ("-s", "--set") or f.startswith("--set=") for f in flags):
-        return False
+        return "first_word"
     if first == "file" and "-C" in flags:
-        return False
+        return "first_word"
     if first == "rg" and any(f in ("-z", "--search-zip", "--pre", "--hostname-bin")
                              or f.startswith(("--pre=", "--hostname-bin=")) for f in flags):
-        return False
+        return "first_word"
     if first == "tail" and any(f in ("-f", "-F", "--follow") or f.startswith("--follow=") for f in flags):
-        return False
-    return True
+        return "first_word"
+    return None
 
 
-def bash_is_readonly(cmd) -> bool:
-    """Conservative allowlist for a Bash command: True only for a plain read-only command (or a pipeline whose
-    later stages are head/tail/wc/sort/uniq/grep). Anything unparsed or unlisted is False. Never raises."""
+def bash_reject_rule(cmd) -> str | None:
+    """None when ``cmd`` is a plain read-only command (or a pipeline whose later stages are
+    head/tail/wc/sort/uniq/grep); else the name of the rule that rejected it (a ``BASH_RULES`` value). Never
+    raises."""
     try:
         if not isinstance(cmd, str) or not cmd.strip() or len(cmd) > 2000:
-            return False
-        if "$" in cmd or _FORBIDDEN_WORD.search(cmd) or _SECRET_PATH.search(cmd):
-            return False
-        segs = _scan(cmd)
+            return "parse"
+        if "$" in cmd:
+            return "dollar"
+        if _FORBIDDEN_WORD.search(cmd):
+            return "banned_word"
+        if _SECRET_PATH.search(cmd):
+            return "secret_path"
+        segs, rule = _scan(cmd)
+        if rule:
+            return rule
         if not segs:
-            return False
+            return "parse"
         first_ok = _BASH_FIRST | {"git", "sed"}
         for n, seg in enumerate(segs):
             if not seg.strip():
-                return False  # `||` or a dangling pipe
-            if not _segment_ok(seg, first_ok if n == 0 else _PIPE_TARGETS):
-                return False
-        return True
+                return "pipe"  # `||` or a dangling pipe
+            r = _segment_rule(seg, first_ok if n == 0 else _PIPE_TARGETS)
+            if r:
+                return r
+        return None
     except Exception:  # noqa: BLE001
-        return False
+        return "parse"
+
+
+def bash_is_readonly(cmd) -> bool:
+    return bash_reject_rule(cmd) is None
+
+
+def bash_detail(message) -> str | None:
+    """Rule that rejected the first non-read-only Bash call in a reply (ledger ``rule_detail``). Never raises."""
+    try:
+        for b in (message or {}).get("content") or []:
+            if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") == "Bash":
+                inp = b.get("input")
+                inp = json.loads(inp) if isinstance(inp, str) else inp
+                r = bash_reject_rule(inp.get("command"))
+                if r:
+                    return r
+    except Exception:  # noqa: BLE001
+        pass
+    return None
 
 
 def _strings(obj, out: list, depth: int = 0) -> None:

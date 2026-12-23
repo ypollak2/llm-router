@@ -1162,6 +1162,8 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
                 except Exception:  # noqa: BLE001
                     easy_ok, easy_reason = False, easy_route.E_CHECK_ERROR
                 easy["check"] = "pass" if easy_ok else easy_reason
+                if easy_reason == easy_route.E_BASH:
+                    easy["rule_detail"] = easy_route.bash_detail(message) or "parse"  # rule name only, never the command
                 if not easy_ok:
                     message, err, reason = None, easy_reason, easy_reason
                     row["_r1_reject"] = True
