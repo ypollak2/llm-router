@@ -165,7 +165,7 @@ def test_bash_allowlist_rejects(cmd):
 QUOTED_OK = ['grep -n "PROMPT_CAP_TOKENS\\|LOCAL_NUM_PREDICT" src/a.py', "grep -rn foo /x 2>/dev/null",
              "grep -rn foo /x 2> /dev/null", "grep -rn foo /x 2>/dev/null | head -5", "grep 'a\\|b' f",
              'grep "a\\"b" f', "ls 2>/dev/null | wc -l"]
-BYPASS = ['grep "a\\|b" f; rm x', "grep a\\ b f", 'grep "$(id)" f', 'grep "\\`id\\`" f', "ls 2>&1", "ls >/dev/null",
+BYPASS = ["cat =(touch m)", "ls .(e:'touch m':)", 'cat .(e:"touch m":)', 'grep "a\\|b" f; rm x', "grep a\\ b f", 'grep "$(id)" f', 'grep "\\`id\\`" f', "ls 2>&1", "ls >/dev/null",
           "ls 2>x", "ls &>/dev/null", "cat a 2>/dev/null > b", "ls 2>/dev/nullx", "ls2>/dev/null", "ls 2>/dev/null &",
           "ls '2>/dev/null' > b", 'grep "a\\$HOME" f', 'grep "a\\`x" f', "ls >", "ls 1>/dev/null", "ls < a"]
 

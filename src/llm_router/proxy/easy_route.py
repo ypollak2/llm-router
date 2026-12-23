@@ -133,7 +133,7 @@ _SED_SCRIPT = re.compile(r"^(\$|\d+)(,(\$|\d+))?p$")
 #: Fixed vocabulary of ``bash_reject_rule`` results (ledger ``rule_detail``; never the command text).
 BASH_RULES = frozenset({"dollar", "backtick", "backslash", "redirect", "pipe", "chain", "glob", "secret_path",
                         "first_word", "git_sub", "git_flag", "find_flag", "sed_flag", "sort_flag", "banned_word",
-                        "newline", "parse"})
+                        "newline", "paren", "parse"})
 _STDERR_NULL = ("2>/dev/null", "2> /dev/null")  # the only redirect allowed: stderr to /dev/null
 
 
@@ -182,6 +182,8 @@ def _scan(cmd: str) -> tuple[list[str] | None, str | None]:
             return None, "chain"
         elif c in "*?[":
             return None, "glob"
+        elif c in "()":
+            return None, "paren"  # zsh: =(cmd) process substitution, x(e:cmd:) glob qualifier
         elif c == "|":
             segs.append("".join(cur))
             cur = []
