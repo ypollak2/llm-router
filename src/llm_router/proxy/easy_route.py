@@ -7,11 +7,14 @@ prompt cap, health, breaker, claude marker, media) still applies. The local repl
 :func:`check` AFTER generation and BEFORE delivery; a reject takes the ordinary local-failure fallback to
 Claude (proxy/server.py, the same path as the R1 gate), so the user sees a Claude answer and nothing else.
 
-Evidence for the class (audit folder heavy-route-2026-12-23, ``evidence/step1_split.md``, ``bin/split.py``):
-read-only sub-agent calls with an estimated prompt <= 25,000 tokens were 262 of 8,251 billed Claude calls
-(3.18% of calls) and 1.93% of Claude dollars in the clean window 2026-12-12 .. 2026-12-23. The ceiling on any
-saving is therefore small. Local quality on this class was measured BELOW Claude in the prior audit (about
--28 points [-37, -19], n = 40, to -57 points unclamped), which is why every reply is gated and fails closed.
+Evidence for the class (audit folder heavy-route-2026-12-23, ``evidence/step1_split.md``, CLEAN window
+2026-12-12 .. 2026-12-23T18:00Z, row C'): read-only sub-agent calls with an estimated prompt <= 25,000 tokens were
+158 billed Claude calls = $7.09 = 1.20% of Claude dollars, of which only $2.60 = 0.44% is first-call. (Row D of
+that file, 262 calls = 1.93%, also holds side calls and no-tools calls; those are NOT built.) The ceiling on any
+saving is therefore small. No quality measurement exists on this exact class with these checks. Prior audits
+(local-noncrit-2026-12-22/REPORT.md): sub-agent door n=3 at -25 (not passed, n<20); Q&A door n=40 at -28.0
+[-37.2, -19.3] fail-closed (27/40 are synthetic harness prompts; n=13 real prompts -33.2), served-only -40 pts.
+The checks do not predict quality. Every reply is gated and fails closed to Claude.
 
 :func:`classify` is a pure function of the request body (and an optional token estimate): it never reads the
 output, a cost, a history of results or the clock, does no I/O and never raises (an error means "not easy").
@@ -75,8 +78,9 @@ def classify(body: dict, est_tokens: int | None = None) -> EasyVerdict:
             if not isinstance(name, str) or name not in READONLY_TOOLS:
                 return EasyVerdict(False, "none", "tool_not_readonly")
         est = est_tokens if (isinstance(est_tokens, int) and not isinstance(est_tokens, bool)) \
-            else round(len(json.dumps(body)) * _EST_PER_BYTE)
-        if est > local_mode.PROMPT_CAP_TOKENS:
+            else round(len(json.dumps(body)) * _EST_PER_BYTE)  # serialised once
+        # never above the measured 25k class, lower when the cap in force is lower
+        if est > min(local_mode.prompt_cap_tokens(), local_mode.PROMPT_CAP_TOKENS):
             return EasyVerdict(False, "none", "over_cap")
         if local_mode.has_media(body):
             return EasyVerdict(False, "none", "media")
@@ -96,6 +100,7 @@ E_UNKNOWN_TOOL = "easy_unknown_tool"
 E_NOT_READONLY = "easy_tool_not_readonly"
 E_INVALID_INPUT = "easy_invalid_input"
 E_BASH = "easy_bash_not_readonly"
+E_WEBFETCH = "easy_webfetch_host"
 E_OFF_TOPIC = "easy_off_topic"
 E_BAD_REF = "easy_invented_ref"
 E_CHECK_ERROR = "easy_check_error"
@@ -117,16 +122,17 @@ _BASH_FIRST = frozenset("ls cat head tail wc grep rg find file stat pwd echo whi
 _PIPE_TARGETS = frozenset({"head", "tail", "wc", "sort", "uniq", "grep"})
 _GIT_SUB = frozenset({"log", "status", "diff", "show", "branch", "rev-parse", "ls-files", "blame", "grep", "shortlog",
                       "describe"})
-_GIT_BAD_TOKENS = frozenset({"-C", "config", "checkout", "reset", "clean", "push", "commit", "-O",
-                             "--open-files-in-pager"})
+_GIT_BAD_TOKENS = frozenset({"-C", "-c", "config", "checkout", "reset", "clean", "push", "commit"})
+_GIT_BAD_PREFIX = ("--output", "--open-files-in-pager", "-O", "--ext-diff", "--textconv", "--exec-path", "--config")
+_SECRET_PATH = re.compile(r"\.env|\.ssh|\.aws|credentials|id_rsa|\.netrc|\.npmrc|keychain|\.gnupg", re.I)
 _BRANCH_SAFE = frozenset({"-a", "-r", "-v", "-vv", "--list", "-l", "--show-current", "--contains", "--merged",
                           "--no-merged", "--all", "--remotes"})
 _SED_SCRIPT = re.compile(r"^(\$|\d+)(,(\$|\d+))?p$")
 
 
 def _scan(cmd: str) -> list[str] | None:
-    """Split ``cmd`` at unquoted ``|`` into segments; None when it holds an unquoted ``; & < > ` \\`` or newline,
-    or ``$(`` / ``${`` / a backtick anywhere outside single quotes."""
+    """Split ``cmd`` at unquoted ``|`` into segments; None when it holds an unquoted ``; & < > * ? [ \\`` or a
+    newline, or a ``$`` or a backtick anywhere (``$'..'`` / ``$".."`` / ``$(`` / ``${``), quoted or not."""
     segs, cur, quote = [], [], None
     i = 0
     while i < len(cmd):
@@ -137,7 +143,7 @@ def _scan(cmd: str) -> list[str] | None:
                 quote = None
         elif c in "\n\r\0":
             return None
-        elif c == "`" or (c == "$" and cmd[i + 1:i + 2] in ("(", "{")):
+        elif c == "`" or c == "$":
             return None
         elif quote == '"':
             cur.append(c)
@@ -148,7 +154,7 @@ def _scan(cmd: str) -> list[str] | None:
         elif c in ("'", '"'):
             quote = c
             cur.append(c)
-        elif c in ";&<>\\":
+        elif c in ";&<>\\*?[":
             return None
         elif c == "|":
             segs.append("".join(cur))
@@ -170,7 +176,8 @@ def _segment_ok(seg: str, first_allowed) -> bool:
     if first == "git":
         if not rest or rest[0] not in _GIT_SUB or "git" not in first_allowed:
             return False
-        if any(t in _GIT_BAD_TOKENS or t.startswith("--output") for t in rest):
+        if any(t in _GIT_BAD_TOKENS or t.startswith(_GIT_BAD_PREFIX)
+               or (t.startswith("-") and not t.startswith("--") and "O" in t) for t in rest):
             return False
         if rest[0] == "branch":
             opts = [t for t in rest[1:]]
@@ -186,12 +193,15 @@ def _segment_ok(seg: str, first_allowed) -> bool:
         return all(not t.startswith("-") for t in rest[2:])
     if first not in first_allowed or first not in _BASH_FIRST:
         return False
-    flags = {t for t in rest if t.startswith("-")}
+    flags = {t for t in rest if t.startswith("-") and t != "-"}
     if first == "find" and any(t in _FIND_BAD for t in rest):
         return False
-    if first in ("sort", "uniq", "tree") and any(f == "-o" or f.startswith("--output") for f in flags):
+    if first in ("sort", "uniq", "tree") and any(
+            f.startswith("--output") or (not f.startswith("--") and "o" in f) for f in flags if f != "-"):
         return False
-    if first == "uniq" and len([t for t in rest if not t.startswith("-")]) > 1:
+    if first == "tree" and any(f == "-R" or (not f.startswith("--") and ("H" in f or "R" in f)) for f in flags):
+        return False
+    if first == "uniq" and len([t for t in rest if not t.startswith("-") or t == "-"]) > 1:
         return False
     if first == "date" and any(f in ("-s", "--set") or f.startswith("--set=") for f in flags):
         return False
@@ -211,7 +221,7 @@ def bash_is_readonly(cmd) -> bool:
     try:
         if not isinstance(cmd, str) or not cmd.strip() or len(cmd) > 2000:
             return False
-        if _FORBIDDEN_WORD.search(cmd):
+        if "$" in cmd or _FORBIDDEN_WORD.search(cmd) or _SECRET_PATH.search(cmd):
             return False
         segs = _scan(cmd)
         if not segs:
@@ -295,6 +305,15 @@ def _ref_ok(path: str, line: str, request_text: str) -> bool:
     return False
 
 
+def _host_in_request(url, body: dict) -> bool:
+    """WebFetch only to a host the request text already names (blocks sending read data to an arbitrary host)."""
+    from urllib.parse import urlparse
+    if not isinstance(url, str):
+        return False
+    host = (urlparse(url).hostname or "").lower()
+    return bool(host) and host in _request_text(body).lower()
+
+
 def check(message: dict, body: dict) -> tuple[bool, str]:
     """``(serve, reason)`` for a local reply to an easy-class request; ``reason`` is ``"pass"`` when served,
     else an ``easy_*`` code. Run after generation, before delivery. Pure apart from reading the file system for
@@ -325,12 +344,13 @@ def check(message: dict, body: dict) -> tuple[bool, str]:
                     return False, E_NOT_READONLY
                 if not _input_ok(c.get("input"), offered[name]):
                     return False, E_INVALID_INPUT
-                if name == "Bash":
-                    inp = c.get("input")
-                    if isinstance(inp, str):
-                        inp = json.loads(inp)
-                    if not bash_is_readonly(inp.get("command")):
-                        return False, E_BASH
+                inp = c.get("input")
+                if isinstance(inp, str):
+                    inp = json.loads(inp)
+                if name == "Bash" and not bash_is_readonly(inp.get("command")):
+                    return False, E_BASH
+                if name == "WebFetch" and not _host_in_request(inp.get("url"), body):
+                    return False, E_WEBFETCH
             return True, "pass"
         # E5: a final text answer
         brief_words = _content_words(_brief(body))

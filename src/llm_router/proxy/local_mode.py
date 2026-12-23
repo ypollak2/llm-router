@@ -453,8 +453,10 @@ def _easy_waives(body: dict) -> bool:
 
 def exempt_reason(body: dict, session_id: str | None,
                   parent_main: bool | None = None,
-                  policy: tuple[str, bool, bool, str | None] | None = None) -> tuple[str | None, str | None]:
-    """``(detail, overrides_problem)`` for D-448. ``detail`` is ``coordinator_session`` when the
+                  policy: tuple[str, bool, bool, str | None] | None = None,
+                  waive_easy: bool = True) -> tuple[str | None, str | None]:
+    """``(detail, overrides_problem)`` for D-448. ``waive_easy=False`` asks what the answer would be without the
+    LLM_ROUTER_EASY_ROUTE waiver (the ledger's ``waived`` field). ``detail`` is ``coordinator_session`` when the
     session is listed in ``session_kind_overrides.json`` with a kind other than ``organic`` (the same
     reader the KPI code uses: ``session_kind.override_of``), else ``subagent_thread`` when the request
     carries the proxy's own sub-agent evidence (``steps.is_main_thread`` is False, i.e. no Agent launcher or ``steps.is_subagent_request``: the sub-agent system-prompt
@@ -519,14 +521,14 @@ def exempt_reason(body: dict, session_id: str | None,
                 return EXEMPT_COORDINATOR_MAIN, problem
     if not sub_exempt:
         headless = _headless_subagent(body, session_id)  # SAVEFIX-A2; with ``subagent`` the check below covers it
-        return (None if headless and _easy_waives(body) else headless), problem
+        return (None if headless and waive_easy and _easy_waives(body) else headless), problem
     try:
         if is_subagent_request(body):
-            return (None if _easy_waives(body) else EXEMPT_SUBAGENT), problem
+            return (None if waive_easy and _easy_waives(body) else EXEMPT_SUBAGENT), problem
         # rv40: the proxy's own thread evidence (the signal behind the row's is_main_thread and
         # turn_origin=subagent_brief) says this is not the main thread. ``None`` (unknown) is not exempt.
         if is_main_thread(body, parent_main) is False:
-            return (None if _easy_waives(body) else EXEMPT_SUBAGENT), problem
+            return (None if waive_easy and _easy_waives(body) else EXEMPT_SUBAGENT), problem
     except Exception:  # noqa: BLE001
         pass
     return None, problem
