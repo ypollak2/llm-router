@@ -441,6 +441,16 @@ def pin_turn_max_fallbacks() -> int:
         return 3
 
 
+def _easy_waives(body: dict) -> bool:
+    """LLM_ROUTER_EASY_ROUTE: a sub-agent call of the easy class (``easy_route.classify``) is not exempt. Used only
+    where ``exempt_reason`` would return EXEMPT_SUBAGENT / EXEMPT_HEADLESS; flag off, no classification is made."""
+    from llm_router.proxy import easy_route
+    try:
+        return easy_route.enabled() and easy_route.classify(body).easy
+    except Exception:  # noqa: BLE001 - the exemption stands
+        return False
+
+
 def exempt_reason(body: dict, session_id: str | None,
                   parent_main: bool | None = None,
                   policy: tuple[str, bool, bool, str | None] | None = None) -> tuple[str | None, str | None]:
@@ -508,14 +518,15 @@ def exempt_reason(body: dict, session_id: str | None,
             if not is_sub:
                 return EXEMPT_COORDINATOR_MAIN, problem
     if not sub_exempt:
-        return _headless_subagent(body, session_id), problem  # SAVEFIX-A2; with ``subagent`` the check below covers it
+        headless = _headless_subagent(body, session_id)  # SAVEFIX-A2; with ``subagent`` the check below covers it
+        return (None if headless and _easy_waives(body) else headless), problem
     try:
         if is_subagent_request(body):
-            return EXEMPT_SUBAGENT, problem
+            return (None if _easy_waives(body) else EXEMPT_SUBAGENT), problem
         # rv40: the proxy's own thread evidence (the signal behind the row's is_main_thread and
         # turn_origin=subagent_brief) says this is not the main thread. ``None`` (unknown) is not exempt.
         if is_main_thread(body, parent_main) is False:
-            return EXEMPT_SUBAGENT, problem
+            return (None if _easy_waives(body) else EXEMPT_SUBAGENT), problem
     except Exception:  # noqa: BLE001
         pass
     return None, problem

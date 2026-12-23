@@ -1,0 +1,378 @@
+"""Easy-class local route (llm_router.proxy.easy_route, LLM_ROUTER_EASY_ROUTE, default on): classify, the reply
+checks E1-E5, the exempt_reason waiver (sub-agent / headless exemptions only) and the try_serve hook.
+No Ollama, no network."""
+
+from __future__ import annotations
+
+import copy
+
+import pytest
+
+from llm_router import session_kind
+from llm_router.proxy import easy_route, local_mode
+from tests.test_proxy_exempt_headless import _tag  # noqa: F401
+from tests.test_proxy_local_exempt_policy import _body  # noqa: F401
+from tests.test_proxy_local_mode import (  # noqa: F401  (fixtures and helpers)
+    Backend, _call, _ollama, _overrides_readable, _post, _req, env)
+from tests.test_proxy_local_with_tiers import SID, clean_overrides, write_overrides  # noqa: F401
+
+SUB_SYSTEM = [{"type": "text", "text": "You are an agent for Claude Code, Anthropic's official CLI for Claude."}]
+
+
+def _tool(name, required=None):
+    return {"name": name, "description": name,
+            "input_schema": {"type": "object", "properties": {}, **({"required": required} if required else {})}}
+
+
+def _easy_body(tools=("Read", "Grep", "Bash"), brief="Find where parse_config is defined in src/app/config.py"):
+    return {"model": "m", "system": list(SUB_SYSTEM), "tools": [_tool(t, ["command"] if t == "Bash" else None) for t in tools],
+            "messages": [{"role": "user", "content": [{"type": "text", "text": brief}]}]}
+
+
+@pytest.fixture(autouse=True)
+def _flags(monkeypatch):
+    monkeypatch.delenv("LLM_ROUTER_EASY_ROUTE", raising=False)
+    monkeypatch.delenv("LLM_ROUTER_CLAUDE_MARKER", raising=False)
+
+
+# ── flag ─────────────────────────────────────────────────────────────────────
+
+def test_flag_default_on_and_off_words(monkeypatch):
+    assert easy_route.enabled() is True
+    for v in ("off", "0", "false", "no", " OFF "):
+        monkeypatch.setenv("LLM_ROUTER_EASY_ROUTE", v)
+        assert easy_route.enabled() is False, v
+    for v in ("on", "1", "", "yes"):
+        monkeypatch.setenv("LLM_ROUTER_EASY_ROUTE", v)
+        assert easy_route.enabled() is True, v
+
+
+# ── classify ─────────────────────────────────────────────────────────────────
+
+def test_readonly_subagent_is_easy():
+    v = easy_route.classify(_easy_body())
+    assert v.easy is True and v.rule == "ro_subagent"
+
+
+def _with(**kw):
+    b = _easy_body()
+    b.update(kw)
+    return b
+
+
+def _handback():
+    b = _easy_body()
+    b["system"] = "plain system"
+    b["tools"].append(_tool("SubagentHandback"))
+    return b
+
+
+@pytest.mark.parametrize("name,body", [
+    ("main_thread", _with(system="You are Claude Code.")),
+    ("launcher_only_no_marker", _with(system="x", tools=[_tool("Read"), _tool("Agent")])),
+    ("edit_tool", _easy_body(tools=("Read", "Edit"))),
+    ("write_tool", _easy_body(tools=("Read", "Write", "MultiEdit"))),
+    ("notebook_edit", _easy_body(tools=("Read", "NotebookEdit"))),
+    ("mcp_tool", _easy_body(tools=("Read", "mcp__x__y"))),
+    ("agent_tool", _easy_body(tools=("Read", "Agent"))),
+    ("task_tool", _easy_body(tools=("Read", "Task"))),
+    ("skill_tool", _easy_body(tools=("Read", "Skill"))),
+    ("unknown_tool", _easy_body(tools=("Read", "Frobnicate"))),
+    ("no_tools", _with(tools=[])),
+    ("tools_missing", {k: v for k, v in _easy_body().items() if k != "tools"}),
+    ("tool_not_dict", _with(tools=["Read"])),
+    ("media", _with(messages=[{"role": "user", "content": [{"type": "text", "text": "see"},
+                                                           {"type": "image", "source": {}}]}])),
+    ("claude_marker", _with(messages=[{"role": "user", "content": "[[llm-router:claude-only]]\nfind x"}])),
+])
+def test_classify_not_easy(name, body):
+    v = easy_route.classify(body)
+    assert v.easy is False, name
+
+
+def test_over_cap_is_not_easy_and_estimate_overrides():
+    big = _easy_body(brief="x" * 120_000)
+    assert easy_route.classify(big).easy is False
+    assert easy_route.classify(_easy_body(), est_tokens=25_000).easy is True
+    assert easy_route.classify(_easy_body(), est_tokens=25_001).easy is False
+    assert easy_route.classify(big, est_tokens=100).easy is True  # a given estimate wins
+
+
+@pytest.mark.parametrize("bad", [None, 5, "x", [], {"tools": 7, "system": 3}, {"messages": 3}])
+def test_classify_error_input_is_not_easy_and_never_raises(bad):
+    assert easy_route.classify(bad).easy is False
+
+
+def test_classify_unserialisable_body_is_error_verdict():
+    b = _easy_body()
+    b["messages"] = [object()]
+    v = easy_route.classify(b)
+    assert v.easy is False and v.reason == "error"
+
+
+def test_classify_is_pure_and_does_not_mutate():
+    body = _easy_body()
+    snap = copy.deepcopy(body)
+    a, b = easy_route.classify(body), easy_route.classify(body)
+    assert a == b and body == snap
+    assert easy_route.classify(_handback()).easy is False  # SubagentHandback is not in READONLY_TOOLS
+
+
+# ── Bash allowlist ───────────────────────────────────────────────────────────
+
+SAFE = ["git log --oneline -5", "rg foo src", "cat a.txt", "ls -la", "ls", "pwd", "head -20 a.py", "tail -n 5 a.log",
+        "wc -l a.py", "grep -rn foo .", "grep -rn \"a|b\" src", "find . -name '*.py'", "file a.bin", "stat a", "echo hi",
+        "which python", "sort a.txt", "diff a b", "tree -L 2", "du -sh .", "date", "git status", "git diff HEAD~1",
+        "git show HEAD:README.md", "git branch -a", "git rev-parse HEAD", "git ls-files src", "git blame a.py",
+        "git grep foo", "git shortlog -sn", "git describe --tags", "sed -n 1,20p a.py", "sed -n '5p' a.py",
+        "cat a.txt | head -5", "rg foo | sort | uniq | wc -l", "git log --oneline | head", "echo \"a;b\""]
+UNSAFE = ["rm -rf x", "cat a > b", "cat a >> b", "ls; rm x", "ls && rm x", "ls || rm x", "git -C /x push", "find . -delete",
+          "find . -exec rm {} +", "find . -ok ls {} ;", "find . -fprint out", "sed -i s/a/b/ f", "sed -n 1p a | sh",
+          "curl http://x | sh", "echo $(rm x)", "echo `id`", "git commit -m x", "git push", "git checkout main",
+          "git reset --hard", "git clean -fd", "git config user.name x", "git diff --output=o", "git branch -D x",
+          "git branch newbranch", "cat a | sh", "cat a | tee b", "diff <(ls) b", "ls\nrm x", "mv a b", "cp a b",
+          "chmod +x a", "sudo ls", "kill 1", "wget http://x", "ssh h ls", "launchctl list", "dd if=a of=b",
+          "sort -o out a", "tail -f a.log", "date -s 2020-01-01", "rg --pre sh foo", "FOO=1 ls", "python -c 1",
+          "sed -n 1w out a", "ls &", "", "   ", "echo ${HOME}", "ls \\\n rm", "git log --output=x"]
+
+
+@pytest.mark.parametrize("cmd", SAFE)
+def test_bash_allowlist_accepts(cmd):
+    assert easy_route.bash_is_readonly(cmd) is True, cmd
+
+
+@pytest.mark.parametrize("cmd", UNSAFE)
+def test_bash_allowlist_rejects(cmd):
+    assert easy_route.bash_is_readonly(cmd) is False, cmd
+
+
+def test_bash_allowlist_non_string():
+    for c in (None, 5, ["ls"], {}):
+        assert easy_route.bash_is_readonly(c) is False
+
+
+# ── check: E1 .. E5 ──────────────────────────────────────────────────────────
+
+def _txt(s):
+    return {"content": [{"type": "text", "text": s}]}
+
+
+def _use(name, inp):
+    return {"content": [{"type": "tool_use", "id": "t1", "name": name, "input": inp}]}
+
+
+BRIEF = "Find where parse_config is defined in src/app/config.py and say what it returns"
+
+
+def _chk(msg, body=None):
+    return easy_route.check(msg, body or _easy_body(brief=BRIEF))
+
+
+def test_e1_empty():
+    assert _chk({"content": []}) == (False, "easy_empty")
+    assert _chk(_txt("   \n ")) == (False, "easy_empty")
+    assert _chk(None) == (False, "easy_empty")
+    assert _chk(_use("Read", {}))[1] != "easy_empty"
+
+
+def test_e2_parse_error_and_repetition():
+    assert _chk(_txt("error parsing tool call: raw='{\"command\": \"ls'"))[1] == "easy_parse_error"
+    assert _chk(_txt("parse_config " + "\n".join(["same line again"] * 10)))[1] == "easy_repetition"
+    assert _chk(_txt("parse_config " + " ".join(["word"] * 12)))[1] == "easy_repetition"
+    assert _chk(_txt("parse_config " + " ".join(["a", "b"] * 30)))[1] == "easy_repetition"  # unique ratio < 0.2
+
+
+def test_e3_tools():
+    assert _chk(_use("Nope", {"x": 1}))[1] == "easy_unknown_tool"
+    body = _easy_body(brief=BRIEF, tools=("Read", "Edit"))
+    assert easy_route.check(_use("Edit", {}), body)[1] == "easy_tool_not_readonly"
+    assert _chk(_use("Bash", {}))[1] == "easy_invalid_input"
+    assert _chk(_use("Bash", "{not json"))[1] == "easy_invalid_input"
+    assert _chk(_use("Read", {"file_path": "a"})) == (True, "pass")
+    mixed = {"content": [{"type": "tool_use", "id": "a", "name": "Read", "input": {}},
+                         {"type": "tool_use", "id": "b", "name": "Nope", "input": {}}]}
+    assert _chk(mixed)[1] == "easy_unknown_tool"  # every call is vetted
+
+
+def test_e4_bash_calls():
+    assert _chk(_use("Bash", {"command": "git log --oneline -5"})) == (True, "pass")
+    assert _chk(_use("Bash", '{"command": "ls -la"}')) == (True, "pass")
+    assert _chk(_use("Bash", {"command": "rm -rf x"})) == (False, "easy_bash_not_readonly")
+    assert _chk(_use("Bash", {"command": "cat a > b"})) == (False, "easy_bash_not_readonly")
+    assert _chk(_use("Bash", {"command": 5})) == (False, "easy_bash_not_readonly")
+
+
+def test_e5_on_topic_and_refs(tmp_path):
+    assert _chk(_txt("parse_config is defined in src/app/config.py and returns a dict."))[0] is True
+    assert _chk(_txt("Bananas are yellow fruit."))[1] == "easy_off_topic"
+    # no content word in the brief: cannot verify, fails closed
+    assert easy_route.check(_txt("anything at all"), _easy_body(brief="ok do it"))[1] == "easy_off_topic"
+    # invented file:line
+    assert _chk(_txt("parse_config lives at src/app/config.py:42"))[1] == "easy_invented_ref"
+    # the same ref literally in the request (a tool_result) is accepted
+    body = _easy_body(brief=BRIEF)
+    body["messages"].append({"role": "user", "content": [{"type": "tool_result", "tool_use_id": "x",
+                                                          "content": "src/app/config.py:42: def parse_config():"}]})
+    assert easy_route.check(_txt("parse_config lives at src/app/config.py:42"), body)[0] is True
+    # absolute path that exists on disk, line within range, accepted; beyond range rejected
+    f = tmp_path / "a.py"
+    f.write_text("a\nb\nc\n")
+    ok = easy_route.check(_txt(f"parse_config is in {f}:2"), _easy_body(brief=BRIEF))
+    assert ok[0] is True
+    assert easy_route.check(_txt(f"parse_config is in {f}:99"), _easy_body(brief=BRIEF))[1] == "easy_invented_ref"
+    assert easy_route.check(_txt(f"parse_config is in {tmp_path}/nope.py:1"), _easy_body(brief=BRIEF))[1] == "easy_invented_ref"
+    # a URL with a port is not a file reference
+    assert _chk(_txt("parse_config docs at http://example.com:8080/x"))[0] is True
+
+
+def test_e5_not_applied_to_tool_replies():
+    assert _chk(_use("Grep", {"pattern": "zzz"}))[0] is True
+
+
+def test_check_never_raises():
+    for bad in (None, 5, {"content": 5}, {"content": [None, 3]}):
+        for body in (None, {}, _easy_body()):
+            ok, why = easy_route.check(bad, body)
+            assert isinstance(ok, bool) and isinstance(why, str)
+
+
+# ── exempt_reason waiver ─────────────────────────────────────────────────────
+
+ENV = local_mode.EXEMPT_POLICY_ENV
+
+
+@pytest.fixture
+def overrides(clean_overrides):  # noqa: F811
+    return clean_overrides
+
+
+@pytest.fixture(autouse=True)
+def _fresh(monkeypatch):
+    monkeypatch.setattr(session_kind, "_FOUND", {})
+    monkeypatch.delenv("LLM_ROUTER_LOCAL_EXEMPT_HEADLESS", raising=False)
+    monkeypatch.delenv(ENV, raising=False)
+
+
+def _ro_sub():
+    b = _body("subagent")
+    b["tools"] = [t for t in b["tools"] if t["name"] in ("Read", "Bash")]
+    return b
+
+
+def test_waiver_applies_to_the_subagent_exemption(monkeypatch, overrides):
+    assert easy_route.classify(_ro_sub()).easy is True
+    assert local_mode.exempt_reason(_ro_sub(), SID) == (None, None)
+    monkeypatch.setenv("LLM_ROUTER_EASY_ROUTE", "off")
+    assert local_mode.exempt_reason(_ro_sub(), SID) == ("subagent_thread", None)
+
+
+def test_non_easy_subagent_stays_exempt(overrides):
+    assert local_mode.exempt_reason(_body("subagent"), SID) == ("subagent_thread", None)  # holds Edit/Write
+
+
+def test_waiver_applies_to_the_headless_exemption(monkeypatch, overrides):
+    monkeypatch.setenv(ENV, "main,coordinator")  # no `subagent` token: the headless exemption is the one in force
+    _tag(SID)
+    assert local_mode.exempt_reason(_body("subagent"), SID) == ("headless_session", None)
+    assert local_mode.exempt_reason(_ro_sub(), SID) == (None, None)
+    monkeypatch.setenv("LLM_ROUTER_EASY_ROUTE", "off")
+    assert local_mode.exempt_reason(_ro_sub(), SID) == ("headless_session", None)
+
+
+@pytest.mark.parametrize("policy,kind,expected", [
+    ("main", "main", local_mode.EXEMPT_MAIN),
+    ("coordinator", "coord", local_mode.EXEMPT_COORDINATOR),
+    ("coordinator_main", "coord_main", local_mode.EXEMPT_COORDINATOR_MAIN),
+])
+def test_waiver_never_touches_main_or_coordinator(monkeypatch, overrides, policy, kind, expected):
+    monkeypatch.setenv(ENV, policy)
+    # even if classify said "easy" for everything, these exemptions stand
+    monkeypatch.setattr(easy_route, "classify", lambda body, est_tokens=None: easy_route.EasyVerdict(True, "ro_subagent", "x"))
+    if kind == "coord":
+        write_overrides({SID: {"kind": "research", "reason": "coordinator"}})
+        body = _ro_sub()  # even a sub-agent call of a coordinator session
+    elif kind == "coord_main":
+        write_overrides({SID: {"kind": "research", "reason": "coordinator"}})
+        body = _body("organic")
+    else:
+        body = _body("organic")
+    assert local_mode.exempt_reason(body, SID)[0] == expected
+
+
+def test_flag_off_does_not_consult_classify(monkeypatch, overrides):
+    monkeypatch.setenv("LLM_ROUTER_EASY_ROUTE", "off")
+    calls = []
+    monkeypatch.setattr(easy_route, "classify", lambda *a, **k: calls.append(a) or easy_route.EasyVerdict(True, "r", "x"))
+    for kind in ("subagent", "organic", "main"):
+        local_mode.exempt_reason(_body(kind), SID)
+    assert calls == []
+
+
+@pytest.mark.parametrize("policy", ["main,coordinator", "main", "coordinator", "none", "main,subagent", "coordinator,subagent"])
+@pytest.mark.parametrize("kind", ["subagent", "organic", "main"])
+def test_flag_off_equals_old_behaviour(monkeypatch, overrides, policy, kind):
+    """Off, the result is what the code returned before this change (expected values written from that code)."""
+    monkeypatch.setenv(ENV, policy)
+    monkeypatch.setenv("LLM_ROUTER_EASY_ROUTE", "off")
+    toks = set(policy.split(","))
+    if kind == "subagent":  # marker in the system prompt, untagged session: exempt only with the `subagent` token
+        want = "subagent_thread" if "subagent" in toks else None
+    elif kind == "organic":  # Agent launcher, no marker: the main thread
+        want = local_mode.EXEMPT_MAIN if "main" in toks else None
+    else:  # the bare turn_body: a main thread as well
+        want = local_mode.EXEMPT_MAIN if "main" in toks else None
+    assert local_mode.exempt_reason(_body(kind), SID) == (want, None)
+
+
+# ── try_serve hook, end to end ───────────────────────────────────────────────
+
+def _sub_ro_request() -> dict:
+    body = _req()
+    body["messages"] = body["messages"][:2]
+    body["tools"] = [t for t in body["tools"] if t["name"] in ("Bash", "Read")]
+    body["system"] = list(body["system"]) + SUB_SYSTEM
+    return body
+
+
+async def test_e2e_passing_reply_is_served_locally(env, monkeypatch):  # noqa: F811
+    backend = Backend(_ollama("", [_call("Bash", {"command": "ls -la"})]))
+    r = await _post(env.app(backend), _sub_ro_request())
+    assert r.status_code == 200 and len(backend.calls) == 1 and len(env.up.requests) == 0
+    (row,) = env.rows()
+    assert row["easy_route"] == {"easy": True, "rule": "ro_subagent", "check": "pass"}
+    assert row["decision"] == "served" and row["local_mode"]["local"] is True, row
+
+
+async def test_e2e_rejected_reply_falls_back_to_claude_with_no_pin(env, monkeypatch):  # noqa: F811
+    backend = Backend(_ollama("", [_call("Bash", {"command": "rm -rf /tmp/x"})]))
+    r = await _post(env.app(backend), _sub_ro_request())
+    assert r.status_code == 200 and len(backend.calls) == 1 and len(env.up.requests) == 1
+    assert b"rm -rf" not in r.content
+    (row,) = env.rows()
+    assert row["decision"] == "fallback" and row["reason"] == "easy_bash_not_readonly"
+    assert row["easy_route"]["check"] == "easy_bash_not_readonly"
+    assert row.get("pin_skipped") == "r1_reject"
+    assert "_r1_reject" not in row
+
+
+async def test_e2e_off_topic_text_reply_is_rejected(env):  # noqa: F811
+    await _post(env.app(Backend(_ollama("Bananas are yellow."))), _sub_ro_request())
+    assert len(env.up.requests) == 1
+    assert env.rows()[0]["easy_route"]["check"] == "easy_off_topic"
+
+
+async def test_e2e_flag_off_subagent_stays_on_claude_with_no_marker(env, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("LLM_ROUTER_EASY_ROUTE", "off")
+    backend = Backend(_ollama("", [_call("Bash", {"command": "ls"})]))
+    await _post(env.app(backend), _sub_ro_request())
+    assert backend.calls == [] and len(env.up.requests) == 1
+    (row,) = env.rows()
+    assert "easy_route" not in row and row["reason"] == "exempt_session"
+
+
+async def test_e2e_non_easy_subagent_unchanged(env):  # noqa: F811
+    backend = Backend(_ollama("", [_call("Bash", {"command": "ls"})]))
+    body = _sub_ro_request()
+    body["tools"] = _req()["tools"]  # Edit and Write present: heavy
+    await _post(env.app(backend), body)
+    assert backend.calls == [] and "easy_route" not in env.rows()[0]
