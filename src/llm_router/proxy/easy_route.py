@@ -116,14 +116,24 @@ _WORD_RE = re.compile(r"[a-z0-9_]{4,}")
 _URL_RE = re.compile(r"https?://\S+")
 _REF_RE = re.compile(r"(?<![\w/.~-])((?:~|\.{1,2})?/?(?:[\w.\-]+/)*[\w.\-]*\w\.[A-Za-z][A-Za-z0-9]{0,7}):(\d+)(?![\w])")
 _REMINDER_RE = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)
-_FIND_BAD = frozenset({"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"})
+# An ALLOWLIST: ``find`` may be another program (Claude Code's shell runs bfs, where ``-rm`` deletes).
+_FIND_OK = frozenset("""-a -amin -and -atime -cmin -ctime -d -daystart -depth -empty -executable -false -follow -group
+-H -ilname -iname -inum -ipath -iregex -L -links -lname -ls -maxdepth -mindepth -mmin -mount -mtime -name -newer -not
+-o -or -P -path -perm -print -print0 -printf -prune -quit -readable -regex -regextype -samefile -size -true -type
+-user -wholename -writable -x -xdev -E -s""".split())
+_FIND_NUMBER = re.compile(r"-\d+[A-Za-z]?")
+# ``grep`` may be ugrep, which has options that run a program or write a file
+_GREP_BAD_LONG = ("--filter", "--pager", "--view", "--save-config", "--config", "--decompress", "--format-open")
+
 _FORBIDDEN_WORD = re.compile(r"\b(rm|mv|cp|chmod|chown|curl|wget|ssh|sudo|kill|tee|dd|mkfs|launchctl)\b")
 _BASH_FIRST = frozenset("ls cat head tail wc grep rg find file stat pwd echo which sort uniq diff tree du date".split())
 _PIPE_TARGETS = frozenset({"head", "tail", "wc", "sort", "uniq", "grep"})
 _GIT_SUB = frozenset({"log", "status", "diff", "show", "branch", "rev-parse", "ls-files", "blame", "grep", "shortlog",
                       "describe"})
 _GIT_BAD_TOKENS = frozenset({"-C", "-c", "config", "checkout", "reset", "clean", "push", "commit"})
-_GIT_BAD_PREFIX = ("--output", "--open-files-in-pager", "-O", "--ext-diff", "--textconv", "--exec-path", "--config")
+# --ext-grep, --show-signature (gpg) and --help (man and its pager) start an external program
+_GIT_BAD_LONG = ("--output", "--ext-diff", "--textconv", "--open-files-in-pager", "--exec-path", "--config",
+                 "--ext-grep", "--show-signature", "--help")
 _SECRET_PATH = re.compile(r"\.env|\.ssh|\.aws|credentials|id_rsa|\.netrc|\.npmrc|keychain|\.gnupg", re.I)
 _BRANCH_SAFE = frozenset({"-a", "-r", "-v", "-vv", "--list", "-l", "--show-current", "--contains", "--merged",
                           "--no-merged", "--all", "--remotes"})
@@ -133,19 +143,22 @@ _SED_SCRIPT = re.compile(r"^(\$|\d+)(,(\$|\d+))?p$")
 #: Fixed vocabulary of ``bash_reject_rule`` results (ledger ``rule_detail``; never the command text).
 BASH_RULES = frozenset({"dollar", "backtick", "backslash", "redirect", "pipe", "chain", "glob", "secret_path",
                         "first_word", "git_sub", "git_flag", "find_flag", "sed_flag", "sort_flag", "banned_word",
-                        "newline", "paren", "parse"})
+                        "newline", "paren", "parse", "brace", "comment"})
 _STDERR_NULL = ("2>/dev/null", "2> /dev/null")  # the only redirect allowed: stderr to /dev/null
 
 
 def _scan(cmd: str) -> tuple[list[str] | None, str | None]:
     """``(segments, None)`` or ``(None, rule)``. Splits ``cmd`` at unquoted ``|``. Rejects an unquoted
-    ``; & < > * ? [ \\`` or newline, and a ``$`` or backtick anywhere; a backslash is allowed only inside quotes.
+    ``; & < > * ? [ { } ( ) \\``, a ``#`` that starts a word, a newline anywhere (quoted too), and a ``$`` or
+    backtick outside single quotes; a backslash is allowed only inside quotes.
     The exact tokens ``2>/dev/null`` / ``2> /dev/null`` (whitespace-bounded, unquoted) are stripped first."""
     segs, cur, quote = [], [], None
     i, n = 0, len(cmd)
     while i < n:
         c = cmd[i]
         if quote == "'":
+            if c in "\n\r\0":
+                return None, "newline"  # ``ls # '<newline>cmd``: the shell ends the comment at the newline
             cur.append(c)
             if c == "'":
                 quote = None
@@ -184,6 +197,12 @@ def _scan(cmd: str) -> tuple[list[str] | None, str | None]:
             return None, "glob"
         elif c in "()":
             return None, "paren"  # zsh: =(cmd) process substitution, x(e:cmd:) glob qualifier
+        elif c in "{}":
+            return None, "brace"  # ``find d {-delete,-print}`` expands to two arguments
+        elif c == "#" and (i == 0 or cmd[i - 1] in " \t|"):
+            return None, "comment"  # a quote inside a comment does not open a string
+        elif c == "^" and (i == 0 or cmd[i - 1] in " \t|"):
+            return None, "glob"  # zsh extendedglob: ``^x`` can expand to a file named like an option
         elif c == "|":
             segs.append("".join(cur))
             cur = []
@@ -196,16 +215,39 @@ def _scan(cmd: str) -> tuple[list[str] | None, str | None]:
     return segs, None
 
 
+def long_option_matches(arg: str, bad: tuple) -> bool:
+    """``arg`` is one of ``bad``, an abbreviation of one, or starts with one (getopt accepts abbreviations)."""
+    name = arg.split("=", 1)[0]
+    return name.startswith("--") and len(name) > 2 and any(b.startswith(name) or name.startswith(b) for b in bad)
+
+
+def find_arg_ok(arg: str) -> bool:
+    return not arg.startswith("-") or arg in _FIND_OK or _FIND_NUMBER.fullmatch(arg) is not None
+
+
+def grep_arg_ok(arg: str) -> bool:
+    short = arg[1:] if arg.startswith("-") and not arg.startswith("--") else ""
+    return not (arg.startswith("---") or "@" in short or "Q" in short or long_option_matches(arg, _GREP_BAD_LONG))
+
+
+def tail_follows(arg: str) -> bool:
+    if arg.startswith("--"):
+        return long_option_matches(arg, ("--follow",))
+    return arg[:1] in ("-", "+") and ("f" in arg or "F" in arg)
+
+
 def _segment_rule(seg: str, first_allowed) -> str | None:
     toks = shlex.split(seg)
     if not toks:
         return "pipe"
     first, rest = toks[0], toks[1:]
+    if any(_SECRET_PATH.search(t) for t in toks):  # quoting cannot split a secret name
+        return "secret_path"
     if first == "git":
         if not rest or rest[0] not in _GIT_SUB or "git" not in first_allowed:
             return "git_sub"
-        if any(t in _GIT_BAD_TOKENS or t.startswith(_GIT_BAD_PREFIX)
-               or (t.startswith("-") and not t.startswith("--") and "O" in t) for t in rest):
+        if any(t in _GIT_BAD_TOKENS or long_option_matches(t, _GIT_BAD_LONG)
+               or (t.startswith("-") and not t.startswith("--") and "O" in t) or "%G" in t for t in rest):
             return "git_flag"
         if rest[0] == "branch":
             opts = [t for t in rest[1:]]
@@ -222,31 +264,54 @@ def _segment_rule(seg: str, first_allowed) -> str | None:
     if first not in first_allowed or first not in _BASH_FIRST:
         return "first_word"
     flags = {t for t in rest if t.startswith("-") and t != "-"}
-    if first == "find" and any(t in _FIND_BAD for t in rest):
+    if first == "find" and not all(map(find_arg_ok, rest)):
         return "find_flag"
+    if first == "grep" and not all(map(grep_arg_ok, rest)):
+        return "first_word"
     if first in ("sort", "uniq", "tree") and any(
-            f.startswith("--output") or (not f.startswith("--") and "o" in f) for f in flags if f != "-"):
+            long_option_matches(f, ("--output", "--compress-program")) or (not f.startswith("--") and "o" in f)
+            for f in flags if f != "-"):
         return "sort_flag"
     if first == "tree" and any(f == "-R" or (not f.startswith("--") and ("H" in f or "R" in f)) for f in flags):
         return "sort_flag"
-    if first == "uniq" and len([t for t in rest if not t.startswith("-") or t == "-"]) > 1:
-        return "sort_flag"
-    if first == "date" and any(f in ("-s", "--set") or f.startswith("--set=") for f in flags):
+    if first == "uniq":
+        # the second positional is an output file, and BSD uniq reads ``-c`` after the first one as that file
+        pos = [i for i, t in enumerate(rest) if not t.startswith("-") or t == "-"]
+        if "--" in rest or (pos and pos != [len(rest) - 1]) or any(c in t for t in rest for c in "^#"):  # ``uniq -- -x out`` writes ``out``
+            return "sort_flag"
+    if first == "date" and any(t != "-u" and not t.startswith("+") for t in rest):  # ``date 0101`` sets the clock
         return "first_word"
-    if first == "file" and "-C" in flags:
+    if first == "file" and any(long_option_matches(f, ("--compile",)) or (not f.startswith("--") and "C" in f)
+                               for f in flags):
         return "first_word"
-    if first == "rg" and any(f in ("-z", "--search-zip", "--pre", "--hostname-bin")
-                             or f.startswith(("--pre=", "--hostname-bin=")) for f in flags):
+    if first == "rg" and any(long_option_matches(f, ("--search-zip", "--pre", "--hostname-bin"))
+                             or (not f.startswith("--") and "z" in f) for f in flags):
         return "first_word"
-    if first == "tail" and any(f in ("-f", "-F", "--follow") or f.startswith("--follow=") for f in flags):
+    if first == "tail" and any(map(tail_follows, rest)):
         return "first_word"
     return None
 
 
 def bash_reject_rule(cmd) -> str | None:
-    """None when ``cmd`` is a plain read-only command (or a pipeline whose later stages are
-    head/tail/wc/sort/uniq/grep); else the name of the rule that rejected it (a ``BASH_RULES`` value). Never
-    raises."""
+    """None when ``cmd`` is read-only; else the name of the rule that rejected it. Never raises.
+
+    The strict gate below (a plain command, or a pipeline whose later stages are head/tail/wc/sort/uniq/grep;
+    ``BASH_RULES``) runs first. When it rejects and ``LLM_ROUTER_BASH_READONLY`` is ``on``/``extended``,
+    ``bash_readonly`` decides instead (``bash_readonly.RULES``)."""
+    rule = _strict_reject_rule(cmd)
+    if rule is None:
+        return None
+    try:
+        from llm_router.proxy import bash_readonly  # here: bash_readonly imports this module
+        flag = bash_readonly.mode()
+        if flag == bash_readonly.FLAG_OFF:
+            return rule
+        return bash_readonly.reject_rule(cmd, extended=flag == bash_readonly.FLAG_EXTENDED)
+    except Exception:  # noqa: BLE001 - keep the rejection
+        return rule
+
+
+def _strict_reject_rule(cmd) -> str | None:
     try:
         if not isinstance(cmd, str) or not cmd.strip() or len(cmd) > 2000:
             return "parse"
