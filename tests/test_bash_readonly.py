@@ -93,13 +93,16 @@ DENIED = [
     "", "   ", "ls " + "a" * 2000,
 ]
 
-#: denied by the new list only. The strict gate accepts these (none of them writes) and its decisions are unchanged
-NEW_LIST_DENIED = [
-    "tail -nf a.txt", "tail +1f a.txt", "rg -iz x", "ls \x1b", "ls !", "ls =ls", "ls ^a", "'ls'", "l''s",
+#: more denials that hold in every mode: bfs/ugrep options, git signature checks, quoted-apart names
+DENIED += [
+    "find . -r''m", "find . '-r''m'", "find . -newfangled", "tail -nf a.txt", "tail +1f a.txt", "rg -iz x",
     "cat .e''nv", 'cat cre""dentials', "git log --show-signature", "git log --format='%G?'", "git log --help",
-    "git log --hel", "find . -newfangled", "grep --filter='x:sh' a", "grep --pager=sh a", "grep --save-config a",
-    "grep --view=sh a", "grep ---x a",
+    "git log --hel", "grep --filter='x:sh' a", "grep --pager=sh a", "grep --save-config a", "grep --view=sh a",
+    "grep ---x a", "date 0101", "date -s2020", "date -us2020", "date -r a.txt", "ls ^a", "sort ^a", "uniq a^b", "uniq a#",
 ]
+
+#: denied by the new list only: the strict gate still accepts these, with the flag on too. None of them can write
+NEW_LIST_DENIED = ["ls \x1b", "ls !", "ls =ls", "'ls'", "l''s"]
 
 #: denied by the core list; some are in the extended one
 CORE_ONLY_DENIED = ["cd src", "echo hi", "sort a.txt", "git ls-files", "git -C . status"]
@@ -162,7 +165,7 @@ def test_denied_in_every_mode(cmd, monkeypatch):
 
 @pytest.mark.parametrize("cmd", EXTENDED_DENIED)
 def test_extended_denies(cmd, monkeypatch):
-    # the strict gate takes some of these read-only forms (``date 0101``); only the new list is judged
+    # the strict gate takes some of these forms (``du --files0-from=x``); only the new list is judged
     assert bash_readonly.reject_rule(cmd, extended=True) in bash_readonly.RULES
 
 

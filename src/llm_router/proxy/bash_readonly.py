@@ -19,7 +19,8 @@ import os
 import re
 import shlex
 
-from llm_router.proxy.easy_route import _BRANCH_SAFE, long_option_matches
+from llm_router.proxy.easy_route import (_BRANCH_SAFE, _GIT_BAD_LONG, find_arg_ok, grep_arg_ok,
+                                         long_option_matches, tail_follows)
 
 FLAG_OFF, FLAG_ON, FLAG_EXTENDED = "off", "on", "extended"
 MAX_LEN = 2000
@@ -46,19 +47,7 @@ _GLOB_OPTS = ("--include=", "--exclude=", "--exclude-dir=")
 
 _GIT_CORE = frozenset({"status", "log", "diff", "show", "rev-parse", "branch"})
 _GIT_EXTENDED = frozenset({"ls-files", "blame", "grep", "describe", "shortlog"})
-# --ext-grep, --show-signature (gpg) and --help (man and its pager) start an external program
-_GIT_BAD_LONG = ("--output", "--ext-diff", "--textconv", "--open-files-in-pager", "--exec-path", "--config",
-                 "--ext-grep", "--show-signature", "--help")
 _GIT_LISTING = frozenset({"--list", "-l", "--contains", "--merged", "--no-merged"})
-# An ALLOWLIST: ``find`` may be another program (Claude Code's shell runs bfs, where ``-rm`` deletes).
-_FIND_OK = frozenset("""-a -amin -and -atime -cmin -ctime -d -daystart -depth -empty -executable -false -follow -group
--H -ilname -iname -inum -ipath -iregex -L -links -lname -ls -maxdepth -mindepth -mmin -mount -mtime -name -newer -not
--o -or -P -path -perm -print -print0 -printf -prune -quit -readable -regex -regextype -samefile -size -true -type
--user -wholename -writable -x -xdev -E -s""".split())
-_FIND_NUMBER = re.compile(r"-\d+[A-Za-z]?")
-# ``grep`` may be ugrep, which has options that run a program or write a file
-_GREP_BAD_LONG = ("--filter", "--pager", "--view", "--save-config", "--config", "--decompress", "--format-open")
-
 # no ``[`` and no backslash in a regex address: either can move where sed thinks the regex ends
 _SED_ADDR = r"(?:\d+|\$|/[^/\\\[\n]+/)"
 _SED_CMD = rf"{_SED_ADDR}(?:,{_SED_ADDR})?p"
@@ -293,20 +282,17 @@ def _command(name: str, args: list[str], globs: list[bool], extended: bool) -> N
     if name in ("ls", "cat", "head", "wc", "echo"):
         return
     if name == "grep":
-        for a in args:
-            if a.startswith("---") or "@" in _short(a) or "Q" in _short(a) or long_option_matches(a, _GREP_BAD_LONG):
-                raise _Deny("arg_flag")
+        if not all(map(grep_arg_ok, args)):
+            raise _Deny("arg_flag")
     elif name == "tail":
-        for a in args:
-            follows = a[:1] in ("-", "+") and not a.startswith("--") and ("f" in a or "F" in a)
-            if follows or long_option_matches(a, ("--follow",)):
-                raise _Deny("tail_follow")
+        if any(map(tail_follows, args)):
+            raise _Deny("tail_follow")
     elif name == "rg":
         for a in args:
             if "z" in _short(a) or long_option_matches(a, ("--search-zip", "--pre", "--hostname-bin")):
                 raise _Deny("rg_flag")
     elif name == "find":
-        if any(a.startswith("-") and a not in _FIND_OK and not _FIND_NUMBER.fullmatch(a) for a in args):
+        if not all(map(find_arg_ok, args)):
             raise _Deny("find_flag")
     elif name == "sed":
         if len(args) < 2 or args[0] != "-n" or globs[1] or not _SED_SCRIPT.fullmatch(args[1]) \
@@ -335,7 +321,7 @@ def _command(name: str, args: list[str], globs: list[bool], extended: bool) -> N
         # the second positional is an OUTPUT file, a glob can expand to two names, and BSD uniq reads anything
         # after the first positional (``-c`` too) as that output file
         pos = _opts(name, args, globs, "uniq_flag")
-        if any(globs) or (pos and pos != [len(args) - 1]):
+        if any(globs) or (pos and pos != [len(args) - 1]) or any(ch in a for a in args for ch in "^#"):  # zsh extendedglob
             raise _Deny("uniq_flag")
     else:
         _opts(name, args, globs, "arg_flag")

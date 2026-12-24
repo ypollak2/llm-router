@@ -116,14 +116,24 @@ _WORD_RE = re.compile(r"[a-z0-9_]{4,}")
 _URL_RE = re.compile(r"https?://\S+")
 _REF_RE = re.compile(r"(?<![\w/.~-])((?:~|\.{1,2})?/?(?:[\w.\-]+/)*[\w.\-]*\w\.[A-Za-z][A-Za-z0-9]{0,7}):(\d+)(?![\w])")
 _REMINDER_RE = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)
-_FIND_BAD = frozenset({"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"})
+# An ALLOWLIST: ``find`` may be another program (Claude Code's shell runs bfs, where ``-rm`` deletes).
+_FIND_OK = frozenset("""-a -amin -and -atime -cmin -ctime -d -daystart -depth -empty -executable -false -follow -group
+-H -ilname -iname -inum -ipath -iregex -L -links -lname -ls -maxdepth -mindepth -mmin -mount -mtime -name -newer -not
+-o -or -P -path -perm -print -print0 -printf -prune -quit -readable -regex -regextype -samefile -size -true -type
+-user -wholename -writable -x -xdev -E -s""".split())
+_FIND_NUMBER = re.compile(r"-\d+[A-Za-z]?")
+# ``grep`` may be ugrep, which has options that run a program or write a file
+_GREP_BAD_LONG = ("--filter", "--pager", "--view", "--save-config", "--config", "--decompress", "--format-open")
+
 _FORBIDDEN_WORD = re.compile(r"\b(rm|mv|cp|chmod|chown|curl|wget|ssh|sudo|kill|tee|dd|mkfs|launchctl)\b")
 _BASH_FIRST = frozenset("ls cat head tail wc grep rg find file stat pwd echo which sort uniq diff tree du date".split())
 _PIPE_TARGETS = frozenset({"head", "tail", "wc", "sort", "uniq", "grep"})
 _GIT_SUB = frozenset({"log", "status", "diff", "show", "branch", "rev-parse", "ls-files", "blame", "grep", "shortlog",
                       "describe"})
 _GIT_BAD_TOKENS = frozenset({"-C", "-c", "config", "checkout", "reset", "clean", "push", "commit"})
-_GIT_BAD_LONG = ("--output", "--open-files-in-pager", "--ext-diff", "--textconv", "--exec-path", "--config")
+# --ext-grep, --show-signature (gpg) and --help (man and its pager) start an external program
+_GIT_BAD_LONG = ("--output", "--ext-diff", "--textconv", "--open-files-in-pager", "--exec-path", "--config",
+                 "--ext-grep", "--show-signature", "--help")
 _SECRET_PATH = re.compile(r"\.env|\.ssh|\.aws|credentials|id_rsa|\.netrc|\.npmrc|keychain|\.gnupg", re.I)
 _BRANCH_SAFE = frozenset({"-a", "-r", "-v", "-vv", "--list", "-l", "--show-current", "--contains", "--merged",
                           "--no-merged", "--all", "--remotes"})
@@ -191,6 +201,8 @@ def _scan(cmd: str) -> tuple[list[str] | None, str | None]:
             return None, "brace"  # ``find d {-delete,-print}`` expands to two arguments
         elif c == "#" and (i == 0 or cmd[i - 1] in " \t|"):
             return None, "comment"  # a quote inside a comment does not open a string
+        elif c == "^" and (i == 0 or cmd[i - 1] in " \t|"):
+            return None, "glob"  # zsh extendedglob: ``^x`` can expand to a file named like an option
         elif c == "|":
             segs.append("".join(cur))
             cur = []
@@ -209,16 +221,33 @@ def long_option_matches(arg: str, bad: tuple) -> bool:
     return name.startswith("--") and len(name) > 2 and any(b.startswith(name) or name.startswith(b) for b in bad)
 
 
+def find_arg_ok(arg: str) -> bool:
+    return not arg.startswith("-") or arg in _FIND_OK or _FIND_NUMBER.fullmatch(arg) is not None
+
+
+def grep_arg_ok(arg: str) -> bool:
+    short = arg[1:] if arg.startswith("-") and not arg.startswith("--") else ""
+    return not (arg.startswith("---") or "@" in short or "Q" in short or long_option_matches(arg, _GREP_BAD_LONG))
+
+
+def tail_follows(arg: str) -> bool:
+    if arg.startswith("--"):
+        return long_option_matches(arg, ("--follow",))
+    return arg[:1] in ("-", "+") and ("f" in arg or "F" in arg)
+
+
 def _segment_rule(seg: str, first_allowed) -> str | None:
     toks = shlex.split(seg)
     if not toks:
         return "pipe"
     first, rest = toks[0], toks[1:]
+    if any(_SECRET_PATH.search(t) for t in toks):  # quoting cannot split a secret name
+        return "secret_path"
     if first == "git":
         if not rest or rest[0] not in _GIT_SUB or "git" not in first_allowed:
             return "git_sub"
         if any(t in _GIT_BAD_TOKENS or long_option_matches(t, _GIT_BAD_LONG)
-               or (t.startswith("-") and not t.startswith("--") and "O" in t) for t in rest):
+               or (t.startswith("-") and not t.startswith("--") and "O" in t) or "%G" in t for t in rest):
             return "git_flag"
         if rest[0] == "branch":
             opts = [t for t in rest[1:]]
@@ -235,8 +264,10 @@ def _segment_rule(seg: str, first_allowed) -> str | None:
     if first not in first_allowed or first not in _BASH_FIRST:
         return "first_word"
     flags = {t for t in rest if t.startswith("-") and t != "-"}
-    if first == "find" and any(t in _FIND_BAD for t in rest):
+    if first == "find" and not all(map(find_arg_ok, rest)):
         return "find_flag"
+    if first == "grep" and not all(map(grep_arg_ok, rest)):
+        return "first_word"
     if first in ("sort", "uniq", "tree") and any(
             long_option_matches(f, ("--output", "--compress-program")) or (not f.startswith("--") and "o" in f)
             for f in flags if f != "-"):
@@ -246,17 +277,17 @@ def _segment_rule(seg: str, first_allowed) -> str | None:
     if first == "uniq":
         # the second positional is an output file, and BSD uniq reads ``-c`` after the first one as that file
         pos = [i for i, t in enumerate(rest) if not t.startswith("-") or t == "-"]
-        if "--" in rest or (pos and pos != [len(rest) - 1]):  # ``uniq -- -x out`` writes ``out``
+        if "--" in rest or (pos and pos != [len(rest) - 1]) or any(c in t for t in rest for c in "^#"):  # ``uniq -- -x out`` writes ``out``
             return "sort_flag"
-    if first == "date" and any(f == "-s" or long_option_matches(f, ("--set",)) for f in flags):
+    if first == "date" and any(t != "-u" and not t.startswith("+") for t in rest):  # ``date 0101`` sets the clock
         return "first_word"
     if first == "file" and any(long_option_matches(f, ("--compile",)) or (not f.startswith("--") and "C" in f)
                                for f in flags):
         return "first_word"
-    if first == "rg" and any(f in ("-z", "--search-zip", "--pre", "--hostname-bin")
-                             or f.startswith(("--pre=", "--hostname-bin=")) for f in flags):
+    if first == "rg" and any(long_option_matches(f, ("--search-zip", "--pre", "--hostname-bin"))
+                             or (not f.startswith("--") and "z" in f) for f in flags):
         return "first_word"
-    if first == "tail" and any(f in ("-f", "-F") or long_option_matches(f, ("--follow",)) for f in flags):
+    if first == "tail" and any(map(tail_follows, rest)):
         return "first_word"
     return None
 
