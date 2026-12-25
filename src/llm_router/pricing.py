@@ -204,6 +204,9 @@ _ANTHROPIC: dict[str, Price] = {
     # standard ratios ($5 at 5m, $8 at 1h) and stay derived. Its absence from
     # this table sent $308.93 of real Claude Code spend to a fallback rate.
     "claude-opus-5-5": Price("claude-opus-5-5", 4.00, 20.00, cache_read=0.20),
+    # Opus 5.6: the same rates as Opus 5.5, cache read included (pricing page, "Model pricing" and
+    # footnote 2, checked 2026-12-25). Its absence left every Opus 5.6 proxy row without a cost.
+    "claude-opus-5-6": Price("claude-opus-5-6", 4.00, 20.00, cache_read=0.20),
     # $5/$25 across the rest of the current Opus line. The $15/$75 this replaces
     # is Opus 3 pricing, retired 2026-01-05 — see the module docstring.
     "claude-opus-5": Price("claude-opus-5", 5.00, 25.00),
@@ -234,6 +237,8 @@ _ANTHROPIC: dict[str, Price] = {
     # ($0.20/MTok) and Claude Sonnet 5.5 ($0.10/MTok)" (checked 2026-12-10,
     # SAVEFIX-A1). Deriving it gave $0.20, double the real rate. Writes derive.
     "claude-sonnet-5-5": Price("claude-sonnet-5-5", 2.00, 10.00, cache_read=0.10),
+    # Sonnet 5.6: the same rates as Sonnet 5.5, cache read included (same page, same check).
+    "claude-sonnet-5-6": Price("claude-sonnet-5-6", 2.00, 10.00, cache_read=0.10),
     # Fable 5.1: same $10/$50 as Fable 5, but "Cache hits and refreshes on
     # Claude Fable 5.1 ... are priced at 0.025x the base input price" (pricing
     # page footnote 1, re-checked 2026-09-28): $0.25, not the derived $1.00.
@@ -377,8 +382,8 @@ _ALIASES: dict[str, str] = {
 _LONG_CONTEXT_SUFFIX = "[1m]"
 _LONG_CONTEXT_AT_STANDARD_RATES: frozenset[str] = frozenset({
     "claude-fable-5-1", "claude-fable-5", "claude-mythos-5-1",
-    "claude-opus-5-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6",
-    "claude-sonnet-5-5", "claude-sonnet-5", "claude-sonnet-4-6",
+    "claude-opus-5-6", "claude-opus-5-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6",
+    "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-sonnet-5", "claude-sonnet-4-6",
     "claude-fable-5-2",
 })
 
