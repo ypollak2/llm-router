@@ -53,7 +53,7 @@ class AgentTypes:
                     bodies.add(body)
                 self._seen[name] = (st.st_mtime_ns, st.st_size)
         except (OSError, UnicodeDecodeError):
-            pass  # no readable definition: only texts read earlier are recognised
+            return bodies  # no readable definition: only texts read earlier are recognised
         return bodies
 
     def identify(self, body: dict) -> str | None:

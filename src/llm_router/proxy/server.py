@@ -1871,7 +1871,8 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
             if unlabelled:
                 # The call could not be labelled: no classification, no arm; the
                 # conversation's sticky tier (or the pin) holds, else it is forwarded as sent.
-                decision = tier_policy.decide_unclassified(body, row.get("session_id"), sticky_view or sticky)
+                decision = tier_policy.decide_unclassified(body, row.get("session_id"), sticky_view or sticky,
+                                                           agent_thread=bool(row.get("agent_thread")))
             else:
                 decision = await tier_policy.decide(body, row.get("session_id"), sticky_view or sticky,
                                                     agent_thread=bool(row.get("agent_thread")))

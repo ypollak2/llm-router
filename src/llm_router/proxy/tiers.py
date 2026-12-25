@@ -1115,13 +1115,15 @@ class ClaudeTierPolicy:
                             chain_head=list(choice.get("chain_head") or [])[:4],
                             cls_layer=choice.get("layer"), cls_confidence=choice.get("confidence"))
 
-    def decide_unclassified(self, body: dict, session_id: str | None, sticky: Stickiness) -> TierDecision:
+    def decide_unclassified(self, body: dict, session_id: str | None, sticky: Stickiness,
+                            agent_thread: bool = False) -> TierDecision:
         """The decision for a call the proxy could not label (``step_class == unknown``,
         ``step_error``): no classifier, no D-31 arm. This method reads stickiness and
         writes it only for an honoured prefix pin (P2.7); the request path's usage and
         tier-retry hooks may still write too. In ``_decide``'s order: a
         ``pinned_models`` model stays pinned; a side call is kept; an ``opus:`` pin is
-        served on the Opus tier; a ``/model`` choice is kept (never downgraded);
+        served on the Opus tier; a ``/model`` choice is kept (never downgraded); the
+        ``agent_types`` rule answers for the sub-agents it covers;
         otherwise the conversation's last served tier holds when the body is accepted on
         it as sent (a Haiku tier, which may need a body rewrite, does not hold);
         otherwise the call is forwarded as sent (``decision_error``). ``detail`` is
@@ -1151,12 +1153,16 @@ class ClaudeTierPolicy:
             return decision
         if user_pinned_model(body):
             return TierDecision(requested, requested, name, REASON_USER_PINNED, detail=STEP_ERROR)
-        state = sticky.get(conversation_key(body, session_id))
-        prev = self.tier_of(state.model) if state is not None else None
         thinking = (body.get("thinking") or {}).get("type") if isinstance(body.get("thinking"), dict) else None
         thinking = thinking if thinking in THINKING_TYPES else None
         oc = body.get("output_config")
         effort = isinstance(oc, dict) and oc.get("effort") is not None
+        agent = self._agent_decision(body, requested, req_tier, thinking, effort, agent_thread)
+        if agent is not None:
+            agent.detail = STEP_ERROR
+            return agent
+        state = sticky.get(conversation_key(body, session_id))
+        prev = self.tier_of(state.model) if state is not None else None
         if (prev is not None and prev.name != "haiku" and self._accepts(prev, thinking, effort)
                 and (self.allow_upgrade or self.rank[prev.name] <= self.rank[req_tier.name])):
             served = requested if _canonical(state.model) == _canonical(requested) else state.model
@@ -1186,13 +1192,17 @@ class ClaudeTierPolicy:
                             switched=_canonical(target.model) != _canonical(requested),
                             body_rewrite=rewrite, cls_layer="prefix")
 
+    def _agent_rule_applies(self, body: dict, req_tier: Tier, agent_thread: bool) -> bool:
+        rule = self.agent_types
+        return rule is not None and req_tier.name in rule.from_tiers and (agent_thread or is_subagent_request(body))
+
     def _agent_decision(self, body: dict, requested: str | None, req_tier: Tier, thinking: str | None,
                         effort: bool, agent_thread: bool) -> TierDecision | None:
         """The ``agent_types`` rule's answer for a sub-agent call, or None when the rule does not apply (off, another
         tier, not a sub-agent). ``agent_thread``: the request named an agent id, which also marks a fork."""
-        rule = self.agent_types
-        if rule is None or req_tier.name not in rule.from_tiers or not (agent_thread or is_subagent_request(body)):
+        if not self._agent_rule_applies(body, req_tier, agent_thread):
             return None
+        rule = self.agent_types
         name, to = rule.identify(body), self.by_name[rule.to]
         if name is None or not self._accepts(to, thinking, effort):
             return TierDecision(requested, requested, req_tier.name, REASON_AGENT_KEPT, detail=name)
@@ -1255,6 +1265,8 @@ class ClaudeTierPolicy:
         if req_tier is None:
             return TierDecision(requested, requested, self.family_tier(requested), REASON_UNKNOWN_MODEL)
         if _canonical(requested) in self.pinned:
+            if self._agent_rule_applies(body, req_tier, agent_thread):
+                return keep(REASON_CONFIG_PINNED)  # neither lane A nor the Haiku arm may take a sub-agent
             return await self._pinned_or_arm(body, session_id, classify, requested, req_tier, phases, block, sticky)
         if not has_client_tools(body):
             return keep(REASON_SIDE_CALL)
@@ -1277,7 +1289,7 @@ class ClaudeTierPolicy:
 
         agent = self._agent_decision(body, requested, req_tier, thinking, effort, agent_thread)
         if agent is not None:
-            sticky.record(key, agent.served_model, None, agent.reason)
+            # Not recorded in ``sticky``: the rule never reads it, and a fork can share its parent's key.
             return agent
 
         def keep_first(reason: str) -> TierDecision:

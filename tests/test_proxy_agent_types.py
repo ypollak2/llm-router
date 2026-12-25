@@ -117,6 +117,44 @@ async def test_a_fork_has_no_marker_but_its_agent_id_keeps_it():
     assert (await _decide(fork, complexity="moderate")).served_model == SONNET  # a main thread follows the policy
 
 
+def _human_fork():
+    return dict(_first(), model=OPUS)
+
+
+async def test_a_kept_fork_does_not_move_its_parent():
+    policy, sticky = _policy(), Stickiness()
+    main = _human_fork()
+    assert (await policy.decide(main, SID, sticky, classify=_classify("moderate"))).served_model == SONNET
+    fork = await policy.decide(main, SID, sticky, classify=_classify("moderate"), agent_thread=True)
+    assert (fork.served_model, fork.reason) == (OPUS, pt.REASON_AGENT_KEPT)
+    assert (await policy.decide(main, SID, sticky, classify=_classify("moderate"))).served_model == SONNET
+
+
+async def test_an_unlabelled_call_of_a_build_agent_is_not_held_on_sonnet():
+    from llm_router.proxy.cache_cost import conversation_key
+    policy, sticky = _policy(), Stickiness()
+    build, listed = _sub("qa-testing", ("Read", "Write")), _sub("Explore")
+    sticky.record(conversation_key(build, SID), SONNET, "simple", "policy")
+    d = policy.decide_unclassified(build, SID, sticky)
+    assert (d.served_model, d.reason, d.detail) == (OPUS, pt.REASON_AGENT_KEPT, pt.STEP_ERROR)
+    assert policy.decide_unclassified(listed, SID, sticky).served_model == SONNET
+    assert policy.decide_unclassified(_human_fork(), SID, Stickiness(), agent_thread=True).served_model == OPUS
+
+
+async def test_the_haiku_arm_never_takes_a_sub_agent_on_a_pinned_model(monkeypatch):
+    from llm_router import session_kind
+    monkeypatch.setattr(session_kind, "kind_of", lambda sid: "organic")
+    policy = _policy(pinned_models=[OPUS], haiku_rewrite=True, haiku_arm_share=1.0)
+    body = dict(_human_fork(), messages=[{"role": "user", "content": "what is a mutex?"}],
+                tools=_tools("Agent", "Read"))
+    async def classify(text):
+        return {"task_type": "query", "complexity": "simple", "chain_head": []}
+    main = await policy.decide(body, SID, Stickiness(), classify=classify)
+    assert main.tier == "haiku"  # the arm is live for the main thread
+    fork = await policy.decide(body, SID, Stickiness(), classify=classify, agent_thread=True)
+    assert (fork.served_model, fork.reason) == (OPUS, pt.REASON_CONFIG_PINNED)
+
+
 async def test_rule_off_other_tiers_and_pins():
     d = await _decide(_sub("qa-testing"), _policy(None), "moderate")
     assert (d.served_model, d.reason) == (SONNET, pt.REASON_POLICY)  # no rule: the policy as before
