@@ -101,8 +101,9 @@ MIN_NUM_CTX = 32_768
 #: conversation pays 14-25 s of prompt evaluation on a 12k-token prompt (route
 #: A, n=438: first-token median 2.4 s, p90 15.9 s, max 25.6 s).
 #: 900 s (owner, 2026-12-25): long conversations (25k-110k est tokens) were measured at a 900 s limit;
-#: at 120 s, 24 of 75 such steps (32%) would have gone back to Claude (routing-56 round 2b). A silent wait
-#: this long needs ``LLM_ROUTER_PROXY_KEEPALIVE``, or Claude Code's idle watchdog (~300 s) ends it first.
+#: 19 of 75 such steps went back to Claude there, and a flat 120 s would have sent back 24 of 75
+#: (routing-56 round 2b). Cost: a runner that sends no response headers holds its step for the whole budget
+#: (the first-token hedge starts only after the headers). A silent wait this long also needs ``LLM_ROUTER_PROXY_KEEPALIVE``, or Claude Code's idle watchdog (~300 s) ends it first.
 DEFAULT_STEP_BUDGET_S = 900.0
 
 #: Output cap per local step. The stock 200 (after Read/Bash) and 700 caps were sized for
