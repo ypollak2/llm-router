@@ -365,7 +365,7 @@ and resident with `num_ctx >= 32768` (the old tiers-off mode loads it first if a
 `OLLAMA_NUM_PARALLEL` is 1 (read from its process environment, so only a loopback server can be checked) and
 no runner has `-np` other than 1 (both asked of `--ollama-url`); `--trim none` (the default in this mode); `--tiers off` (or on/conversation with `--local-with-tiers`); compaction off; the
 overflow guard passes a self-test; the ledger and kill-switch directories are writable. In this mode the first-token
-hedge defaults to off and the step budget to 120 s (a conversation's first call evaluates a large prompt).
+hedge defaults to off and the step budget to 900 s (a conversation's first call evaluates a large prompt, and a long conversation can take minutes per step). Turn on `LLM_ROUTER_PROXY_KEEPALIVE` with it: the proxy otherwise sends nothing while the local model runs, and Claude Code's idle watchdog (about 300 s) ends the call first.
 
 Not in this mode (later redesign PRs): thinking passthrough, images served locally, `--no-egress`, the ToolSearch
 loop-guard fix, AskUserQuestion repair, sub-agent inheritance.
@@ -1248,7 +1248,7 @@ Evidence for the ten-word line (own replication with the loaders of `scripts/rel
 
 **"0 Reply OK probes".** `ack_probes` counts `door_call` rows that are fixed-reply probes (`hold_policy.is_ack_probe`: a reply verb and at most two words of answer, in 12 words or fewer) and did not carry the owner's prompt, held or not. The `probe` rows exist only while a hold is in force, because the hook cannot see a hold that was never written; a probe a ROUTE hint provokes with nothing held is in the `door_call` rows only. The shape test is a heuristic and can miss a probe phrased another way, so the transcript audit stays the check. `llm-router doctor` shows the `blocked_holds` counter (organic sessions, last 7 days; unknown, never 0, when no organic prompt was recorded).
 
-First-token deadline (rv40): old local-agent mode has the hedge off on purpose (`cmd_proxy` sets `--hedge-s off`; a first call pays 14-25 s of prompt evaluation). Combined mode defaults to `local_mode.COMBINED_FIRST_TOKEN_S` (30 s): a local step with no first token by then falls back to the tier path (ledger reason `hedge_timeout`, D-442 pin to Claude unchanged) instead of holding the live path for the whole step budget (69.5 s seen). `--hedge-s` overrides it, `--hedge-s off` removes it.
+First-token deadline (rv40): old local-agent mode has the hedge off on purpose (`cmd_proxy` sets `--hedge-s off`; a first call pays 14-25 s of prompt evaluation). Combined mode defaults to `local_mode.COMBINED_FIRST_TOKEN_S` (30 s): a local step with no first token by then falls back to the tier path (ledger reason `hedge_timeout`, D-442 pin to Claude unchanged) instead of holding the live path for the whole step budget (69.5 s seen). The deadline starts when the response headers arrive: a runner that sends no headers at all is bounded only by the step budget (900 s by default under `--serve local-agent`). `--hedge-s` overrides it, `--hedge-s off` removes it.
 
 
 ## Local routing setup (`llm-router setup-local`, profile by RAM)
