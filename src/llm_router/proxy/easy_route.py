@@ -50,6 +50,17 @@ def enabled() -> bool:
     return os.environ.get("LLM_ROUTER_EASY_ROUTE", "").strip().lower() not in ("0", "off", "false", "no")
 
 
+def max_tokens() -> int:
+    """``LLM_ROUTER_EASY_PROMPT_CAP``: largest estimated prompt in the easy class. Default (unset, not an integer,
+    or below 1) is the measured 25,000-token class; ``local_mode.prompt_cap_tokens`` still bounds it."""
+    from llm_router.proxy.local_mode import PROMPT_CAP_TOKENS
+    try:
+        n = int(os.environ.get("LLM_ROUTER_EASY_PROMPT_CAP", ""))
+    except ValueError:
+        return PROMPT_CAP_TOKENS
+    return n if n >= 1 else PROMPT_CAP_TOKENS
+
+
 @dataclass(frozen=True)
 class EasyVerdict:
     easy: bool
@@ -79,8 +90,8 @@ def classify(body: dict, est_tokens: int | None = None) -> EasyVerdict:
                 return EasyVerdict(False, "none", "tool_not_readonly")
         est = est_tokens if (isinstance(est_tokens, int) and not isinstance(est_tokens, bool)) \
             else round(len(json.dumps(body)) * _EST_PER_BYTE)  # serialised once
-        # never above the measured 25k class, lower when the cap in force is lower
-        if est > min(local_mode.prompt_cap_tokens(), local_mode.PROMPT_CAP_TOKENS):
+        # the easy class's own ceiling, lower when the cap in force is lower
+        if est > min(local_mode.prompt_cap_tokens(), max_tokens()):
             return EasyVerdict(False, "none", "over_cap")
         if local_mode.has_media(body):
             return EasyVerdict(False, "none", "media")

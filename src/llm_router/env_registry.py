@@ -259,6 +259,7 @@ ENV_REGISTRY: dict[str, tuple[str, str, int]] = {
     "LLM_ROUTER_PROXY_KEEPALIVE_INTERVAL_S": ("llm_router", "proxy/keepalive.py", 1),
     "LLM_ROUTER_PROXY_R1_GATE": ("llm_router", "proxy/r1_gate.py", 1),
     "LLM_ROUTER_EASY_ROUTE": ("llm_router", "proxy/easy_route.py", 1),
+    "LLM_ROUTER_EASY_PROMPT_CAP": ("llm_router", "proxy/easy_route.py", 1),
     "LLM_ROUTER_BASH_READONLY": ("llm_router", "proxy/bash_readonly.py", 1),
     "LLM_ROUTER_XML_RETRY": ("llm_router", "proxy/server.py", 1),
     "LLM_ROUTER_PROXY_MODEL": ("llm_router", "proxy/server.py", 1),
