@@ -107,6 +107,7 @@ pinned_models: []
 # is served on the `to` tier; every other sub-agent on a `from` tier keeps its model, whatever `route` above says.
 # A type is recognised by the text of its definition file (~/.claude/agents/<type>.md) in the system prompt, and
 # only while it holds read-only tools (see proxy/agent_types.py). Read at proxy start.
+# List research types only: review types measured below Opus on Sonnet (docs/proxy.md).
 # agent_types:
 #   to: sonnet
 #   from: [opus]

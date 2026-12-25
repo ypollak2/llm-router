@@ -4,16 +4,20 @@ sub-agent on Opus keeps its model. Also: Opus 5.6 / Sonnet 5.6 rows carry a tier
 from __future__ import annotations
 
 import json
+import re
+from pathlib import Path
 
 import httpx
 import pytest
+import yaml
 
 from llm_router.proxy import agent_types, backends as pb, server as ps, tiers as pt
 from llm_router.proxy.cache_cost import Stickiness
 from tests.test_proxy_tiers import (
     OPUS, SID, SONNET, Upstream, _app, _classify, _first, _post, _raw_policy, _req, _rows)
 
-LISTED = ["Explore", "claim-auditor", "task-reviewer", "Plan", "env-doctor", "cost-sentinel"]
+LISTED = ["Explore", "Plan"]                                              # owner 2026-12-25: research types only
+REVIEW = ["claim-auditor", "task-reviewer", "env-doctor", "cost-sentinel"]  # taken off the list: they stay on Opus
 RO = ("Read", "Bash", "WebFetch", "WebSearch")
 RULE = {"to": "sonnet", "from": ["opus"], "types": LISTED}
 
@@ -33,7 +37,7 @@ def _definition(name):
 def agents(tmp_path, monkeypatch):
     d = tmp_path / "claude" / "agents"
     d.mkdir(parents=True)
-    for name in [*LISTED, "qa-testing", "benchmark-designer"]:
+    for name in [*LISTED, *REVIEW, "qa-testing", "benchmark-designer"]:
         (d / f"{name}.md").write_text(f"---\nname: {name}\ntools: Read\n---\n\n{_definition(name)}\n")
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
     return d
@@ -64,6 +68,13 @@ async def _decide(body, policy=None, complexity="simple", **kw):
 async def test_every_listed_type_goes_to_sonnet_whatever_the_text(name, complexity):
     d = await _decide(_sub(name), complexity=complexity)
     assert (d.served_model, d.tier, d.reason, d.detail) == (SONNET, "sonnet", pt.REASON_AGENT_TYPE, name)
+
+
+@pytest.mark.parametrize("name", REVIEW)
+@pytest.mark.parametrize("complexity", ["simple", "moderate", "complex"])
+async def test_review_types_stay_on_opus(name, complexity):
+    d = await _decide(_sub(name), complexity=complexity)
+    assert (d.served_model, d.rewritten, d.reason) == (OPUS, False, pt.REASON_AGENT_KEPT)
 
 
 async def test_long_brief_and_later_calls_stay_on_sonnet():
@@ -194,12 +205,20 @@ def test_the_bundled_policy_has_the_rule_off():
     assert pt.ClaudeTierPolicy.load().agent_types is None
 
 
+def test_the_bundled_example_lists_the_research_types_only():
+    """What a user gets by uncommenting the block: Explore and Plan, no review or build type."""
+    text = (Path(pt.__file__).parent / "claude_tiers.yaml").read_text(encoding="utf-8")
+    block = re.search(r"^# agent_types:\n(?:#   .*\n)+", text, re.M).group(0)
+    rule = yaml.safe_load(re.sub(r"^# ", "", block, flags=re.M))["agent_types"]
+    assert rule == {"to": "sonnet", "from": ["opus"], "types": LISTED}
+
+
 # ── through the proxy: the bytes sent and the ledger row ─────────────────────
 
 async def test_listed_agent_reaches_sonnet_and_build_agent_reaches_opus_with_costs(tmp_path, moderate):
     up = Upstream()
     app = _app(tmp_path, up, tiers=ps.TIERS_CONVERSATION, policy_overrides={"agent_types": RULE})
-    sub, build = _sub("task-reviewer"), _sub("qa-testing", ("Read", "Write", "Bash"))
+    sub, build = _sub("Explore"), _sub("qa-testing", ("Read", "Write", "Bash"))
     for body in (sub, build):
         assert (await _post(app, body)).status_code == 200
     sent = [json.loads(q.content) for q in up.requests]
@@ -207,7 +226,7 @@ async def test_listed_agent_reaches_sonnet_and_build_agent_reaches_opus_with_cos
     assert {k: v for k, v in sent[0].items() if k != "model"} == {k: v for k, v in sub.items() if k != "model"}
     a, b = _rows(tmp_path)
     assert (a["tier_reason"], a["tier_detail"], a["requested_model"], a["served_model"]) == (
-        "agent_type", "task-reviewer", "claude-opus-5-6", "claude-sonnet-5-6")
+        "agent_type", "Explore", "claude-opus-5-6", "claude-sonnet-5-6")
     assert (b["tier_reason"], b["served_model"], b["agent_thread"]) == ("agent_kept", "claude-opus-5-6", False)
     # usage of the mock: 5 input, 30,000 cache read, 1,000 1h cache write, 40 output
     assert a["anthropic_cost_usd"] == pytest.approx((5 * 2 + 30_000 * .10 + 1_000 * 4 + 40 * 10) / 1e6)
