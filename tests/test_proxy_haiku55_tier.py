@@ -19,7 +19,7 @@ from tests.test_proxy_haiku_fold import SHAPES
 from tests.test_proxy_tiers import SID, Stickiness, _classify, _raw_policy, _turns
 
 H55, H45 = "claude-haiku-5-5", "claude-haiku-4-5"
-SONNET = "claude-sonnet-5-5"
+SONNET = "claude-sonnet-5-6"
 
 
 def _policy55(**over):

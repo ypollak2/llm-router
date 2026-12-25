@@ -15,7 +15,7 @@
 # `thinking` lists the request `thinking.type` values this tier accepts, and
 # `effort: false` marks a tier that rejects `output_config.effort`: a request is
 # never moved to a tier that would refuse it. Haiku 4.5 takes only
-# budget_tokens thinking and errors on effort, while Sonnet 5, Opus 5.5 and
+# budget_tokens thinking and errors on effort, while Sonnet 5 to 5.6, Opus 5.5, 5.6 and
 # Fable 5.1 reject budget_tokens (Anthropic API docs, checked 2026-09-29); Claude Code sends adaptive thinking plus effort on main-loop
 # calls, so by default those stay on Sonnet or above. `haiku_rewrite` below
 # is the opt-in way to serve a narrow class of them on Haiku.
@@ -37,11 +37,12 @@ tiers:
     # over 100K prompt tokens bill at $0.50/$2.50 per MTok (up to 100K: $0.10/$0.50). Claude Haiku 4.5 retires
     # not sooner than 2026-10-15 (platform.claude.com/docs/en/about-claude/model-deprecations).
   - name: sonnet
-    model: claude-sonnet-5-5
-    also: [claude-sonnet-5]
+    model: claude-sonnet-5-6
+    also: [claude-sonnet-5-5, claude-sonnet-5]
     thinking: [adaptive]
   - name: opus
-    model: claude-opus-5-5
+    model: claude-opus-5-6
+    also: [claude-opus-5-5]
     thinking: [adaptive]
   - name: fable
     model: claude-fable-5-1
@@ -101,6 +102,15 @@ haiku_fold_system: false
 # Requested model ids that are never rewritten (e.g. the model you pass with
 # `claude --model`, which the proxy cannot tell apart from the default).
 pinned_models: []
+
+# Sub-agents by type (default OFF: absent). Every call of a listed READ-ONLY sub-agent type on a `from` tier
+# is served on the `to` tier; every other sub-agent on a `from` tier keeps its model, whatever `route` above says.
+# A type is recognised by the text of its definition file (~/.claude/agents/<type>.md) in the system prompt, and
+# only while it holds read-only tools (see proxy/agent_types.py). Read at proxy start.
+# agent_types:
+#   to: sonnet
+#   from: [opus]
+#   types: [Explore, Plan]
 
 # D-31 experiment arm (default OFF: absent or 0). A fraction 0-1 of *simple Q&A* turns
 # (classifier says query/simple; main-thread human turn, past the first call, no opus:/

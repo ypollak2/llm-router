@@ -1,6 +1,6 @@
 {
  "cont_big_context|rewrite=False": [
-  "claude-opus-5-5",
+  "claude-opus-5-6",
   "opus",
   "sticky",
   "sonnet",
@@ -8,7 +8,7 @@
   false
  ],
  "cont_big_context|rewrite=True": [
-  "claude-opus-5-5",
+  "claude-opus-5-6",
   "opus",
   "sticky",
   "sonnet",
@@ -16,7 +16,7 @@
   false
  ],
  "cont_builtin_tool|rewrite=False": [
-  "claude-opus-5-5",
+  "claude-opus-5-6",
   "opus",
   "sticky",
   "haiku",
@@ -24,7 +24,7 @@
   false
  ],
  "cont_builtin_tool|rewrite=True": [
-  "claude-opus-5-5",
+  "claude-opus-5-6",
   "opus",
   "sticky",
   "haiku",
@@ -32,7 +32,7 @@
   false
  ],
  "cont_clean_adaptive_sonnet_first_msg_short|rewrite=False": [
-  "claude-sonnet-5-5",
+  "claude-sonnet-5-6",
   "sonnet",
   "policy",
   "sonnet",
@@ -40,7 +40,7 @@
   false
  ],
  "cont_clean_adaptive_sonnet_first_msg_short|rewrite=True": [
-  "claude-sonnet-5-5",
+  "claude-sonnet-5-6",
   "sonnet",
   "policy",
   "sonnet",
@@ -64,7 +64,7 @@
   false
  ],
  "cont_clean_no_output_config|rewrite=False": [
-  "claude-opus-5-5",
+  "claude-opus-5-6",
   "opus",
   "sticky",
   "sonnet",
@@ -72,7 +72,7 @@
   false
  ],
  "cont_clean_no_output_config|rewrite=True": [
-  "claude-opus-5-5",
+  "claude-opus-5-6",
   "opus",
   "sticky",
   "sonnet",
@@ -80,7 +80,7 @@
   false
  ],
  "cont_clean_no_thinking|rewrite=False": [
-  "claude-opus-5-5",
+  "claude-opus-5-6",
   "opus",
   "sticky",
   "sonnet",
@@ -88,7 +88,7 @@
   false
  ],
  "cont_clean_no_thinking|rewrite=True": [
-  "claude-opus-5-5",
+  "claude-opus-5-6",
   "opus",
   "sticky",
   "sonnet",
@@ -96,7 +96,7 @@
   false
  ],
  "cont_clean_opus|rewrite=False": [
-  "claude-opus-5-5",
+  "claude-opus-5-6",
   "opus",
   "sticky",
   "sonnet",
@@ -104,7 +104,7 @@
   false
  ],
  "cont_clean_opus|rewrite=True": [
-  "claude-opus-5-5",
+  "claude-opus-5-6",
   "opus",
   "sticky",
   "sonnet",
@@ -112,7 +112,7 @@
   false
  ],
  "cont_clean_sonnet|rewrite=False": [
-  "claude-sonnet-5-5",
+  "claude-sonnet-5-6",
   "sonnet",
   "policy",
   "opus",
@@ -120,7 +120,7 @@
   false
  ],
  "cont_clean_sonnet|rewrite=True": [
-  "claude-sonnet-5-5",
+  "claude-sonnet-5-6",
   "sonnet",
   "policy",
   "opus",
@@ -144,7 +144,7 @@
   false
  ],
  "cont_media|rewrite=False": [
-  "claude-opus-5-5",
+  "claude-opus-5-6",
   "opus",
   "policy",
   "opus",
@@ -152,7 +152,7 @@
   false
  ],
  "cont_media|rewrite=True": [
-  "claude-opus-5-5",
+  "claude-opus-5-6",
   "opus",
   "policy",
   "opus",
@@ -176,7 +176,7 @@
   false
  ],
  "cont_system_no_output_config|rewrite=False": [
-  "claude-opus-5-5",
+  "claude-opus-5-6",
   "opus",
   "policy",
   "opus",
@@ -184,7 +184,7 @@
   false
  ],
  "cont_system_no_output_config|rewrite=True": [
-  "claude-opus-5-5",
+  "claude-opus-5-6",
   "opus",
   "policy",
   "opus",
@@ -192,7 +192,7 @@
   false
  ],
  "cont_system_no_thinking|rewrite=False": [
-  "claude-opus-5-5",
+  "claude-opus-5-6",
   "opus",
   "sticky",
   "haiku",
@@ -200,7 +200,7 @@
   false
  ],
  "cont_system_no_thinking|rewrite=True": [
-  "claude-opus-5-5",
+  "claude-opus-5-6",
   "opus",
   "sticky",
   "haiku",
@@ -208,7 +208,7 @@
   false
  ],
  "cont_system_opus|rewrite=False": [
-  "claude-opus-5-5",
+  "claude-opus-5-6",
   "opus",
   "sticky",
   "sonnet",
@@ -216,7 +216,7 @@
   false
  ],
  "cont_system_opus|rewrite=True": [
-  "claude-opus-5-5",
+  "claude-opus-5-6",
   "opus",
   "sticky",
   "sonnet",
@@ -224,7 +224,7 @@
   false
  ],
  "cont_system_sonnet|rewrite=False": [
-  "claude-sonnet-5-5",
+  "claude-sonnet-5-6",
   "sonnet",
   "policy",
   "opus",
@@ -232,7 +232,7 @@
   false
  ],
  "cont_system_sonnet|rewrite=True": [
-  "claude-sonnet-5-5",
+  "claude-sonnet-5-6",
   "sonnet",
   "policy",
   "opus",
@@ -256,7 +256,7 @@
   false
  ],
  "cont_user_pinned|rewrite=False": [
-  "claude-opus-5-5",
+  "claude-opus-5-6",
   "opus",
   "user_pinned",
   null,
@@ -264,7 +264,7 @@
   false
  ],
  "cont_user_pinned|rewrite=True": [
-  "claude-opus-5-5",
+  "claude-opus-5-6",
   "opus",
   "user_pinned",
   null,
@@ -288,7 +288,7 @@
   false
  ],
  "first_long_prompt|rewrite=False": [
-  "claude-opus-5-5",
+  "claude-opus-5-6",
   "opus",
   "long_first_prompt_floor",
   null,
@@ -296,7 +296,7 @@
   false
  ],
  "first_long_prompt|rewrite=True": [
-  "claude-opus-5-5",
+  "claude-opus-5-6",
   "opus",
   "long_first_prompt_floor",
   null,
@@ -304,7 +304,7 @@
   false
  ],
  "first_no_thinking|rewrite=False": [
-  "claude-sonnet-5-5",
+  "claude-sonnet-5-6",
   "sonnet",
   "thinking_floor",
   "haiku",
@@ -320,7 +320,7 @@
   false
  ],
  "first_no_tools_pinned_opus_prefix|rewrite=False": [
-  "claude-opus-5-5",
+  "claude-opus-5-6",
   "opus",
   "explicit_opus_pin",
   null,
@@ -328,7 +328,7 @@
   false
  ],
  "first_no_tools_pinned_opus_prefix|rewrite=True": [
-  "claude-opus-5-5",
+  "claude-opus-5-6",
   "opus",
   "explicit_opus_pin",
   null,
@@ -336,7 +336,7 @@
   false
  ],
  "first_opus|rewrite=False": [
-  "claude-sonnet-5-5",
+  "claude-sonnet-5-6",
   "sonnet",
   "thinking_floor",
   "haiku",
@@ -352,7 +352,7 @@
   false
  ],
  "first_sonnet_no_thinking|rewrite=False": [
-  "claude-sonnet-5-5",
+  "claude-sonnet-5-6",
   "sonnet",
   "thinking_floor",
   "haiku",
@@ -368,7 +368,7 @@
   false
  ],
  "first_sonnet|rewrite=False": [
-  "claude-sonnet-5-5",
+  "claude-sonnet-5-6",
   "sonnet",
   "policy",
   "sonnet",
@@ -376,7 +376,7 @@
   false
  ],
  "first_sonnet|rewrite=True": [
-  "claude-sonnet-5-5",
+  "claude-sonnet-5-6",
   "sonnet",
   "policy",
   "sonnet",
@@ -384,7 +384,7 @@
   false
  ],
  "side_call_no_tools|rewrite=False": [
-  "claude-opus-5-5",
+  "claude-opus-5-6",
   "opus",
   "side_call",
   null,
@@ -392,7 +392,7 @@
   false
  ],
  "side_call_no_tools|rewrite=True": [
-  "claude-opus-5-5",
+  "claude-opus-5-6",
   "opus",
   "side_call",
   null,

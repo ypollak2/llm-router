@@ -73,6 +73,15 @@ PROMPT_CAP_TOKENS = 25_000
 CAP_SAFETY_FACTOR = 0.9
 
 
+def _prompt_ceiling() -> float:
+    """``LLM_ROUTER_LOCAL_PROMPT_CAP``: a ceiling that can only LOWER the cap. Unset, not an integer or < 1: none."""
+    try:
+        n = int(os.environ.get("LLM_ROUTER_LOCAL_PROMPT_CAP", ""))
+    except ValueError:
+        return float("inf")
+    return n if n >= 1 else float("inf")
+
+
 def prompt_cap_tokens() -> int:
     """The cap in force: ``PROMPT_CAP_TOKENS`` unless ``LLM_ROUTER_WINDOW_STEP`` raises the
     window, then 0.9 x (window - reply tokens - reserved prompt overhead - the OKF block). The 0.9 keeps the
@@ -80,10 +89,10 @@ def prompt_cap_tokens() -> int:
     tokens), because Ollama silently drops the head of an overflowing prompt."""
     window = local_models.raised_window()
     if window is None:
-        return PROMPT_CAP_TOKENS
+        return min(PROMPT_CAP_TOKENS, _prompt_ceiling())
     from llm_router.local_context_guard import DEFAULT_RESERVED_OUTPUT_TOKENS as reserved
     from llm_router.proxy.okf_context import MAX_BLOCK_TOKENS
-    return int(CAP_SAFETY_FACTOR * (window - LOCAL_NUM_PREDICT - reserved - MAX_BLOCK_TOKENS))
+    return min(int(CAP_SAFETY_FACTOR * (window - LOCAL_NUM_PREDICT - reserved - MAX_BLOCK_TOKENS)), _prompt_ceiling())
 
 
 #: ``num_ctx`` the mode requires of the resident model (the owner's 32k decision).

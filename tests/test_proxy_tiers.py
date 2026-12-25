@@ -23,7 +23,7 @@ from llm_router.proxy.steps import is_first_call, tier_text, user_pinned_model
 
 FIXTURE = Path(__file__).parent / "fixtures" / "proxy" / "continuation_request.json"
 SID = "11111111-2222-3333-4444-555555555555"
-OPUS, SONNET, HAIKU = "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-4-5"
+OPUS, SONNET, HAIKU = "claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-4-5"
 
 
 def _req(model=OPUS, thinking="adaptive") -> dict:

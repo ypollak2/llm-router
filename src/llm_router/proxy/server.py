@@ -1871,9 +1871,11 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
             if unlabelled:
                 # The call could not be labelled: no classification, no arm; the
                 # conversation's sticky tier (or the pin) holds, else it is forwarded as sent.
-                decision = tier_policy.decide_unclassified(body, row.get("session_id"), sticky_view or sticky)
+                decision = tier_policy.decide_unclassified(body, row.get("session_id"), sticky_view or sticky,
+                                                           agent_thread=bool(row.get("agent_thread")))
             else:
-                decision = await tier_policy.decide(body, row.get("session_id"), sticky_view or sticky)
+                decision = await tier_policy.decide(body, row.get("session_id"), sticky_view or sticky,
+                                                    agent_thread=bool(row.get("agent_thread")))
         except Exception as exc:  # noqa: BLE001 - fail-safe: forward unchanged
             row.update(served_model=body.get("model"), tier=None, tier_reason=REASON_DECISION_ERROR,
                        lane_a_reason=lane_a.R_ERROR, lane_a_conf=None,
@@ -2286,6 +2288,9 @@ def build_app(cfg: ProxyConfig, *, client=None, backend_factory=None, health_clo
             **identity_fields(session_id_of(body)),
             "tier_policy_version": tier_policy.policy_version if tier_policy is not None else None,
             "tier_proposed": None, "tier_retry": None,
+            # Only with an ``agent_types`` rule: the client named a sub-agent id (never the id itself).
+            **({"agent_thread": bool(request.headers.get("x-claude-code-agent-id"))}
+               if tier_policy is not None and tier_policy.agent_types is not None else {}),
             # Only on prefixed turns: an unprefixed row stays byte-identical (golden tests).
             **({"prefix": ov.name, "prefix_outcome": None} if ov is not None else {}),
             # M0.5: request-shape and prompt-hash fields, never prompt text. The

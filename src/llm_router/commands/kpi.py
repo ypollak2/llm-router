@@ -1093,7 +1093,7 @@ def g3_row_type(row: dict) -> str:
                         row it served itself: the version is null whenever tiers are off)
     ``served``          answered by a non-Claude backend before any tier decision ran
     ``side_call``       a call with no client tools (titles, summaries): never classified
-    ``pinned``          model kept as requested (unknown/pinned model, ``opus:`` pin)
+    ``pinned``          model set without the classifier (unknown/pinned model, ``opus:`` pin, sub-agent rule)
     ``first_call``      first-call floors: kept before the classifier runs
     ``decision_error``  the tier decision raised: a defect, every field is owed
     ``undecided``       tiers on, forwarded, and NO decision recorded: a defect
@@ -1111,6 +1111,7 @@ def g3_row_type(row: dict) -> str:
     if reason == pt.REASON_SIDE_CALL:
         return "side_call"
     if reason in (pt.REASON_UNKNOWN_MODEL, pt.REASON_CONFIG_PINNED, pt.REASON_USER_PINNED,
+                  pt.REASON_AGENT_TYPE, pt.REASON_AGENT_KEPT,
                   pt.REASON_EXPLICIT_OPUS_PIN, pt.REASON_EXPLICIT_PREFIX_PIN):
         return "pinned"
     if reason == pt.REASON_DECISION_ERROR:

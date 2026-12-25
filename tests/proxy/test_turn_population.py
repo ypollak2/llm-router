@@ -31,7 +31,7 @@ REMINDER = "<system-reminder>\nhook context: the date is today\n</system-reminde
 MARKER = "LEAK-MARKER-31d7"
 
 
-def _body(*user_turns, main: bool, model: str = "claude-sonnet-5-5") -> dict:
+def _body(*user_turns, main: bool, model: str = "claude-sonnet-5-6") -> dict:
     """User turns alternate with a one-word assistant reply; each turn is a text or a list
     of text blocks. ``main`` gives the call the sub-agent launcher (main thread)."""
     msgs: list[dict] = []
@@ -273,9 +273,9 @@ def _raise(body):
 
 
 @pytest.mark.parametrize("over,model,reason,served", [
-    ({}, "claude-sonnet-5-5", pt.REASON_DECISION_ERROR, "claude-sonnet-5-5"),
-    ({"pinned_models": ["claude-opus-5-5"], "haiku_rewrite": True, "haiku_arm_share": 1.0},
-     "claude-opus-5-5", pt.REASON_CONFIG_PINNED, "claude-opus-5-5"),
+    ({}, "claude-sonnet-5-6", pt.REASON_DECISION_ERROR, "claude-sonnet-5-6"),
+    ({"pinned_models": ["claude-opus-5-6"], "haiku_rewrite": True, "haiku_arm_share": 1.0},
+     "claude-opus-5-6", pt.REASON_CONFIG_PINNED, "claude-opus-5-6"),
 ], ids=["unpinned, no sticky state", "pinned, Haiku arm on"])
 async def test_step_kind_raising_forwards_the_call_unclassified(tmp_path, monkeypatch, over, model, reason, served):
     from llm_router.proxy import server as ps
@@ -318,7 +318,7 @@ async def test_step_kind_raising_forwards_the_call_unclassified(tmp_path, monkey
 
 def test_an_unlabelled_call_keeps_the_conversation_sticky_tier():
     policy = pt.ClaudeTierPolicy.load()
-    body = _body("what is a mutex?", "and a semaphore?", main=True, model="claude-opus-5-5")
+    body = _body("what is a mutex?", "and a semaphore?", main=True, model="claude-opus-5-6")
     body.pop("thinking", None)
     sticky = Stickiness()
     from llm_router.proxy.cache_cost import conversation_key
@@ -329,7 +329,7 @@ def test_an_unlabelled_call_keeps_the_conversation_sticky_tier():
     haiku = policy.by_name["haiku"].model     # a Haiku tier may need a body rewrite: it does not hold
     sticky.record(conversation_key(body, "s-1"), haiku, "simple", pt.REASON_POLICY)
     d = policy.decide_unclassified(body, "s-1", sticky)
-    assert (d.reason, d.served_model) == (pt.REASON_DECISION_ERROR, "claude-opus-5-5")
+    assert (d.reason, d.served_model) == (pt.REASON_DECISION_ERROR, "claude-opus-5-6")
 
 
 def test_a_well_formed_row_says_step_error_false():
@@ -348,11 +348,11 @@ def test_an_unlabelled_call_honours_the_users_pins_before_the_sticky_tier(newest
     policy = pt.ClaudeTierPolicy.load()
     turns = ["what is a mutex?", "<command-name>/model</command-name>", newest] if why == pt.REASON_USER_PINNED \
         else ["what is a mutex?", newest]
-    body = _body(*turns, main=True, model="claude-opus-5-5")
+    body = _body(*turns, main=True, model="claude-opus-5-6")
     sticky = Stickiness()
     sticky.record(conversation_key(body, "s-1"), policy.by_name["sonnet"].model, "moderate", pt.REASON_POLICY)
     d = policy.decide_unclassified(body, "s-1", sticky)
-    assert (d.reason, d.served_model, d.detail) == (why, "claude-opus-5-5", pt.STEP_ERROR)
+    assert (d.reason, d.served_model, d.detail) == (why, "claude-opus-5-6", pt.STEP_ERROR)
 
 
 def test_a_different_tag_nested_inside_a_reminder_does_not_leak_the_reminder():

@@ -1,0 +1,1 @@
+Opus 5.6 and Sonnet 5.6 are in the price table ($4/$20 and $2/$10, cache reads $0.20 and $0.10 per million tokens) and are the opus and sonnet tiers of the bundled proxy policy, with 5.5 as an accepted id. Before, the proxy left every 5.6 call as `unknown_model`: never moved to a cheaper tier and recorded with no cost.

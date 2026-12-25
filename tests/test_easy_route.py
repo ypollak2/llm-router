@@ -106,6 +106,54 @@ def test_cap_in_force_lowers_the_limit(monkeypatch):
     assert easy_route.classify(_easy_body(), est_tokens=25_001).easy is False  # never above the measured class
 
 
+def test_max_tokens_env_raises_the_class_to_110k_and_no_further(monkeypatch):
+    monkeypatch.setattr(local_mode, "prompt_cap_tokens", lambda: 113_000)
+    monkeypatch.setenv("LLM_ROUTER_EASY_PROMPT_CAP", "110000")
+    assert easy_route.classify(_easy_body(), est_tokens=110_000).easy is True
+    v = easy_route.classify(_easy_body(), est_tokens=110_001)
+    assert (v.easy, v.reason) == (False, "over_cap")
+    long, too_long = _easy_body(brief="x " * 150_000), _easy_body(brief="x " * 230_000)  # ~81k and ~124k tokens
+    assert easy_route.classify(long).easy is True and easy_route.classify(too_long).reason == "over_cap"
+    monkeypatch.setattr(local_mode, "prompt_cap_tokens", lambda: 60_000)  # a smaller window still wins
+    assert easy_route.classify(_easy_body(), est_tokens=60_001).easy is False
+
+
+@pytest.mark.parametrize("raw", ["", "abc", "0", "-5", "1e5"])
+def test_max_tokens_env_garbage_keeps_the_measured_class(monkeypatch, raw):
+    monkeypatch.setattr(local_mode, "prompt_cap_tokens", lambda: 113_000)
+    monkeypatch.setenv("LLM_ROUTER_EASY_PROMPT_CAP", raw)
+    assert easy_route.classify(_easy_body(), est_tokens=25_000).easy is True
+    assert easy_route.classify(_easy_body(), est_tokens=25_001).easy is False
+
+
+@pytest.mark.parametrize("raw,cap", [("110000", 110_000), ("999999", 113_000), ("", 113_000), ("x", 113_000), ("0", 113_000)])
+def test_the_local_prompt_ceiling_only_lowers_the_cap_of_every_local_call(monkeypatch, raw, cap):
+    monkeypatch.delenv("LLM_ROUTER_LOCAL_PROMPT_CAP", raising=False)
+    monkeypatch.setattr(local_mode.local_models, "raised_window", lambda: 131_072)
+    base = local_mode.prompt_cap_tokens()
+    assert 110_000 < base < 120_000
+    monkeypatch.setenv("LLM_ROUTER_LOCAL_PROMPT_CAP", raw)
+    assert local_mode.prompt_cap_tokens() == (110_000 if cap == 110_000 else base)
+    session = local_mode.LocalSession(payload={"messages": [{"role": "user", "content": "word " * 70_000}]})
+    est = local_mode.estimate_prompt_tokens(session.payload)
+    monkeypatch.setenv("LLM_ROUTER_LOCAL_PROMPT_CAP", str(est - 1))
+    assert local_mode.decide_local({"messages": []}, session).reason == "prompt_over_cap"
+    monkeypatch.setenv("LLM_ROUTER_LOCAL_PROMPT_CAP", str(est))
+    assert local_mode.decide_local({"messages": []}, session).local is True
+
+
+def test_over_110k_keeps_the_sub_agent_exemption(monkeypatch, overrides):
+    monkeypatch.setattr(local_mode, "prompt_cap_tokens", lambda: 113_000)
+    monkeypatch.setenv("LLM_ROUTER_EASY_PROMPT_CAP", "110000")
+    monkeypatch.setenv(ENV, "main,coordinator")
+    _tag(SID)
+    ok, over = _ro_sub(), _ro_sub()
+    for body, n in ((ok, 150_000), (over, 230_000)):
+        body["messages"] = [{"role": "user", "content": "find x " + "x " * n}]
+    assert local_mode.exempt_reason(ok, SID) == (None, None)
+    assert local_mode.exempt_reason(over, SID) == ("headless_session", None)
+
+
 @pytest.mark.parametrize("bad", [None, 5, "x", [], {"tools": 7, "system": 3}, {"messages": 3}])
 def test_classify_error_input_is_not_easy_and_never_raises(bad):
     assert easy_route.classify(bad).easy is False

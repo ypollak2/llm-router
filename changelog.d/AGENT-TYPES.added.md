@@ -1,0 +1,1 @@
+Proxy tier policy key `agent_types` (off by default): listed read-only sub-agent types that ask for Opus are served on Sonnet, and every other sub-agent that asks for Opus stays on Opus. See `docs/proxy.md`.
