@@ -103,6 +103,15 @@ haiku_fold_system: false
 # `claude --model`, which the proxy cannot tell apart from the default).
 pinned_models: []
 
+# Sub-agents by type (default OFF: absent). Every call of a listed READ-ONLY sub-agent type on a `from` tier
+# is served on the `to` tier; every other sub-agent on a `from` tier keeps its model, whatever `route` above says.
+# A type is recognised by the text of its definition file (~/.claude/agents/<type>.md) in the system prompt, and
+# only while it holds read-only tools (see proxy/agent_types.py). Read at proxy start.
+# agent_types:
+#   to: sonnet
+#   from: [opus]
+#   types: [Explore, Plan]
+
 # D-31 experiment arm (default OFF: absent or 0). A fraction 0-1 of *simple Q&A* turns
 # (classifier says query/simple; main-thread human turn, past the first call, no opus:/
 # /model pin, no correction signal, a body Haiku accepts) is served on Haiku EVEN IF the
