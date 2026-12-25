@@ -1,0 +1,1 @@
+Proxy `--serve local-agent`: the default step time limit is 900 s (was 120 s). With `LLM_ROUTER_PROXY_KEEPALIVE` off (the default), Claude Code's idle watchdog (about 300 s) can end a longer step first. `--step-budget-s` and `LLM_ROUTER_PROXY_STEP_BUDGET_S` still set it.

@@ -365,7 +365,7 @@ and resident with `num_ctx >= 32768` (the old tiers-off mode loads it first if a
 `OLLAMA_NUM_PARALLEL` is 1 (read from its process environment, so only a loopback server can be checked) and
 no runner has `-np` other than 1 (both asked of `--ollama-url`); `--trim none` (the default in this mode); `--tiers off` (or on/conversation with `--local-with-tiers`); compaction off; the
 overflow guard passes a self-test; the ledger and kill-switch directories are writable. In this mode the first-token
-hedge defaults to off and the step budget to 120 s (a conversation's first call evaluates a large prompt).
+hedge defaults to off and the step budget to 900 s (a conversation's first call evaluates a large prompt, and a long conversation can take minutes per step). Turn on `LLM_ROUTER_PROXY_KEEPALIVE` with it: the proxy otherwise sends nothing while the local model runs, and Claude Code's idle watchdog (about 300 s) ends the call first.
 
 Not in this mode (later redesign PRs): thinking passthrough, images served locally, `--no-egress`, the ToolSearch
 loop-guard fix, AskUserQuestion repair, sub-agent inheritance.

@@ -19,7 +19,7 @@ The 1.585 exponent rests on two single (n=1) measurements. Ollama's prompt_eval_
 tokens, so a row served from a warm prefix cache underpredicts the prefill of a cold prompt of the same size.
 Not budgeted: cold model load (load_s 8-110 s) and decode time; the shadow path is untouched.
 
-The deadline never goes below the value that is configured today (the 8 s hedge, the 30 s or 120 s step
+The deadline never goes below the value that is configured today (the 8 s hedge, the 30 s or 900 s step
 budget): the flag can only lengthen a wait, never shorten one. Hook-path budgets are not touched here.
 """
 
